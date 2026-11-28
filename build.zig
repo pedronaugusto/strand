@@ -348,7 +348,6 @@ pub fn dev(b: *std.Build, tools: type) void {
         // wait the first is in, a claim a race detector checks rather than a
         // reader (`bay hardened-tsan` on Linux).
         .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
-        .portable_tests = true,
         .bench = .{
             .programs = &.{.{ .name = "strand-bench", .source = "bench/bench.zig" }},
             .imports = tools.preflight.Bench.importsFrom(benchImports),

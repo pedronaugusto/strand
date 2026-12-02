@@ -2,20 +2,22 @@ const std = @import("std");
 /// airlock's build, for its test seam.
 const airlock_build = @import("airlock");
 
-/// What a project that depends on strand builds: the `strand` module, on aegis and airlock.
+/// What a project that depends on strand builds: the `strand` module, on aegis, airlock,
+/// xenoglyph and almanac.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
     //=====================================================================
-    // The module. Pure Zig on `std`, aegis (the checked work in the core) and
+    // The module. Pure Zig on `std`, aegis (the checked work in the core),
     // airlock (which syncs the file under a writer and tells one file from
-    // another for a follower): nothing to link and nothing to vendor, and no
-    // build option: a library takes every dependency with its default
+    // another for a follower), xenoglyph (case folding) and almanac (the
+    // calendar a date is checked against): nothing to link, nothing to
+    // vendor, and no build option: a library takes every dependency with its default
     // options, and options are the application's to set. JSON Schema
     // validation is strand_schema's own package, on this module. core, json, jsonl and
     // zon are namespaces of it, not modules of their own: every user fetches
-    // the same two packages whichever part they take, no part links anything,
+    // the same packages whichever part they take, no part links anything,
     // and Zig analyzes only the part a program names. The layering inside is
     // ci/layers.zig's, checked at file level.
     //=====================================================================
@@ -24,11 +26,12 @@ pub fn build(b: *std.Build) void {
     const airlock = airlock_dependency.module("airlock");
     const aegis = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const xenoglyph = b.dependency("xenoglyph", .{ .target = target, .optimize = optimize }).module("xenoglyph");
+    const almanac = b.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
     _ = b.addModule("strand", .{
         .root_source_file = b.path("src/strand.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph } },
+        .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph }, .{ .name = "almanac", .module = almanac } },
     });
 }
 /// strand's development: its tests, examples, checks and benchmarks, under
@@ -44,6 +47,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     const airlock = airlock_dependency.module("airlock");
     const aegis = p.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const xenoglyph = p.dependency("xenoglyph", .{ .target = target, .optimize = optimize }).module("xenoglyph");
+    const almanac = p.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
 
     //=====================================================================
     // Tests. Every one of them runs under `std.testing.allocator`, so a leak
@@ -58,7 +62,7 @@ pub fn dev(b: *std.Build, tools: type) void {
             .root_source_file = p.path("src/tests.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph } },
+            .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph }, .{ .name = "almanac", .module = almanac } },
         }),
     });
     // shakedown, and airlock's seam built on it.
@@ -355,13 +359,13 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // A project that depends on strand by path, with airlock, aegis and xenoglyph
+    // A project that depends on strand by path, with airlock, aegis, xenoglyph and almanac
     // and nothing else to fetch: the build a consumer gets.
     preflight.addConsumerCheck(b, p, .{
         .package = "strand",
         .modules = &.{"strand"},
         .program = p.path("ci/consumer.zig"),
-        .packages = &.{ p.dependency("aegis", .{}), p.dependency("airlock", .{}), p.dependency("xenoglyph", .{}) },
+        .packages = &.{ p.dependency("aegis", .{}), p.dependency("airlock", .{}), p.dependency("xenoglyph", .{}), p.dependency("almanac", .{}) },
     });
 }
 
@@ -382,7 +386,8 @@ fn benchSeam(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const airlock = p.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock");
     const aegis = p.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const xenoglyph = p.dependency("xenoglyph", .{ .target = target, .optimize = optimize }).module("xenoglyph");
-    return b.createModule(.{ .root_source_file = p.path("src/seam.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph } } });
+    const almanac = p.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
+    return b.createModule(.{ .root_source_file = p.path("src/seam.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph }, .{ .name = "almanac", .module = almanac } } });
 }
 
 /// Every example, listed rather than globbed: a build graph that scans a

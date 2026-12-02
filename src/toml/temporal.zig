@@ -3,6 +3,7 @@
 //! off (TOML 1.1). Read into their parts, checked (a day the month has, an
 //! hour of the day, an offset within a day), and written back in one spelling.
 const std = @import("std");
+const almanac = @import("almanac");
 
 /// Which of the four a spelling is; the tag a TOML date or time travels under.
 pub const Kind = enum(u64) { offset_date_time, local_date_time, local_date, local_time };
@@ -85,19 +86,10 @@ fn date(bytes: []const u8, parts: *Parts) error{SyntaxError}!void {
     const month = two(bytes, 5) orelse return error.SyntaxError;
     const day = two(bytes, 8) orelse return error.SyntaxError;
     const year = @as(u16, century) * 100 + years;
-    if (month < 1 or month > 12 or day < 1 or day > daysIn(year, month)) return error.SyntaxError;
+    if (month < 1 or month > 12 or day < 1 or day > almanac.calendar.daysInMonth(year, month)) return error.SyntaxError;
     parts.year = year;
     parts.month = month;
     parts.day = day;
-}
-
-/// The days of `month` in `year`, leap years by the Gregorian rule.
-pub fn daysIn(year: u16, month: u8) u8 {
-    return switch (month) {
-        2 => if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) 29 else 28,
-        4, 6, 9, 11 => 30,
-        else => 31,
-    };
 }
 
 /// A partial time at the front of `bytes`, and its length. A fraction past
@@ -137,7 +129,7 @@ fn time(bytes: []const u8, parts: *Parts, seconds_optional: bool) error{SyntaxEr
 pub fn valid(parts: Parts) bool {
     const has_date = parts.kind != .local_time;
     const has_time = parts.kind != .local_date;
-    if (has_date and (parts.year > 9999 or parts.month < 1 or parts.month > 12 or parts.day < 1 or parts.day > daysIn(parts.year, parts.month))) return false;
+    if (has_date and (parts.year > 9999 or parts.month < 1 or parts.month > 12 or parts.day < 1 or parts.day > almanac.calendar.daysInMonth(parts.year, parts.month))) return false;
     if (has_time and (parts.hour > 23 or parts.minute > 59 or parts.second > 60 or parts.nanosecond > 999_999_999)) return false;
     if (parts.kind == .offset_date_time and @abs(parts.offset_minutes) > 23 * 60 + 59) return false;
     return true;

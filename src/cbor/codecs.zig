@@ -2,6 +2,7 @@
 //! integers wider than 64 bits (tags 2 and 3), and the two date forms (tags 0
 //! and 1). A tag nobody asked for is refused where a typed value is read.
 const std = @import("std");
+const almanac = @import("almanac");
 
 /// A `T` under tag `number`, which must be there when it is read.
 pub fn Tagged(comptime T: type, comptime number: u64) type {
@@ -57,40 +58,10 @@ pub const DateTime = struct {
         try access.write(self.text);
     }
 
-    /// Whether `text` is an RFC 3339 date-time.
+    /// Whether `text` is an RFC 3339 date-time, by its grammar exactly: the day checked against
+    /// its month and year, and a leap second only at 23:59:60 UTC.
     pub fn valid(text: []const u8) bool {
-        if (text.len < 20) return false;
-        const digits = struct {
-            fn at(t: []const u8, i: usize, n: usize) ?u32 {
-                if (i + n > t.len) return null;
-                var v: u32 = 0;
-                for (t[i..][0..n]) |c| {
-                    if (!std.ascii.isDigit(c)) return null;
-                    v = v * 10 + (c - '0');
-                }
-                return v;
-            }
-        };
-        const month = digits.at(text, 5, 2) orelse return false;
-        const day = digits.at(text, 8, 2) orelse return false;
-        const hour = digits.at(text, 11, 2) orelse return false;
-        const minute = digits.at(text, 14, 2) orelse return false;
-        const second = digits.at(text, 17, 2) orelse return false;
-        if (digits.at(text, 0, 4) == null or text[4] != '-' or text[7] != '-' or (text[10] != 'T' and text[10] != 't') or text[13] != ':' or text[16] != ':') return false;
-        if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return false;
-        var at: usize = 19;
-        if (text[at] == '.') {
-            at += 1;
-            const start = at;
-            while (at < text.len and std.ascii.isDigit(text[at])) at += 1;
-            if (at == start) return false;
-        }
-        if (at >= text.len) return false;
-        if (text[at] == 'Z' or text[at] == 'z') return at + 1 == text.len;
-        if (text[at] != '+' and text[at] != '-') return false;
-        const oh = digits.at(text, at + 1, 2) orelse return false;
-        const om = digits.at(text, at + 4, 2) orelse return false;
-        return at + 6 == text.len and text[at + 3] == ':' and oh <= 23 and om <= 59;
+        return almanac.text.strict.isDateTime(text);
     }
 };
 
@@ -129,4 +100,13 @@ test "RFC 3339 date-times" {
     try std.testing.expect(!DateTime.valid("2013-13-21T20:04:00Z"));
     try std.testing.expect(!DateTime.valid("2013-03-21 20:04:00Z"));
     try std.testing.expect(!DateTime.valid("2013-03-21T20:04:00"));
+    // A day past its month's length, in a leap year and out of one.
+    try std.testing.expect(!DateTime.valid("2013-02-31T20:04:00Z"));
+    try std.testing.expect(!DateTime.valid("2013-04-31T20:04:00Z"));
+    try std.testing.expect(!DateTime.valid("2013-02-29T20:04:00Z"));
+    try std.testing.expect(DateTime.valid("2012-02-29T20:04:00Z"));
+    // A leap second only at 23:59:60 UTC, its offset taken off.
+    try std.testing.expect(DateTime.valid("2016-12-31T23:59:60Z"));
+    try std.testing.expect(DateTime.valid("2016-12-31T18:59:60-05:00"));
+    try std.testing.expect(!DateTime.valid("2016-12-31T20:04:60Z"));
 }

@@ -132,6 +132,7 @@ pub const references: []const gantry.rules.ReferenceRule = &.{
             "aegis",
             "airlock",
             "airlock.testing",
+            "almanac",
             "builtin",
             "other_aegis",
             "rejection_options",

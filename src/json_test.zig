@@ -283,7 +283,7 @@ fn HundredFields() type {
     @setEvalBranchQuota(1_000_000);
     var names: [100][]const u8 = undefined;
     var types: [100]type = @splat(u8);
-    const attrs: [100]std.builtin.Type.Struct.FieldAttributes = @splat(.{});
+    const attrs: [100]std.lang.Type.Struct.FieldAttributes = @splat(.{});
     for (&names, 0..) |*name, i| name.* = std.fmt.comptimePrint("f{d}", .{i});
     _ = &types;
     return @Struct(.auto, null, &names, &types, &attrs);

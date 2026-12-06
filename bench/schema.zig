@@ -8,7 +8,7 @@ fn Schema(comptime index: usize) type {
     var names: [100][]const u8 = undefined;
     var types: [100]type = @splat(u64);
     for (0..100) |i| names[i] = std.fmt.comptimePrint("s{d}_f{d}", .{ index, i });
-    return @Struct(.auto, null, &names, &types, &@as([100]std.builtin.Type.Struct.FieldAttributes, @splat(.{})));
+    return @Struct(.auto, null, &names, &types, &@as([100]std.lang.Type.Struct.FieldAttributes, @splat(.{})));
 }
 fn node(c: *core.Context) core.EncodeError!void {
     try c.node();

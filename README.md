@@ -1,7 +1,7 @@
 # strand
 
 strand reads and writes Zig values as JSON (with JSONC and JSON5), JSON Lines, ZON, URL-encoded forms,
-CSV, CBOR, MessagePack, TOML, YAML, XML, INI and .env, through one mapping core that every format shares. Zig 0.17 is required.
+CSV, CBOR, MessagePack, TOML, YAML, XML, INI and .env, through one mapping core that every format shares. Zig 0.17.1 is required.
 
 A value of any plain Zig type is parsed straight into that type, borrowed from
 the input, copied into an owner of its own, or put on an arena the caller holds,
@@ -19,7 +19,7 @@ needs it.
 
 ## Install
 
-Requires Zig 0.17. Fetch with `zig fetch --save
+Requires Zig 0.17.1. Fetch with `zig fetch --save
 git+https://github.com/pedronaugusto/strand`, then obtain the `strand` module through
 `b.dependency` and add it to your executable's imports. Forward your target and optimize
 settings.
@@ -858,7 +858,7 @@ and nonzero checks included.
 
 ## Built with
 
-- [Zig](https://ziglang.org) 0.17.0 and its standard library.
+- [Zig](https://ziglang.org) 0.17.1 and its standard library.
 - [aegis](https://github.com/pedronaugusto/aegis) supplies the core's finite budgets,
   checked arithmetic, closed diagnostics text and always-on contracts.
 - [airlock](https://github.com/pedronaugusto/airlock) syncs the file under a `Writer`

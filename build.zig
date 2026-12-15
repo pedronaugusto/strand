@@ -359,13 +359,12 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // A project that depends on strand by path, with airlock, aegis, xenoglyph and almanac
-    // and nothing else to fetch: the build a consumer gets.
+    // A project that depends on strand by path, with nothing but what strand's manifest names
+    // to fetch: the build a consumer gets.
     preflight.addConsumerCheck(b, p, .{
         .package = "strand",
         .modules = &.{"strand"},
         .program = p.path("ci/consumer.zig"),
-        .packages = &.{ p.dependency("aegis", .{}), p.dependency("airlock", .{}), p.dependency("xenoglyph", .{}), p.dependency("almanac", .{}) },
     });
 }
 

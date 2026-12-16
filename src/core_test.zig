@@ -250,11 +250,11 @@ fn generatedReference(_: void, case: *shakedown.Case) anyerror!void {
     defer parsed.deinit();
     try std.testing.expectEqualDeep(value, parsed.value);
 }
-test "S1 generated 512 reference encode decode owned equality retained seed" {
+test "fuzz: S1 generated 512 reference encode decode owned equality retained seed" {
     try shakedown.check(std.testing.allocator, {}, generatedReference, .{ .cases = 512, .seed = 0x737472616e645331 });
 }
 
-test "S1 fuzz bounded reference data with testing allocator" {
+test "fuzz: S1 bounded reference data with testing allocator" {
     try shakedown.check(std.testing.allocator, {}, struct {
         fn run(_: void, case: *shakedown.Case) anyerror!void {
             var input: [4096]u8 = undefined;

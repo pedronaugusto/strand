@@ -221,7 +221,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     try std.testing.expectEqual(std.meta.activeTag(value.choice), std.meta.activeTag(got.choice));
 }
 
-test "what the writer writes of generated values reads back as it was" {
+test "fuzz: what the writer writes of generated values reads back as it was" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 300 });
 }
 
@@ -275,7 +275,7 @@ fn flatPairs(_: void, case: *shakedown.Case) anyerror!void {
     }
 }
 
-test "flat names are the WHATWG parser's pairs" {
+test "fuzz: flat names are the WHATWG parser's pairs" {
     try shakedown.check(gpa, {}, flatPairs, .{ .cases = 500 });
 }
 
@@ -291,7 +291,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     }
 }
 
-test "any bytes are a form or refused, within the limits" {
+test "fuzz: any bytes are a form or refused, within the limits" {
     try shakedown.check(gpa, {}, anyBytes, .{ .cases = 2000 });
 }
 

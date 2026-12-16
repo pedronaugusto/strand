@@ -297,7 +297,7 @@ fn keep(a: std.mem.Allocator, members: []const ini.Member) ![]const ini.Member {
     return kept.items;
 }
 
-test "generated documents that write read back as themselves, in each dialect" {
+test "fuzz: generated documents that write read back as themselves, in each dialect" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 1500 });
 }
 

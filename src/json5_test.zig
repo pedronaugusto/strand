@@ -194,7 +194,7 @@ test "JSON5 written: JSON, but for the floats JSON cannot spell" {
     try std.testing.expectError(error.InvalidRaw, json.write(&plain.writer, json.Raw{ .bytes = "{a: 'b'}" }, .{}));
 }
 
-test "any JSON document reads as the same value as JSON5" {
+test "fuzz: any JSON document reads as the same value as JSON5" {
     try shakedown.check(gpa, {}, jsonIsJson5, .{ .cases = 2000 });
 }
 const json_examples = [_][]const u8{

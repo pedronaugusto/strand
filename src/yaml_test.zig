@@ -492,7 +492,7 @@ fn rewritten(case: *shakedown.Case, value: Value) !void {
     try std.testing.expect(back.value.eql(value));
 }
 
-test "generated documents read back as they were, truncated anywhere" {
+test "fuzz: generated documents read back as they were, truncated anywhere" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 400 });
 }
 

@@ -275,7 +275,7 @@ fn generatedJson(_: void, case: *shakedown.Case) anyerror!void {
     if (record.status == .failure) return record.status.failure;
     try std.testing.expectEqualDeep(value, record.status.record.value);
 }
-test "S2 generated common JSON round trip and arbitrary chunk partitions" {
+test "fuzz: S2 generated common JSON round trip and arbitrary chunk partitions" {
     try shakedown.check(std.testing.allocator, {}, generatedJson, .{ .cases = 512, .seed = 0x737472616e645332 });
 }
 

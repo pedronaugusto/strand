@@ -887,9 +887,9 @@ Conformance Test Suite, which the build fetches from the W3C, and for `strand_sc
 JSON-Schema-Test-Suite in draft-07, 2019-09 and 2020-12, its instances also as YAML and TOML), round trips
 through every reader and writer, framing, checked copies, rotation, cancellation and
 malformed records. Properties are shakedown `check` runs of seeded
-cases; `SHAKEDOWN_CASES` and `SHAKEDOWN_SEED` select a larger or a repeated run. `zig
-build test --fuzz` runs the coverage-guided targets until stopped. CI also runs
-`bay lint`.
+cases, each test of one named `fuzz: ...`; `SHAKEDOWN_CASES` and `SHAKEDOWN_SEED` select a
+larger or a repeated run. `bay properties` runs them alone, and `bay properties --fuzz` fuzzes
+them until stopped, as CI's fuzz jobs do for their minutes. CI also runs `bay lint`.
 
 [CI](.github/workflows/ci.yml) has three tiers. Fast runs the source checks,
 Linux Debug tests and examples, and cross-target compilation. Merge adds the

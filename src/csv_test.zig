@@ -215,7 +215,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     try std.testing.expectEqual(null, try reader.next());
 }
 
-test "what the writer writes of generated rows reads back as it was, whole and streamed" {
+test "fuzz: what the writer writes of generated rows reads back as it was, whole and streamed" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 400 });
 }
 
@@ -254,7 +254,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     }
 }
 
-test "any bytes are rows or refused, within the limits, whole and streamed" {
+test "fuzz: any bytes are rows or refused, within the limits, whole and streamed" {
     try shakedown.check(gpa, {}, anyBytes, .{ .cases = 2000 });
 }
 

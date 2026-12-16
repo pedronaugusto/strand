@@ -161,7 +161,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     }
 }
 
-test "generated files that write read back as themselves" {
+test "fuzz: generated files that write read back as themselves" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 2000 });
 }
 

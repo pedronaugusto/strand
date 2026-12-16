@@ -613,7 +613,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     } else |err| try std.testing.expectEqual(error.DuplicateField, err);
 }
 
-test "generated values read back as they were, truncated nowhere, deterministic twice the same" {
+test "fuzz: generated values read back as they were, truncated nowhere, deterministic twice the same" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 600 });
 }
 

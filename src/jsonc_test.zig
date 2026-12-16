@@ -135,6 +135,6 @@ fn sameAsPlain(_: void, case: *shakedown.Case) anyerror!void {
     } else |_| try std.testing.expect(!std.mem.eql(u8, out.written(), input));
 }
 
-test "JSONC with comments and commas anywhere they may be reads as the plain JSON does" {
+test "fuzz: JSONC with comments and commas anywhere they may be reads as the plain JSON does" {
     try shakedown.check(gpa, {}, sameAsPlain, .{ .cases = 500 });
 }

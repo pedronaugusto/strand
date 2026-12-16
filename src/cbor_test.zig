@@ -338,7 +338,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     } else |err| try std.testing.expectEqual(error.DuplicateField, err);
 }
 
-test "generated items read back as they were, truncated nowhere, deterministic twice the same" {
+test "fuzz: generated items read back as they were, truncated nowhere, deterministic twice the same" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 600 });
 }
 
@@ -356,7 +356,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     try std.testing.expect(again.value.eql(parsed.value));
 }
 
-test "any bytes are an item or refused, and an item read is written as itself" {
+test "fuzz: any bytes are an item or refused, and an item read is written as itself" {
     try shakedown.check(gpa, {}, anyBytes, .{ .cases = 3000 });
 }
 

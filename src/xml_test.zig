@@ -336,7 +336,7 @@ fn rewritten(case: *shakedown.Case, element: xml.Element) !void {
     try std.testing.expect(back.value.eql(element));
 }
 
-test "generated documents read back as they were, truncated anywhere" {
+test "fuzz: generated documents read back as they were, truncated anywhere" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 400 });
 }
 
@@ -395,7 +395,7 @@ fn typedRoundTrip(_: void, case: *shakedown.Case) anyerror!void {
     try std.testing.expectEqualDeep(feed, back.value);
 }
 
-test "generated typed values read back as they were, minified and indented" {
+test "fuzz: generated typed values read back as they were, minified and indented" {
     try shakedown.check(gpa, {}, typedRoundTrip, .{ .cases = 400 });
 }
 

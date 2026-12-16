@@ -160,7 +160,7 @@ fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {
     }.body;
 }
 
-test "every value written for a type matches the schema derived for it" {
+test "fuzz: every value written for a type matches the schema derived for it" {
     inline for (.{ Search, Shape, Tagged, Adjacent, Tree, Forest, struct { bool, ?i32, [2]f64 } }) |T| {
         try shake.check(testing.allocator, {}, written(T), .{ .cases = 300 });
     }

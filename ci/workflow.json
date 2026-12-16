@@ -1,5 +1,6 @@
 {
   "compile_step": "check",
+  "compile_timeout_minutes": 19,
   "targets": [
     "x86_64-linux-gnu",
     "aarch64-linux-gnu",

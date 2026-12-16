@@ -55,30 +55,32 @@ pub fn dev(b: *std.Build, tools: type) void {
     //=====================================================================
 
     const test_filter = b.option([]const u8, "test-filter", "Select tests by name");
-    const tests = b.addTest(.{
-        .name = "strand-tests",
-        .filters = if (test_filter) |filter| &.{filter} else &.{},
-        .root_module = b.createModule(.{
-            .root_source_file = p.path("src/tests.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "airlock", .module = airlock }, .{ .name = "xenoglyph", .module = xenoglyph }, .{ .name = "almanac", .module = almanac } },
-        }),
-    });
     // shakedown, and airlock's seam built on it.
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = optimize });
-    tests.root_module.addImport("shakedown", shakedown.module("shakedown"));
-    tests.root_module.addImport("airlock.testing", airlock_build.testing(airlock_dependency, shakedown.module("shakedown")));
     // A second copy of aegis, from its sources at another path: what a program
     // pinning another aegis version than strand's builds beside strand's.
     const aegis_sources = b.addWriteFiles().addCopyDirectory(p.dependency("aegis", .{ .target = target, .optimize = optimize }).path("src"), "aegis", .{});
-    tests.root_module.addImport("other_aegis", b.createModule(.{ .root_source_file = aegis_sources.path(b, "root.zig"), .target = target, .optimize = optimize }));
+    const test_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "aegis", .module = aegis },
+        .{ .name = "airlock", .module = airlock },
+        .{ .name = "xenoglyph", .module = xenoglyph },
+        .{ .name = "almanac", .module = almanac },
+        .{ .name = "shakedown", .module = shakedown.module("shakedown") },
+        .{ .name = "airlock.testing", .module = airlock_build.testing(airlock_dependency, shakedown.module("shakedown")) },
+        .{ .name = "other_aegis", .module = b.createModule(.{ .root_source_file = aegis_sources.path(b, "root.zig"), .target = target, .optimize = optimize }) },
+        // The W3C XML suite's documents the manifest lists, embedded from where
+        // the build fetched them (`null` when it runs without lazy dependencies).
+        .{ .name = "xmlconf_documents", .module = xmlconfDocuments(b, p) },
+        // The corpora the tests read, outside src/ and the paths a project fetches.
+        .{ .name = "testdata", .module = b.createModule(.{ .root_source_file = p.path("testdata/root.zig") }) },
+    };
+    const tests = suite(b, p, "strand-tests", target, optimize, test_imports, if (test_filter) |filter| &.{filter} else &.{});
 
-    // The W3C XML suite's documents the manifest lists, embedded from where
-    // the build fetched them (`null` when it runs without lazy dependencies).
-    tests.root_module.addImport("xmlconf_documents", xmlconfDocuments(b, p));
-    // The corpora the tests read, outside src/ and the paths a project fetches.
-    tests.root_module.addImport("testdata", b.createModule(.{ .root_source_file = p.path("testdata/root.zig") }));
+    // The property tests alone, each named "fuzz: ...": what the fuzzers run. The
+    // whole suite in ReleaseSafe is one module of 8 minutes and 10 GB to compile,
+    // which left the hardened campaign none of its job; these take a minute of it.
+    const properties = suite(b, p, "strand-properties", target, optimize, test_imports, if (test_filter) |filter| &.{filter} else &.{"fuzz: "});
+    b.step("properties", "Run the property tests alone, which the fuzzers fuzz").dependOn(&b.addRunArtifact(properties).step);
 
     const test_step = b.step("test", "Run strand tests");
     // The assembly reaches every test once, in one executable.
@@ -351,7 +353,7 @@ pub fn dev(b: *std.Build, tools: type) void {
         // ThreadSanitizer: a follower's cancellation is a second task ending a
         // wait the first is in, a claim a race detector checks rather than a
         // reader (`bay hardened-tsan` on Linux).
-        .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
+        .hardened = .{ .fuzz_step = "properties", .tsan_step = "test" },
         .bench = .{
             .programs = &.{.{ .name = "strand-bench", .source = "bench/bench.zig" }},
             .imports = tools.preflight.Bench.importsFrom(benchImports),
@@ -365,6 +367,15 @@ pub fn dev(b: *std.Build, tools: type) void {
         .package = "strand",
         .modules = &.{"strand"},
         .program = p.path("ci/consumer.zig"),
+    });
+}
+
+/// The tests under src/tests.zig that `filters` names, all of them with none.
+fn suite(b: *std.Build, p: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, imports: []const std.Build.Module.Import, filters: []const []const u8) *std.Build.Step.Compile {
+    return b.addTest(.{
+        .name = name,
+        .filters = filters,
+        .root_module = b.createModule(.{ .root_source_file = p.path("src/tests.zig"), .target = target, .optimize = optimize, .imports = imports }),
     });
 }
 

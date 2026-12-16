@@ -806,7 +806,7 @@ fn generatedZon(_: void, case: *shakedown.Case) anyerror!void {
         try agree(Generated, mine);
     }
 }
-test "generated values are written as std writes them and read back equal" {
+test "fuzz: generated values are written as std writes them and read back equal" {
     try shakedown.check(testing.allocator, {}, generatedZon, .{ .cases = 256, .seed = 0x7a6f6e53335f3031 });
 }
 
@@ -864,7 +864,7 @@ fn soupAgrees(_: void, case: *shakedown.Case) anyerror!void {
         try agree(Color, text);
     }
 }
-test "token soup is read as std.zon reads it, or refused where strand differs" {
+test "fuzz: token soup is read as std.zon reads it, or refused where strand differs" {
     try shakedown.check(testing.allocator, {}, soupAgrees, .{ .cases = 1500, .seed = 0x7a6f6e536f757031 });
     // The soup is not all nonsense: a good part of it is a value of some type here.
     // A fuzzing run hands the property its inputs one at a time, so only the

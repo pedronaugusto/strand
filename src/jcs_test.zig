@@ -119,7 +119,7 @@ fn numbers(_: void, case: *shakedown.Case) anyerror!void {
     defer parsed.deinit();
 }
 
-test "JCS: a double's spelling reads back as the double" {
+test "fuzz: JCS: a double's spelling reads back as the double" {
     try shakedown.check(gpa, {}, numbers, .{ .cases = 5000 });
 }
 
@@ -144,6 +144,6 @@ fn idempotent(_: void, case: *shakedown.Case) anyerror!void {
     try std.testing.expectEqualStrings(once.written(), twice.written());
 }
 
-test "JCS: the canonical form of a canonical form is itself" {
+test "fuzz: JCS: the canonical form of a canonical form is itself" {
     try shakedown.check(gpa, {}, idempotent, .{ .cases = 500 });
 }

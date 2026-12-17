@@ -28,6 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A record's fields of one type and one policy share one reading and one writing: the code that reads and writes a value is compiled for its type and how it is spelled (`as`, `borrow`, `exact`, `max_len`), no longer again for each field's name. A record of a hundred `u8` fields read from JSON compiled each field's reading into its record's reading twice, 484 KB of code in ReleaseSafe; it is 123 KB.
+- Development: the suite is five test binaries (src/tests.zig's parts: the core, JSON, JSON read into shapes, JSON Lines, the other formats), which compile side by side, where its one module was optimized on one thread: in ReleaseSafe on a Mac the largest part takes 3 minutes, the one module 7.6, past a hosted job's 20.
 - A writer holds a copy of each map key it keeps, where it held the caller's slice: inline up to 128 keys and 4 KiB of key bytes in open maps, and past either in the write's scratch (JSON, ZON, INI, .env) or allocator (YAML, XML), `OutOfMemory` with none. An INI, .env or XML writer holds the key whose value comes next the same way, and an XML writer the attribute names of every open element until it closes, where it held 32 for the open start tag alone.
 
 - Development: the suites compile in jobs of their own in the release and nightly tiers (`compile_timeout_minutes` in ci/workflow.json), and the fuzzers fuzz `bay properties`, the property tests alone, each named `fuzz: ...`: compiling the whole suite in a release mode took the test jobs' and the hardened campaign's minutes.

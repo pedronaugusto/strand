@@ -138,6 +138,7 @@ pub const references: []const gantry.rules.ReferenceRule = &.{
             "rejection_options",
             "xmlconf_documents",
             "shakedown",
+            "test_part",
             "std",
             "testdata",
             "xenoglyph",

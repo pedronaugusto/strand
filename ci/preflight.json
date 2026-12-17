@@ -16,7 +16,8 @@
     "shakedown",
     "airlock.testing",
     "other_aegis",
-    "xmlconf_documents"
+    "xmlconf_documents",
+    "test_part"
   ],
   "function_exceptions": {
     "src/jsonl/follow.zig:Follower": {

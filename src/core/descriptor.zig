@@ -49,6 +49,9 @@ pub const Representation = enum {
 pub const Omit = enum { never, null_value, default_value };
 pub const Duplicates = context.Duplicates;
 pub const Unknown = enum { ignore, reject };
+/// A field's policy: its key (its name and aliases), what its record does
+/// with it (when it is omitted, skipped), and how its value is read and
+/// written (`value`).
 pub const Field = struct {
     name: []const u8 = "",
     aliases: []const []const u8 = &.{},
@@ -59,12 +62,28 @@ pub const Field = struct {
     skip_encode: bool = false,
     skip_decode: bool = false,
     max_len: usize = std.math.maxInt(usize),
+
+    /// The policy of the field's value, without its key or its record's part.
+    pub fn value(comptime f: Field) Value {
+        return .{ .borrow = f.borrow, .as = f.as, .exact = f.exact, .max_len = f.max_len };
+    }
+};
+
+/// How a value is read and written, all a value's code is generic over: the
+/// fields of one type under one value policy share one reading and one
+/// writing, where a policy that named the field compiled them again for each
+/// (a hundred `u8` fields, a hundred readers of `u8`).
+pub const Value = struct {
+    borrow: context.Borrow = .prefer,
+    as: Representation = .normal,
+    exact: bool = false,
+    max_len: usize = std.math.maxInt(usize),
 };
 
 /// The policy each element of a sequence of `E` is read and written under: a
 /// sequence of byte strings spells each as its field says (`as`), anything
 /// else as its type has it.
-pub fn element(comptime policy: Field, comptime E: type) Field {
+pub fn element(comptime policy: Value, comptime E: type) Value {
     const bytes = switch (@typeInfo(E)) {
         .pointer => |p| p.size == .slice and p.child == u8,
         .array => |a| a.child == u8,

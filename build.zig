@@ -74,17 +74,21 @@ pub fn dev(b: *std.Build, tools: type) void {
         // The corpora the tests read, outside src/ and the paths a project fetches.
         .{ .name = "testdata", .module = b.createModule(.{ .root_source_file = p.path("testdata/root.zig") }) },
     };
-    const tests = suite(b, p, "strand-tests", target, optimize, test_imports, if (test_filter) |filter| &.{filter} else &.{});
+    const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
+    // The suite in parts, each a test binary of its own (src/tests.zig): one module of every
+    // test was one LLVM module, optimized on one thread, 7 minutes in ReleaseSafe on a Mac and
+    // past a hosted job's 20; its parts compile side by side.
+    var tests: [test_parts.len]*std.Build.Step.Compile = undefined;
+    for (&tests, test_parts) |*compiled, part| compiled.* = suite(b, p, b.fmt("strand-tests-{s}", .{part}), part, target, optimize, test_imports, filters);
 
-    // The property tests alone, each named "fuzz: ...": what the fuzzers run. The
-    // whole suite in ReleaseSafe is one module of 8 minutes and 10 GB to compile,
-    // which left the hardened campaign none of its job; these take a minute of it.
-    const properties = suite(b, p, "strand-properties", target, optimize, test_imports, if (test_filter) |filter| &.{filter} else &.{"fuzz: "});
+    // The property tests alone, each named "fuzz: ...", from every part: what the fuzzers
+    // run, a minute of the hardened campaign's job to compile.
+    const properties = suite(b, p, "strand-properties", "", target, optimize, test_imports, if (test_filter) |filter| &.{filter} else &.{"fuzz: "});
     b.step("properties", "Run the property tests alone, which the fuzzers fuzz").dependOn(&b.addRunArtifact(properties).step);
 
     const test_step = b.step("test", "Run strand tests");
-    // The assembly reaches every test once, in one executable.
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // The parts reach every test once between them.
+    for (tests) |compiled| test_step.dependOn(&b.addRunArtifact(compiled).step);
     const scratch_tests = b.addTest(.{
         .name = "logbook-scratch-tests",
         .filters = if (test_filter) |filter| &.{filter} else &.{},
@@ -100,7 +104,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     // still be held to, and it is the default step: a module on its own
     // installs nothing, so `zig build` would otherwise do no work at all.
     const check_step = b.step("check", "Compile the tests and examples without running them");
-    check_step.dependOn(&tests.step);
+    for (tests) |compiled| check_step.dependOn(&compiled.step);
     check_step.dependOn(&scratch_tests.step);
     b.getInstallStep().dependOn(check_step);
 
@@ -370,13 +374,17 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
 }
 
-/// The tests under src/tests.zig that `filters` names, all of them with none.
-fn suite(b: *std.Build, p: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, imports: []const std.Build.Module.Import, filters: []const []const u8) *std.Build.Step.Compile {
-    return b.addTest(.{
-        .name = name,
-        .filters = filters,
-        .root_module = b.createModule(.{ .root_source_file = p.path("src/tests.zig"), .target = target, .optimize = optimize, .imports = imports }),
-    });
+/// The parts of src/tests.zig, each compiled as a test binary of its own.
+const test_parts = [_][]const u8{ "core", "json", "json-shapes", "jsonl", "formats" };
+
+/// The tests of src/tests.zig's `part` (every part for "") that `filters` names, all of them
+/// with none.
+fn suite(b: *std.Build, p: *std.Build, name: []const u8, part: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, imports: []const std.Build.Module.Import, filters: []const []const u8) *std.Build.Step.Compile {
+    const selected = b.addOptions();
+    selected.addOption([]const u8, "name", part);
+    const root = b.createModule(.{ .root_source_file = p.path("src/tests.zig"), .target = target, .optimize = optimize, .imports = imports });
+    root.addOptions("test_part", selected);
+    return b.addTest(.{ .name = name, .filters = filters, .root_module = root });
 }
 
 /// strand again, in the mode a benchmark builds in: an imported module keeps

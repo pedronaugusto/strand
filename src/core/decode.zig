@@ -166,7 +166,7 @@ fn emptiedByNull(comptime T: type) bool {
 /// Whether reading `T` into a value merges with it (`Duplicates.merge`): a
 /// record, an optional, a pointer, a sequence, an array or a map. Anything
 /// else, a type with a reading of its own among them, is read afresh.
-fn merges(comptime T: type, comptime policy: descriptor.Field) bool {
+fn merges(comptime T: type, comptime policy: descriptor.Value) bool {
     if (comptime isPairs(T)) return true;
     if (comptime descriptor.has(T, "strandDeserialize") or scalars.kind(T) != null) return false;
     return switch (@typeInfo(T)) {
@@ -522,7 +522,7 @@ pub fn Cursor(comptime Backend: type) type {
                 return value;
             }
             const default_value = (comptime descriptor.default(T, name)) orelse return error.MissingField;
-            return cloneField(F, comptime descriptor.field(T, name), default_value, self.context);
+            return cloneField(F, comptime descriptor.field(T, name).value(), default_value, self.context);
         }
         fn key(self: *Self) Error![]const u8 {
             self.request = .{ .expected = .text };
@@ -590,7 +590,7 @@ pub fn Cursor(comptime Backend: type) type {
             if (event != .integer) return error.UnexpectedType;
             return self.integer(T, event.integer);
         }
-        fn readFloat(self: *Self, comptime T: type, comptime policy: descriptor.Field) Error!T {
+        fn readFloat(self: *Self, comptime T: type, comptime policy: descriptor.Value) Error!T {
             @setRuntimeSafety(true);
             if (comptime @hasDecl(Backend, "number") and @hasDecl(Backend, "parseFloat")) {
                 if (try self.direct("number")) |lexeme| return Backend.parseFloat(T, lexeme, policy.exact, self.context);
@@ -609,7 +609,7 @@ pub fn Cursor(comptime Backend: type) type {
             if (policy.exact and std.math.isFinite(event.floating) and @as(f128, value) != event.floating) return error.InexactNumber;
             return value;
         }
-        pub fn read(self: *Self, comptime T: type, comptime policy: descriptor.Field) Errors(T, Backend)!T {
+        pub fn read(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend)!T {
             @setRuntimeSafety(true);
             comptime descriptor.check(T, Backend.capabilities, true, .borrowed);
             self.request = typeRequest(T, policy);
@@ -686,7 +686,7 @@ pub fn Cursor(comptime Backend: type) type {
                         inline for (i.field_names, i.field_attrs) |name, attrs| {
                             if (attrs.@"comptime") continue;
                             const F = @FieldType(T, name);
-                            @field(value, name) = if (try self.keptByNull(F, comptime descriptor.field(T, name))) try self.zero(F) else try self.readField(T, name);
+                            @field(value, name) = if (try self.keptByNull(F, comptime descriptor.field(T, name).value())) try self.zero(F) else try self.readField(T, name);
                         }
                         try self.end();
                         return value;
@@ -727,7 +727,7 @@ pub fn Cursor(comptime Backend: type) type {
             if (!access.used or !access.complete) return error.CustomRejected;
             return value;
         }
-        pub inline fn readFresh(self: *Self, comptime T: type, comptime policy: descriptor.Field) Errors(T, Backend)!T {
+        pub inline fn readFresh(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend)!T {
             if (try self.keptByNull(T, policy)) return self.zero(T);
             return self.read(T, policy);
         }
@@ -737,7 +737,7 @@ pub fn Cursor(comptime Backend: type) type {
         /// map's entries, a key given again taking its later value. Anything
         /// else is read afresh and replaces it. `null` under `Nulls.keep`
         /// leaves it, or empties a sequence or a map.
-        fn readInto(self: *Self, comptime T: type, comptime policy: descriptor.Field, into: *T) Errors(T, Backend)!void {
+        fn readInto(self: *Self, comptime T: type, comptime policy: descriptor.Value, into: *T) Errors(T, Backend)!void {
             @setRuntimeSafety(true);
             if (try self.keptByNull(T, policy)) {
                 if (comptime emptiedByNull(T)) into.* = try self.zero(T);
@@ -800,7 +800,7 @@ pub fn Cursor(comptime Backend: type) type {
                 var matches = try self.equals(variant_name, v.name);
                 inline for (v.aliases) |alias| matches = matches or try self.equals(variant_name, alias);
                 if (matches) {
-                    const value = @unionInit(T, name, try self.readFresh(F, .{ .name = name }));
+                    const value = @unionInit(T, name, try self.readFresh(F, .{}));
                     try self.end();
                     return value;
                 }
@@ -895,7 +895,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// An array or a vector; an array read into `prior`, a `*const T` or
         /// `null` known when compiled, reads each element into the one there.
-        fn fixed(self: *Self, comptime T: type, comptime policy: descriptor.Field, prior: anytype) Errors(T, Backend)!T {
+        fn fixed(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend)!T {
             const i = if (@typeInfo(T) == .array) @typeInfo(T).array else @typeInfo(T).vector;
             if (i.len > policy.max_len) return error.LengthLimit;
 
@@ -933,8 +933,8 @@ pub fn Cursor(comptime Backend: type) type {
                 if (self.context.diagnostics) |d| d.index(index);
                 if (comptime @TypeOf(prior) == *const T) {
                     element.* = prior[index];
-                    try self.readInto(i.child, .{ .name = "" }, element);
-                } else element.* = try self.readFresh(i.child, .{ .name = "" });
+                    try self.readInto(i.child, .{}, element);
+                } else element.* = try self.readFresh(i.child, .{});
                 if (self.context.diagnostics) |d| d.restore(mark);
             }
             try self.end();
@@ -980,7 +980,7 @@ pub fn Cursor(comptime Backend: type) type {
         /// A slice: text, bytes or a sequence. A sequence read into `prior`, a
         /// `T` or `null` known when compiled, reads each element into the one
         /// at its position there, and the rest afresh.
-        fn slice(self: *Self, comptime T: type, comptime policy: descriptor.Field, prior: anytype) Errors(T, Backend)!T {
+        fn slice(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend)!T {
             const i = @typeInfo(T).pointer;
             const direct_text = if (comptime i.child == u8 and @hasDecl(Backend, "text")) (if (policy.as != .bytes) try self.direct("text") else null) else null;
             // Under `text_or_bytes` a sequence of byte values is read as any sequence is.
@@ -1039,7 +1039,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// A sequence's element at `k`: read into `prior`'s at `k` where
         /// there is one, else afresh.
-        inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Field, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend)!void {
+        inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend)!void {
             const E = @typeInfo(T).pointer.child;
             const each = comptime descriptor.element(policy, E);
             if (comptime @TypeOf(prior) == T) if (k < prior.len) {
@@ -1050,24 +1050,24 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// A field read into what it holds; one with a codec of its own is
         /// read afresh.
-        inline fn readFieldInto(self: *Self, comptime T: type, comptime name: []const u8, into: *@FieldType(T, name)) Errors(T, Backend)!void {
+        fn readFieldInto(self: *Self, comptime T: type, comptime name: []const u8, into: *@FieldType(T, name)) Errors(T, Backend)!void {
             const declared = comptime descriptor.fieldOptions(T, name);
             if (@hasField(@TypeOf(declared), "codec")) {
                 into.* = try self.readField(T, name);
                 return;
             }
-            try self.readInto(@FieldType(T, name), comptime descriptor.field(T, name), into);
+            try self.readInto(@FieldType(T, name), comptime descriptor.field(T, name).value(), into);
             try descriptor.validate(T, name, into.*);
         }
-        inline fn readField(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend)!@FieldType(T, name) {
+        fn readField(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend)!@FieldType(T, name) {
             const declared = comptime descriptor.fieldOptions(T, name);
             const value = if (@hasField(@TypeOf(declared), "codec")) blk: {
                 try self.context.node();
-                var access: PolicyAccess(Backend, descriptor.field(T, name)) = .{ .cursor = self };
+                var access: PolicyAccess(Backend, descriptor.field(T, name).value()) = .{ .cursor = self };
                 const result = try declared.codec.decode(&access);
                 if (!access.used or !access.complete) return error.CustomRejected;
                 break :blk result;
-            } else try self.read(@FieldType(T, name), comptime descriptor.field(T, name));
+            } else try self.read(@FieldType(T, name), comptime descriptor.field(T, name).value());
             try descriptor.validate(T, name, value);
             return value;
         }
@@ -1125,7 +1125,7 @@ pub fn Cursor(comptime Backend: type) type {
                         if (comptime i.field_attrs[index].@"comptime") {
                             // A constant of the type: the member, when it is
                             // there, holds that value or the record is not one.
-                            const found_value = try self.read(F, f);
+                            const found_value = try self.read(F, comptime f.value());
                             if (!descriptor.same(F, found_value, @field(@as(T, undefined), field_name))) {
                                 if (diagnostics) |d| d.field(field_name);
                                 return error.UnexpectedType;
@@ -1133,7 +1133,7 @@ pub fn Cursor(comptime Backend: type) type {
                             if (lenient) filled[index] = true;
                         } else if (f.skip_decode or (again and duplicates == .first)) {
                             try self.skip();
-                        } else if (lenient and try self.keptByNull(F, f)) {
+                        } else if (lenient and try self.keptByNull(F, comptime f.value())) {
                             // `Nulls.keep`: the field keeps what it holds, or is
                             // emptied.
                             if (comptime emptiedByNull(F)) {
@@ -1151,14 +1151,11 @@ pub fn Cursor(comptime Backend: type) type {
                             try self.readFieldInto(T, field_name, &held);
                             @field(value, field_name) = held;
                             if (diagnostics) |d| d.restore(mark);
-                        } else if (diagnostics) |d| {
-                            const mark = d.checkpoint();
-                            d.field(field_name);
-                            @field(value, field_name) = try self.readField(T, field_name);
-                            d.restore(mark);
-                            if (lenient) filled[index] = true;
                         } else {
+                            const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
+                            if (diagnostics) |d| d.field(field_name);
                             @field(value, field_name) = try self.readField(T, field_name);
+                            if (diagnostics) |d| d.restore(mark);
                             if (lenient) filled[index] = true;
                         }
                         given[index] = !f.skip_decode;
@@ -1192,7 +1189,7 @@ pub fn Cursor(comptime Backend: type) type {
         /// Whether the next value is a `null` that `Nulls.keep` takes for a
         /// value of `F`, which has no null of its own: taken and counted, as
         /// `read` counts a value, if so.
-        inline fn keptByNull(self: *Self, comptime F: type, comptime policy: descriptor.Field) Error!bool {
+        fn keptByNull(self: *Self, comptime F: type, comptime policy: descriptor.Value) Error!bool {
             if (comptime readsNull(F)) return false;
             if (self.context.acceptance.nulls != .keep) return false;
             self.request = typeRequest(F, policy);
@@ -1281,7 +1278,7 @@ pub fn Cursor(comptime Backend: type) type {
 pub fn Access(comptime Backend: type) type {
     return PolicyAccess(Backend, .{});
 }
-fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Field) type {
+fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type {
     return struct {
         cursor: *Cursor(Backend),
         used: bool = false,
@@ -1515,7 +1512,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Field) type 
 pub fn clone(comptime T: type, value: T, c: *ctx.Context) ctx.DecodeError!T {
     return cloneField(T, .{}, value, c);
 }
-fn cloneField(comptime T: type, comptime policy: descriptor.Field, value: T, c: *ctx.Context) ctx.DecodeError!T {
+fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
     @setRuntimeSafety(true);
     try c.enter();
     defer c.leave();
@@ -1546,7 +1543,7 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Field, value: T, c: 
         .@"struct" => |i| {
             var result = value;
             inline for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| if (!attrs.@"comptime") {
-                @field(result, name) = try cloneField(F, comptime descriptor.field(T, name), @field(value, name), c);
+                @field(result, name) = try cloneField(F, comptime descriptor.field(T, name).value(), @field(value, name), c);
                 try descriptor.validate(T, name, @field(result, name));
             };
             return result;
@@ -1659,7 +1656,7 @@ fn Filtered(comptime Backend: type) type {
 pub fn CompoundAccess(comptime Backend: type) type {
     return PolicyCompoundAccess(Backend, .{});
 }
-fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Field) type {
+fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Value) type {
     return struct {
         access: *PolicyAccess(Backend, policy),
         header: model.Compound,
@@ -1698,7 +1695,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Fiel
             self.count += 1;
             return self.access.cursor.readSeed(seed);
         }
-        fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Field) Errors(T, Backend)!T {
+        fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Value) Errors(T, Backend)!T {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
@@ -1762,7 +1759,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Fiel
     };
 }
 
-fn expectedKind(comptime T: type, comptime policy: descriptor.Field) ctx.Diagnostics.Expected {
+fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnostics.Expected {
     if (comptime scalars.kind(T)) |k| return if (k == .text) .text else .integer;
     // A type with a codec of its own has no shape the core can name: what
     // its codec reads says what it asks for.
@@ -1783,7 +1780,7 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Field) ctx.Diagnos
     };
 }
 
-fn typeRequest(comptime T: type, comptime policy: descriptor.Field) model.Request {
+fn typeRequest(comptime T: type, comptime policy: descriptor.Value) model.Request {
     var result: model.Request = .{ .expected = expectedKind(T, policy), .exact = policy.exact, .borrow = policy.borrow };
     if (comptime scalars.kind(T)) |k| {
         if (k != .text) result.integer_bits = @typeInfo(scalars.Representation(T)).int.bits;

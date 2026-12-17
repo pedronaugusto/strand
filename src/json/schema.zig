@@ -70,7 +70,7 @@ const Gen = struct {
     recursive: []const type,
 
     /// The schema of a value of `T` in a place with `policy`.
-    fn schema(comptime g: Gen, comptime T: type, comptime policy: descriptor.Field, comptime path: []const u8) []const u8 {
+    fn schema(comptime g: Gen, comptime T: type, comptime policy: descriptor.Value, comptime path: []const u8) []const u8 {
         for (g.recursive, 0..) |R, i| if (R == T) {
             if (T == g.root and path.len != 0) return "{\"$ref\":\"#\"}";
             if (T != g.root) return "{\"$ref\":\"#/$defs/" ++ defName(g.recursive, i) ++ "\"}";
@@ -78,7 +78,7 @@ const Gen = struct {
         return g.body(T, path, policy);
     }
 
-    fn body(comptime g: Gen, comptime T: type, comptime path: []const u8, comptime policy: descriptor.Field) []const u8 {
+    fn body(comptime g: Gen, comptime T: type, comptime path: []const u8, comptime policy: descriptor.Value) []const u8 {
         if (descriptor.has(T, "strand_json_schema")) return T.strand_json_schema;
         if (descriptor.has(T, "StrandRawFormat")) return "true";
         if (descriptor.has(T, "strandSerialize") or descriptor.has(T, "strandDeserialize") or descriptor.has(T, "StrandKey") or descriptor.has(T, "strand_scalar") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_named_shape"))
@@ -173,7 +173,7 @@ const Gen = struct {
             var s = if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))
             else
-                g.schema(F, f, path ++ "." ++ name);
+                g.schema(F, f.value(), path ++ "." ++ name);
             if (@hasField(@TypeOf(declared), "range")) s = numberIn(F, declared.range);
             if (@hasField(@TypeOf(declared), "description")) s = merge(s, "\"description\":" ++ string(declared.description));
             const names: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{f.name} ++ f.aliases else &.{f.name};
@@ -257,13 +257,13 @@ fn list(comptime names: []const []const u8) []const u8 {
 
 /// A text field: JSON's string. Bytes have no JSON spelling; bytes that are
 /// text when they can be (`.text_or_bytes`) are a string or their byte values.
-fn text(comptime policy: descriptor.Field, comptime path: []const u8) []const u8 {
+fn text(comptime policy: descriptor.Value, comptime path: []const u8) []const u8 {
     if (policy.as == .bytes) @compileError(path ++ ": JSON has no bytes; give the field a codec");
     if (policy.as == .text_or_bytes) return "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}}]}";
     return "{\"type\":\"string\"}";
 }
 
-fn maxItems(comptime policy: descriptor.Field) []const u8 {
+fn maxItems(comptime policy: descriptor.Value) []const u8 {
     if (policy.max_len == std.math.maxInt(usize)) return "";
     return std.fmt.comptimePrint(",\"maxItems\":{d}", .{policy.max_len});
 }

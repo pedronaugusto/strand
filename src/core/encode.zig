@@ -11,7 +11,7 @@ pub fn serialize(value: anytype, serializer: anytype, c: *ctx.Context) Errors(@T
 }
 const Active = struct { address: usize, previous: ?*const Active };
 /// An aegis scalar: the integer it holds, or a duration's or size's text.
-fn emitScalar(comptime policy: descriptor.Field, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
+fn emitScalar(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
     const T = @TypeOf(value);
     if (comptime scalars.kind(T) == .text) {
         var buffer: [T.max_text_len]u8 = undefined;
@@ -38,7 +38,7 @@ fn octets(value: []const u8, out: anytype, c: *ctx.Context, active: ?*const Acti
     for (value) |b| try emit(.{}, b, out, c, active);
     try out.end(c);
 }
-fn emit(comptime policy: descriptor.Field, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
+fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
     @setRuntimeSafety(true);
     const T = @TypeOf(value);
     try c.node();
@@ -212,7 +212,7 @@ fn omit(comptime T: type, comptime name: []const u8, value: T, c: *ctx.Context) 
 pub fn Access(comptime Backend: type) type {
     return PolicyAccess(Backend, .{});
 }
-fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Field) type {
+fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type {
     return struct {
         out: *Backend,
         context: *ctx.Context,
@@ -467,13 +467,13 @@ fn emitField(comptime T: type, comptime name: []const u8, value: T, out: anytype
     const declared = comptime descriptor.fieldOptions(T, name);
     if (@hasField(@TypeOf(declared), "codec")) {
         try c.node();
-        var access: PolicyAccess(@TypeOf(out.*), descriptor.field(T, name)) = .{ .out = out, .context = c, .active = active };
+        var access: PolicyAccess(@TypeOf(out.*), descriptor.field(T, name).value()) = .{ .out = out, .context = c, .active = active };
         try declared.codec.encode(@field(value, name), &access);
         if (!access.used) return error.CustomRejected;
-    } else try emit(comptime descriptor.field(T, name), @field(value, name), out, c, active);
+    } else try emit(comptime descriptor.field(T, name).value(), @field(value, name), out, c, active);
 }
 
-fn emitOptional(comptime T: type, comptime policy: descriptor.Field, value: T, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(T, @TypeOf(out.*))!void {
+fn emitOptional(comptime T: type, comptime policy: descriptor.Value, value: T, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(T, @TypeOf(out.*))!void {
     if (value) |v| {
         if (@TypeOf(out.*).capabilities.nested_optional) {
             try begin(out, c, .some, "", 1);

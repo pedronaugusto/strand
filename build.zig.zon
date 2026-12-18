@@ -1,6 +1,6 @@
 .{
     .name = .strand,
-    .version = "0.15.0",
+    .version = "0.16.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x9a4b2ab5656b3f0,
     .paths = .{
@@ -15,8 +15,8 @@
         // Syncing a file and telling files apart. Pinned to a commit; the
         // hash is what the build checks.
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.0#a8f9d3d3aae7b52315abe508b62fecf8be6056b2",
-            .hash = "airlock-0.8.0-rfvu6BpgCQBZ6TqduXh-YS2j5XIhXGSLOYaaiuVXvXSp",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.1#2d40a1238a7bf3b0d3f79248831407be14c4d55d",
+            .hash = "airlock-0.8.1-rfvu6BF3CQBEYeuUkSX68kuLDljZNXnJB5VTdM_WEmSm",
         },
 
         // Types that make the checked work in the core safe by construction:
@@ -55,8 +55,8 @@
         },
 
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#5d278e3ebc36e63bce8042f5a5ae251bdd2fec11",
-            .hash = "shakedown-0.8.0-BR8U40gSHQDdBB4ICK-qnoQ_icweKfeUSnOi8NnzRueh",
+            .url = "git+https://github.com/pedronaugusto/shakedown#b92eb37a348af71e193068369c13ad9ff45f7d5f",
+            .hash = "shakedown-0.8.0-BR8U402uHQCxCM_tR_VVDF3Ub8vARHbSZtM_MGNyRZG4",
         },
     },
 }

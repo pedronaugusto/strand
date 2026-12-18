@@ -43,7 +43,7 @@ const Batch = struct {
     transfer: []const u8 = "",
 };
 
-fn batch(arena: std.mem.Allocator, input: []const u8) json.ParseError(Batch)!Batch {
+fn batch(arena: std.mem.Allocator, input: []const u8) json.ParseError(Batch, lenient)!Batch {
     return json.parseLeaky(Batch, arena, input, lenient, .{});
 }
 

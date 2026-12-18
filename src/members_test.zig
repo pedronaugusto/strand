@@ -16,7 +16,7 @@ const api = @import("json/api.zig");
 /// The parser the iterator is held to: the one that streams the input, as the
 /// iterator does, and so stops at the first error in input order. A parse that
 /// takes the tape checks the whole input first (docs/design.md, "JSON's tape").
-fn streamed(comptime T: type, a: std.mem.Allocator, bytes: []const u8, comptime accept: json.Accept, options: json.ParseOptions) json.ParseError(T)!T {
+fn streamed(comptime T: type, a: std.mem.Allocator, bytes: []const u8, comptime accept: json.Accept, options: json.ParseOptions) json.ParseError(T, accept)!T {
     return api.parseLeakyWith(T, .json, .stream, a, bytes, accept, options);
 }
 

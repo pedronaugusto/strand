@@ -45,7 +45,7 @@ pub const Raw = struct {
     /// The value, as a `T`: `parseLeaky` over the bytes, with its options and its
     /// ownership. Strings with no escape point into `raw.bytes`, so they live as
     /// long as those do.
-    pub fn parse(raw: Raw, comptime T: type, arena: std.mem.Allocator, comptime accept: Accept, options: ParseOptions) ParseError(T)!T {
+    pub fn parse(raw: Raw, comptime T: type, arena: std.mem.Allocator, comptime accept: Accept, options: ParseOptions) ParseError(T, accept)!T {
         return parseLeaky(T, arena, raw.bytes, accept, options);
     }
 };
@@ -191,9 +191,11 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar, comptime readin
         }
     };
 }
-/// Everything parsing a `T` can fail with.
-pub fn ParseError(comptime T: type) type {
-    return @typeInfo(@TypeOf(parseLeaky(T, @as(std.mem.Allocator, undefined), "", .{}, .{}))).error_union.error_set;
+/// Everything parsing a `T` under `accept` can fail with. The errors are the
+/// parse's own, so the parse they name is the one compiled: another reading
+/// here would compile a second decoder of `T` that nothing runs.
+pub fn ParseError(comptime T: type, comptime accept: Accept) type {
+    return @typeInfo(@TypeOf(parseLeaky(T, @as(std.mem.Allocator, undefined), "", accept, .{}))).error_union.error_set;
 }
 fn context(arena: std.mem.Allocator, comptime accept: Accept, options: ParseOptions, grammar: decoding.Grammar) core.Context {
     if (options.diagnostics) |d| {
@@ -335,7 +337,7 @@ pub fn Prefix(comptime T: type) type {
 /// the caller's, as a stream decoder reads one value and leaves the rest: a
 /// pretty JSON Lines record is read this way out of the bytes buffered behind
 /// it, across the line breaks inside it.
-pub fn parsePrefixLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) ParseError(T)!Prefix(T) {
+pub fn parsePrefixLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) ParseError(T, accept)!Prefix(T) {
     var c = context(arena, accept, options, .json);
     if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
     return Dialect(T, .json, readingOf(accept)).front(&c, input);

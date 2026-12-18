@@ -2,7 +2,7 @@
   "release_legs": "one", "links_in_one_job": ["macos"],
   "compile_step": "check",
   "compile_timeout_minutes": 19,
-  "compile_jobs": {"riscv64": {"ReleaseSafe": 2}},
+  "compile_jobs": {"riscv64": {"ReleaseSafe": 2}, "linux": {"ReleaseFast": 2}},
   "targets": [
     "x86_64-linux-gnu",
     "aarch64-linux-gnu",

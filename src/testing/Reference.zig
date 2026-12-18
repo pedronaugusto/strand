@@ -100,7 +100,7 @@ pub const Encoder = struct {
     }
     pub fn validateRaw(_: *Encoder, payload: []const u8, c: *core.Context) core.EncodeError!void {
         var backend: Self = .{ .input = payload };
-        var cursor: core_decode.Cursor(Self) = .{ .backend = &backend, .context = c };
+        var cursor: core_decode.Cursor(Self, .{}) = .{ .backend = &backend, .context = c };
         cursor.skip() catch |err| switch (err) {
             error.InputLimit => return error.InputLimit,
             error.DepthLimit => return error.DepthLimit,

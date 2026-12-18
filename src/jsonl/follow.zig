@@ -22,6 +22,7 @@
 const line_module = @import("line.zig");
 const reader_module = @import("reader.zig");
 const core = @import("../core.zig");
+const json = @import("../json/api.zig");
 
 const std = @import("std");
 const aegis = @import("aegis");
@@ -219,7 +220,7 @@ const shared = struct {
         /// line with no newline on it is a line the writer has not
         /// finished, and this is the whole difference between following a
         /// file and reading one.
-        reader: strand.Reader(void).Options = .{},
+        reader: strand.Reader(void, .{}).Options = .{},
         /// How to wait when the file has nothing more on it yet.
         wait: Wait = .{ .poll = .literal("20ms") },
         /// How to get the file the path names now, or `null` to follow
@@ -286,7 +287,7 @@ const shared = struct {
     /// acted on rather than reported. `ReopenFailed` is that opener
     /// failing with `error.OpenFailed`, or the system refusing to say which file a handle is;
     /// ask your own opener for diagnostics.
-    pub const NextError = strand.Reader(void).NextError || error{
+    pub const NextError = strand.Reader(void, .{}).NextError || error{
         SeekFailed,
         Truncated,
         ReopenFailed,
@@ -343,7 +344,8 @@ const shared = struct {
 /// What it follows is the open handle, unless it was given an `Opener`, in
 /// which case it follows the path: see `Options.reopen` for the semantics,
 /// and `truncated` and `restart` for what a rotation looks like without one.
-pub fn Follower(comptime T: type) type {
+/// `accept` is how each record is read (`json.Accept`).
+pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
     return struct {
         /// The caller's `File.Reader`, which this follower reads through.
         /// The handle this follower was built on is not owned and is never
@@ -355,7 +357,7 @@ pub fn Follower(comptime T: type) type {
         source: *std.Io.File.Reader,
         /// The line layer. Public so that `reader.lines.number` and
         /// `reader.lines.fault` are readable, and read-only otherwise.
-        reader: strand.Reader(T),
+        reader: strand.Reader(T, accept),
         /// Read-only after `init`.
         options: Options,
         /// How many times this follower has begun again on a file: once per
@@ -745,7 +747,7 @@ test "a rotated follower checkpoints the identity it adopted before reading" {
     var source = file.reader(testing.io, &buffer);
     var path: PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "new.jsonl" };
     const identity: Identity = .{ .fingerprint = .{ .length = 14 } };
-    var follower = Follower(Event).init(testing.allocator, &source, .{
+    var follower = Follower(Event, .{}).init(testing.allocator, &source, .{
         .reopen = path.opener(),
         .identity = identity,
     });

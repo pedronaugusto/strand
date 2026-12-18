@@ -72,7 +72,7 @@ test "a copy outlives the input and the parse arena, Raw included" {
     };
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     var input = "{\"text\":\"borrowed\",\"escaped\":\"es\\u0063aped\",\"rows\":[{\"words\":[\"one\",\"two\"]}],\"maybe\":\"yes\",\"absent\":null,\"arm\":{\"words\":\"arm\"},\"raw\":{ \"n\": 2.50 }}".*;
-    const source = json.parseLeaky(T, arena.allocator(), &input, .{}) catch |err| {
+    const source = json.parseLeaky(T, arena.allocator(), &input, .{}, .{}) catch |err| {
         arena.deinit();
         return err;
     };
@@ -125,7 +125,7 @@ test "a copy covers parsed shapes and releases everything on every allocation fa
         \\ "sentinel_array":[1,2],"pointer":{"text":"pointed"},"empty":[],
         \\ "raw":[ 1, 2.00 ],"number":12345678901234567890,"real":1.25,
         \\ "flag":true,"tag":"second","vector":[4,5]}
-    , .{});
+    , .{}, .{});
     try allocationFailures(source);
 }
 
@@ -135,7 +135,7 @@ test "a dynamic value is copied into storage of its own" {
     const source = try json.parseLeaky(json.Value, arena.allocator(),
         \\{"text":"value","numbers":[1,-2.5,1234567890123456789012345678901234567890],
         \\ "flags":[true,false,null],"nested":{"key":[{"another":"text"}]},"object":{},"array":[]}
-    , .{});
+    , .{}, .{});
     try allocationFailures(source);
 }
 
@@ -167,7 +167,7 @@ test "a copy walks recursive schemas and constant fields" {
     };
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const source = try json.parseLeaky(Node, arena.allocator(), "{\"text\":\"root\",\"children\":[{\"text\":\"leaf\",\"children\":[]}]}", .{});
+    const source = try json.parseLeaky(Node, arena.allocator(), "{\"text\":\"root\",\"children\":[{\"text\":\"leaf\",\"children\":[]}]}", .{}, .{});
     try allocationFailures(source);
     try copyAndFree(testing.allocator, @as(?[]const u8, null));
     try copyAndFree(testing.allocator, @as(union(enum) { none, words: []const u8 }, .none));

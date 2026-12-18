@@ -58,6 +58,40 @@ pub const Acceptance = struct {
     invalid_unicode: InvalidUnicode = .refuse,
 };
 
+/// What of a reading's acceptance shapes the code that reads a record, fixed
+/// when the reading is compiled: whether a record merges a member given again
+/// (`merge`: never, as each record's type declares, or always), and whether a
+/// null keeps a value. A record is read by one of two paths, a strict one
+/// that knows nothing of merging or kept nulls and a lenient one; only the
+/// paths a reading can take are compiled. The rest of the acceptance is the
+/// context's, read where it is checked.
+pub const Reading = struct {
+    merge: Merge = .by_type,
+    keep_nulls: bool = false,
+
+    pub const Merge = enum { never, by_type, always };
+
+    /// The reading `acceptance` asks for.
+    pub fn of(comptime acceptance: Acceptance) Reading {
+        return .{
+            .merge = if (acceptance.duplicates) |d| (if (d == .merge) .always else .never) else .by_type,
+            .keep_nulls = acceptance.nulls == .keep,
+        };
+    }
+
+    /// Whether this reading's compiled paths take every record `acceptance`
+    /// can ask for: it never reads strictly what `acceptance` merges or
+    /// reads with nulls kept.
+    pub fn covers(reading: Reading, acceptance: Acceptance) bool {
+        if (acceptance.nulls == .keep and !reading.keep_nulls) return false;
+        return switch (reading.merge) {
+            .always => true,
+            .by_type => acceptance.duplicates != .merge,
+            .never => if (acceptance.duplicates) |d| d != .merge else false,
+        };
+    }
+};
+
 /// A size in bytes: aegis's, read and written in its text form (`64KiB`,
 /// `16MiB`, `1.5GB`) and logged with `{f}`. Every byte limit and bound strand
 /// is given is one.

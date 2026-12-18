@@ -45,19 +45,21 @@ pub const Raw = struct {
     /// The value, as a `T`: `parseLeaky` over the bytes, with its options and its
     /// ownership. Strings with no escape point into `raw.bytes`, so they live as
     /// long as those do.
-    pub fn parse(raw: Raw, comptime T: type, arena: std.mem.Allocator, options: ParseOptions) ParseError(T)!T {
-        return parseLeaky(T, arena, raw.bytes, options);
+    pub fn parse(raw: Raw, comptime T: type, arena: std.mem.Allocator, comptime accept: Accept, options: ParseOptions) ParseError(T)!T {
+        return parseLeaky(T, arena, raw.bytes, accept, options);
     }
 };
 pub const Parsed = core.Parsed;
 pub const Value = @import("Value.zig").Value;
-/// How JSON is read. The defaults read it strictly; the rest are the choices
-/// a reader that must take what a more lenient one takes may want (Go's
-/// `encoding/json` reads as `.duplicates = .merge, .names = .fold_case,
-/// .nulls = .keep, .integers = .digits, .invalid_unicode = .replace` with
-/// unknown fields ignored).
-pub const ParseOptions = struct {
-    limits: core.Limits = .{},
+/// How JSON is read, fixed when the reading is compiled: each parse takes it
+/// as a comptime argument, and compiles only the record paths it can take. The
+/// defaults read strictly; the rest are the choices a reader that must take
+/// what a more lenient one takes may want (Go's `encoding/json` reads as
+/// `.duplicates = .merge, .names = .fold_case, .nulls = .keep, .integers =
+/// .digits, .invalid_unicode = .replace` with unknown fields ignored). A
+/// caller that chooses at run time branches over the readings it names, each
+/// compiled.
+pub const Accept = struct {
     ignore_unknown_fields: bool = false,
     /// A record's member, or an object's key read as a map's, given twice:
     /// refused (the default); kept `.first`, `.last`, or `.merge`d, the later
@@ -78,33 +80,39 @@ pub const ParseOptions = struct {
     /// its pair: refused, or read with each as U+FFFD (`.replace`). Map keys
     /// and member names are read so too; a `Raw` keeps its bytes as written.
     invalid_unicode: core.InvalidUnicode = .refuse,
+};
+/// What bounds a parse and where it reports, given at run time.
+pub const ParseOptions = struct {
+    limits: core.Limits = .{},
     diagnostics: ?*core.Diagnostics = null,
 };
-fn acceptance(options: ParseOptions) core.Acceptance {
+fn acceptance(comptime accept: Accept) core.Acceptance {
     return .{
-        .reject_unknown_fields = !options.ignore_unknown_fields,
-        .duplicates = options.duplicates,
-        .names = options.names,
-        .nulls = options.nulls,
-        .integers = options.integers,
-        .invalid_unicode = options.invalid_unicode,
+        .reject_unknown_fields = !accept.ignore_unknown_fields,
+        .duplicates = accept.duplicates,
+        .names = accept.names,
+        .nulls = accept.nulls,
+        .integers = accept.integers,
+        .invalid_unicode = accept.invalid_unicode,
     };
 }
-fn Decode(comptime T: type) type {
-    return Dialect(T, .json);
+/// The record paths `accept` compiles (`core.Reading`): readings that differ
+/// in no more share one decoder.
+fn readingOf(comptime accept: Accept) core.Reading {
+    return comptime core.Reading.of(acceptance(accept));
 }
 /// Which reader a parse takes: the tape where it fits and else the input
 /// streamed (`either`, every parse's), or one of them, for the test that
 /// holds them to the same answers.
 pub const Backend = enum { either, stream, tape };
-fn Dialect(comptime T: type, comptime grammar: decoding.Grammar) type {
+fn Dialect(comptime T: type, comptime grammar: decoding.Grammar, comptime reading: core.Reading) type {
     const Wire = decoding.Dialect(grammar);
     const Reader = tape.Reader(grammar);
     return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*Wire, undefined), @as(*core.Context, undefined)))).error_union.error_set ||
-            @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*Reader, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*Wire, undefined), @as(*core.Context, undefined), reading))).error_union.error_set ||
+            @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*Reader, undefined), @as(*core.Context, undefined), reading))).error_union.error_set;
         /// What the parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, Wire);
+        pub const Made = core.Out(T, Wire, reading);
         /// The parse's value in a type of its own, as aegis's boundary marker
         /// asks of what it refines, whatever `T` is.
         const Refined = struct { value: Made };
@@ -143,7 +151,7 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar) type {
                     var reader: Reader = undefined;
                     reader.init(c, &held, input);
                     defer reader.deinit();
-                    return core.decodeAs(T, seed, &reader, c) catch |err| {
+                    return core.decodeAs(T, seed, &reader, c, reading) catch |err| {
                         if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                         return err;
                     };
@@ -154,7 +162,7 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar) type {
             var decoder: Wire = undefined;
             decoder.init(c, input);
             defer decoder.deinit();
-            const result = core.decodeAs(T, seed, &decoder, c) catch |err| {
+            const result = core.decodeAs(T, seed, &decoder, c, reading) catch |err| {
                 if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                 return err;
             };
@@ -174,7 +182,7 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar) type {
             var decoder: Wire = undefined;
             decoder.init(c, input);
             defer decoder.deinit();
-            var cursor: core.Cursor(Wire) = .{ .backend = &decoder, .context = c };
+            var cursor: core.Cursor(Wire, reading) = .{ .backend = &decoder, .context = c };
             const value = cursor.readFresh(T, .{}) catch |err| {
                 if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                 return err;
@@ -185,76 +193,76 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar) type {
 }
 /// Everything parsing a `T` can fail with.
 pub fn ParseError(comptime T: type) type {
-    return @typeInfo(@TypeOf(parseLeaky(T, @as(std.mem.Allocator, undefined), "", .{}))).error_union.error_set;
+    return @typeInfo(@TypeOf(parseLeaky(T, @as(std.mem.Allocator, undefined), "", .{}, .{}))).error_union.error_set;
 }
-fn context(arena: std.mem.Allocator, options: ParseOptions, grammar: decoding.Grammar) core.Context {
+fn context(arena: std.mem.Allocator, comptime accept: Accept, options: ParseOptions, grammar: decoding.Grammar) core.Context {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = formatName(grammar);
     }
     var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = acceptance(options);
+    c.acceptance = acceptance(accept);
     c.diagnostics = options.diagnostics;
     return c;
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T).run))).error_union.error_set!Parsed(T) {
-    return parseDialect(T, .json, ownership, gpa, input, options);
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Dialect(T, .json, readingOf(accept)).run))).error_union.error_set!Parsed(T) {
+    return parseDialect(T, .json, ownership, gpa, input, accept, options);
 }
 /// What diagnostics call the format read: JSONC is JSON with comments.
 fn formatName(grammar: decoding.Grammar) []const u8 {
     return if (grammar == .json5) "json5" else "json";
 }
-fn parseDialect(comptime T: type, comptime grammar: decoding.Grammar, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Dialect(T, grammar).run))).error_union.error_set!Parsed(T) {
+fn parseDialect(comptime T: type, comptime grammar: decoding.Grammar, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Dialect(T, grammar, readingOf(accept)).run))).error_union.error_set!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = formatName(grammar);
     }
     const acquisition: core.AcquisitionOptions = .{
         .limits = options.limits,
-        .acceptance = acceptance(options),
+        .acceptance = acceptance(accept),
         .diagnostics = options.diagnostics,
     };
-    return core.acquire(T, ownership, gpa, input, acquisition, Dialect(T, grammar).run);
+    return core.acquire(T, ownership, gpa, input, acquisition, Dialect(T, grammar, readingOf(accept)).run);
 }
 /// `input` as a `T`, owned by the returned `Parsed`. Strings with nothing to
 /// unescape point into `input`, which must outlive the result.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
-    return parseWith(T, .borrowed, gpa, input, options);
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+    return parseWith(T, .borrowed, gpa, input, accept, options);
 }
 /// `parse`, with every string copied: the result is independent of `input`.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
-    return parseWith(T, .owned, gpa, input, options);
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+    return parseWith(T, .owned, gpa, input, accept, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(Decode(T).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
-    return parseLeakyDialect(T, .json, arena, input, options);
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(Dialect(T, .json, readingOf(accept)).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
+    return parseLeakyDialect(T, .json, arena, input, accept, options);
 }
 /// What `seed` makes of `input`: a seed reads with state its type alone cannot
 /// carry (`core.deserializeSeeded`), and hands each nested value a seed of its own.
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .json).Error!Dialect(core.Seeded(@TypeOf(seed)), .json).Made {
-    return parseLeakySeededDialect(seed, .json, arena, input, options);
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .json, readingOf(accept)).Error!Dialect(core.Seeded(@TypeOf(seed)), .json, readingOf(accept)).Made {
+    return parseLeakySeededDialect(seed, .json, arena, input, accept, options);
 }
-fn parseLeakySeededDialect(seed: anytype, comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), grammar).Error!Dialect(core.Seeded(@TypeOf(seed)), grammar).Made {
-    var c = context(arena, options, grammar);
+fn parseLeakySeededDialect(seed: anytype, comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), grammar, readingOf(accept)).Error!Dialect(core.Seeded(@TypeOf(seed)), grammar, readingOf(accept)).Made {
+    var c = context(arena, accept, options, grammar);
     if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    return Dialect(core.Seeded(@TypeOf(seed)), grammar).runSeeded(&c, input, seed, .either);
+    return Dialect(core.Seeded(@TypeOf(seed)), grammar, readingOf(accept)).runSeeded(&c, input, seed, .either);
 }
-fn parseLeakyDialect(comptime T: type, comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(Dialect(T, grammar).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
-    var c = context(arena, options, grammar);
+fn parseLeakyDialect(comptime T: type, comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(Dialect(T, grammar, readingOf(accept)).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
+    var c = context(arena, accept, options, grammar);
     if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    return Dialect(T, grammar).run(&c, input);
+    return Dialect(T, grammar, readingOf(accept)).run(&c, input);
 }
 /// `parseLeaky` of a dialect by the reader `backend` names: the
 /// differential test's.
-pub fn parseLeakyWith(comptime T: type, comptime grammar: decoding.Grammar, comptime backend: Backend, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(Dialect(T, grammar).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
-    var c = context(arena, options, grammar);
+pub fn parseLeakyWith(comptime T: type, comptime grammar: decoding.Grammar, comptime backend: Backend, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(Dialect(T, grammar, readingOf(accept)).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
+    var c = context(arena, accept, options, grammar);
     if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    return Dialect(T, grammar).runBy(&c, input, backend);
+    return Dialect(T, grammar, readingOf(accept)).runBy(&c, input, backend);
 }
 /// Writes `input`'s tape and drops it: what the differential test asks of
 /// writing alone, the syntax and wire limits it finds.
-pub fn writeTapeOnly(comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) core.DecodeError!void {
-    var c = context(arena, options, grammar);
+pub fn writeTapeOnly(comptime grammar: decoding.Grammar, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) core.DecodeError!void {
+    var c = context(arena, accept, options, grammar);
     var written = (try tape.write(grammar, &c, input, tape.fits(&c, input.len) orelse return error.OutOfMemory)) orelse return error.OutOfMemory;
     written.deinit();
 }
@@ -265,20 +273,20 @@ pub fn writeTapeOnly(comptime grammar: decoding.Grammar, arena: std.mem.Allocato
 /// JSONC writer: what is written is JSON.
 pub const jsonc = struct {
     /// `json.parse` of JSONC.
-    pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .jsonc, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
-        return parseDialect(T, .jsonc, .borrowed, gpa, input, options);
+    pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .jsonc, .borrowed, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+        return parseDialect(T, .jsonc, .borrowed, gpa, input, accept, options);
     }
     /// `json.parseOwned` of JSONC.
-    pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .jsonc, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
-        return parseDialect(T, .jsonc, .owned, gpa, input, options);
+    pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .jsonc, .owned, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+        return parseDialect(T, .jsonc, .owned, gpa, input, accept, options);
     }
     /// `json.parseLeaky` of JSONC.
-    pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseLeakyDialect(T, .jsonc, arena, input, options))).error_union.error_set!T {
-        return parseLeakyDialect(T, .jsonc, arena, input, options);
+    pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseLeakyDialect(T, .jsonc, arena, input, accept, options))).error_union.error_set!T {
+        return parseLeakyDialect(T, .jsonc, arena, input, accept, options);
     }
     /// `parseLeakySeeded` in JSONC.
-    pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .jsonc).Error!Dialect(core.Seeded(@TypeOf(seed)), .jsonc).Made {
-        return parseLeakySeededDialect(seed, .jsonc, arena, input, options);
+    pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .jsonc, readingOf(accept)).Error!Dialect(core.Seeded(@TypeOf(seed)), .jsonc, readingOf(accept)).Made {
+        return parseLeakySeededDialect(seed, .jsonc, arena, input, accept, options);
     }
 };
 /// JSON5 (json5.org), JSON for people to write: JSONC's comments and final
@@ -293,20 +301,20 @@ pub const jsonc = struct {
 /// and not as JSON. A `Raw` read from JSON5 keeps its text, so it is JSON5.
 pub const json5 = struct {
     /// `json.parse` of JSON5.
-    pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .json5, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
-        return parseDialect(T, .json5, .borrowed, gpa, input, options);
+    pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .json5, .borrowed, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+        return parseDialect(T, .json5, .borrowed, gpa, input, accept, options);
     }
     /// `json.parseOwned` of JSON5.
-    pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .json5, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
-        return parseDialect(T, .json5, .owned, gpa, input, options);
+    pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseDialect(T, .json5, .owned, gpa, input, accept, options))).error_union.error_set!Parsed(T) {
+        return parseDialect(T, .json5, .owned, gpa, input, accept, options);
     }
     /// `json.parseLeaky` of JSON5.
-    pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseLeakyDialect(T, .json5, arena, input, options))).error_union.error_set!T {
-        return parseLeakyDialect(T, .json5, arena, input, options);
+    pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) @typeInfo(@TypeOf(parseLeakyDialect(T, .json5, arena, input, accept, options))).error_union.error_set!T {
+        return parseLeakyDialect(T, .json5, arena, input, accept, options);
     }
     /// `parseLeakySeeded` in JSON5.
-    pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .json5).Error!Dialect(core.Seeded(@TypeOf(seed)), .json5).Made {
-        return parseLeakySeededDialect(seed, .json5, arena, input, options);
+    pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) Dialect(core.Seeded(@TypeOf(seed)), .json5, readingOf(accept)).Error!Dialect(core.Seeded(@TypeOf(seed)), .json5, readingOf(accept)).Made {
+        return parseLeakySeededDialect(seed, .json5, arena, input, accept, options);
     }
     /// Everything writing a `T` as JSON5 can fail with.
     pub fn WriteError(comptime T: type) type {
@@ -327,15 +335,15 @@ pub fn Prefix(comptime T: type) type {
 /// the caller's, as a stream decoder reads one value and leaves the rest: a
 /// pretty JSON Lines record is read this way out of the bytes buffered behind
 /// it, across the line breaks inside it.
-pub fn parsePrefixLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Prefix(T) {
-    var c = context(arena, options, .json);
+pub fn parsePrefixLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) ParseError(T)!Prefix(T) {
+    var c = context(arena, accept, options, .json);
     if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    return Dialect(T, .json).front(&c, input);
+    return Dialect(T, .json, readingOf(accept)).front(&c, input);
 }
 /// Bounded bridge with standard dynamic numeric alternatives and standard owner.
 /// Transfers one arena; the stable standard owner permits managed Array mutation.
-pub fn parseStdValue(gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) core.DecodeError!std.json.Parsed(std.json.Value) {
-    var owner = try parseOwned(Value, gpa, input, options);
+pub fn parseStdValue(gpa: std.mem.Allocator, input: []const u8, comptime accept: Accept, options: ParseOptions) core.DecodeError!std.json.Parsed(std.json.Value) {
+    var owner = try parseOwned(Value, gpa, input, accept, options);
     defer if (owner.isLive()) owner.deinit();
     return std_value.take(&owner, options.limits);
 }

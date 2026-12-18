@@ -1,5 +1,6 @@
 //! One bounded typed mapping kernel over immediate semantic events.
 const std = @import("std");
+const aegis = @import("aegis");
 const limit = @import("limit.zig");
 const descriptor = @import("descriptor.zig");
 const ctx = @import("context.zig");
@@ -10,9 +11,12 @@ const xenoglyph = @import("xenoglyph");
 /// Backend.next(context, request) must meter wire reads/scratch through context before
 /// doing that work, validate grammar, and distinguish input from scratch spans.
 /// endInput verifies no trailing value. All backend errors are named.
-pub fn deserialize(comptime T: type, backend: anytype, c: *ctx.Context) Errors(T, @TypeOf(backend.*))!T {
+/// `reading` is what of the context's acceptance the compiled record paths
+/// take (`Reading`), and covers it.
+pub fn deserialize(comptime T: type, backend: anytype, c: *ctx.Context, comptime reading: ctx.Reading) Errors(T, @TypeOf(backend.*), reading)!T {
     comptime descriptor.check(T, @TypeOf(backend.*).capabilities, true, .borrowed);
-    var cursor: Cursor(@TypeOf(backend.*)) = .{ .backend = backend, .context = c };
+    aegis.assert.invariant(reading.covers(c.acceptance), "the compiled reading takes every record the acceptance asks for");
+    var cursor: Cursor(@TypeOf(backend.*), reading) = .{ .backend = backend, .context = c };
     const value = try cursor.readFresh(T, .{});
     try backend.endInput(c);
     return value;
@@ -23,8 +27,9 @@ pub fn deserialize(comptime T: type, backend: anytype, c: *ctx.Context) Errors(T
 /// carries what the type alone cannot (serde's `DeserializeSeed`): state the reading
 /// needs, handed down to each nested value by a seed of its own (`elementSeed`).
 /// Its return type is written out, its errors a named set.
-pub fn deserializeSeeded(seed: anytype, backend: anytype, c: *ctx.Context) SeedErrors(@TypeOf(seed), @TypeOf(backend.*))!SeedOut(@TypeOf(seed), @TypeOf(backend.*)) {
-    var cursor: Cursor(@TypeOf(backend.*)) = .{ .backend = backend, .context = c };
+pub fn deserializeSeeded(seed: anytype, backend: anytype, c: *ctx.Context, comptime reading: ctx.Reading) SeedErrors(@TypeOf(seed), @TypeOf(backend.*), reading)!SeedOut(@TypeOf(seed), @TypeOf(backend.*), reading) {
+    aegis.assert.invariant(reading.covers(c.acceptance), "the compiled reading takes every record the acceptance asks for");
+    var cursor: Cursor(@TypeOf(backend.*), reading) = .{ .backend = backend, .context = c };
     const value = try cursor.readSeed(seed);
     try backend.endInput(c);
     return value;
@@ -56,32 +61,32 @@ pub fn unseeded(comptime T: type) SeedOf(T) {
 }
 
 /// What reading `T` from `Backend` makes: `T`, or the seed's value.
-pub fn Out(comptime T: type, comptime Backend: type) type {
-    return if (isSeeded(T)) SeedOut(T.strand_seed, Backend) else T;
+pub fn Out(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {
+    return if (isSeeded(T)) SeedOut(T.strand_seed, Backend, reading) else T;
 }
 
-fn DecodeAsErrors(comptime T: type, comptime Backend: type) type {
-    return if (isSeeded(T)) SeedErrors(T.strand_seed, Backend) else Errors(T, Backend);
+fn DecodeAsErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {
+    return if (isSeeded(T)) SeedErrors(T.strand_seed, Backend, reading) else Errors(T, Backend, reading);
 }
 
 /// `deserialize`, or `deserializeSeeded` with `seed` when `T` is `Seeded`: the one
 /// call every format's runner makes.
-pub fn decodeAs(comptime T: type, seed: SeedOf(T), backend: anytype, c: *ctx.Context) DecodeAsErrors(T, @TypeOf(backend.*))!Out(T, @TypeOf(backend.*)) {
-    if (comptime isSeeded(T)) return deserializeSeeded(seed, backend, c);
-    return deserialize(T, backend, c);
+pub fn decodeAs(comptime T: type, seed: SeedOf(T), backend: anytype, c: *ctx.Context, comptime reading: ctx.Reading) DecodeAsErrors(T, @TypeOf(backend.*), reading)!Out(T, @TypeOf(backend.*), reading) {
+    if (comptime isSeeded(T)) return deserializeSeeded(seed, backend, c, reading);
+    return deserialize(T, backend, c, reading);
 }
 
-fn SeedResult(comptime Seed: type, comptime Backend: type) type {
-    return @TypeOf(@as(Seed, undefined).strandDeserializeSeed(@as(*Access(Backend), undefined)));
+fn SeedResult(comptime Seed: type, comptime Backend: type, comptime reading: ctx.Reading) type {
+    return @TypeOf(@as(Seed, undefined).strandDeserializeSeed(@as(*PolicyAccess(Backend, reading, .{}), undefined)));
 }
 
 /// The value a seed makes.
-pub fn SeedOut(comptime Seed: type, comptime Backend: type) type {
-    return @typeInfo(SeedResult(Seed, Backend)).error_union.payload;
+pub fn SeedOut(comptime Seed: type, comptime Backend: type, comptime reading: ctx.Reading) type {
+    return @typeInfo(SeedResult(Seed, Backend, reading)).error_union.payload;
 }
 
-fn SeedErrors(comptime Seed: type, comptime Backend: type) type {
-    const errors = @typeInfo(SeedResult(Seed, Backend)).error_union.error_set;
+fn SeedErrors(comptime Seed: type, comptime Backend: type, comptime reading: ctx.Reading) type {
+    const errors = @typeInfo(SeedResult(Seed, Backend, reading)).error_union.error_set;
     if (@typeInfo(errors).error_set.error_names == null) @compileError("seeds require a named error set");
     return ctx.DecodeError || Backend.Error || errors;
 }
@@ -256,7 +261,7 @@ inline fn validText(comptime Backend: type, bytes: []const u8) bool {
     return Backend.capabilities.utf8_text or std.unicode.utf8ValidateSlice(bytes);
 }
 
-pub fn Cursor(comptime Backend: type) type {
+pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
     return struct {
         backend: *Backend,
         context: *ctx.Context,
@@ -466,7 +471,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// What a value read fresh holds where `null` keeps it (`Nulls.keep`):
         /// its type's zero. A type with none refuses the null.
-        fn zero(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        fn zero(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             if (comptime isPairs(T)) return .{ .items = &.{} };
             switch (@typeInfo(T)) {
                 .bool => return false,
@@ -506,7 +511,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// A field's default, as a record fills a field no member gave: its
         /// declared default made, or its literal default copied.
-        fn defaultOf(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend)!@FieldType(T, name) {
+        fn defaultOf(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend, reading)!@FieldType(T, name) {
             const F = @FieldType(T, name);
             const declared = comptime descriptor.fieldOptions(T, name);
             if (@hasField(@TypeOf(declared), "default") and @typeInfo(@TypeOf(declared.default)) == .@"fn") {
@@ -609,7 +614,7 @@ pub fn Cursor(comptime Backend: type) type {
             if (policy.exact and std.math.isFinite(event.floating) and @as(f128, value) != event.floating) return error.InexactNumber;
             return value;
         }
-        pub fn read(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend)!T {
+        pub fn read(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend, reading)!T {
             @setRuntimeSafety(true);
             comptime descriptor.check(T, Backend.capabilities, true, .borrowed);
             self.request = typeRequest(T, policy);
@@ -619,7 +624,7 @@ pub fn Cursor(comptime Backend: type) type {
             if (comptime descriptor.has(T, "strandDeserialize")) {
                 try self.context.enterHook();
                 defer self.context.leaveHook();
-                var access: PolicyAccess(Backend, policy) = .{ .cursor = self };
+                var access: PolicyAccess(Backend, reading, policy) = .{ .cursor = self };
                 const value = try T.strandDeserialize(&access);
                 if (!access.used or !access.complete) return error.CustomRejected;
                 return value;
@@ -716,18 +721,18 @@ pub fn Cursor(comptime Backend: type) type {
         /// type without one is the type's zero. A record's field is the
         /// record's to keep, and an optional's value its own.
         /// One value read by `seed` through an access, as a codec reads it.
-        pub fn readSeed(self: *Self, seed: anytype) SeedErrors(@TypeOf(seed), Backend)!SeedOut(@TypeOf(seed), Backend) {
+        pub fn readSeed(self: *Self, seed: anytype) SeedErrors(@TypeOf(seed), Backend, reading)!SeedOut(@TypeOf(seed), Backend, reading) {
             self.request = .{};
             try self.context.node();
             try self.context.chargeWork(1);
             try self.context.enterHook();
             defer self.context.leaveHook();
-            var access: Access(Backend) = .{ .cursor = self };
+            var access: PolicyAccess(Backend, reading, .{}) = .{ .cursor = self };
             const value = try seed.strandDeserializeSeed(&access);
             if (!access.used or !access.complete) return error.CustomRejected;
             return value;
         }
-        pub inline fn readFresh(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend)!T {
+        pub inline fn readFresh(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend, reading)!T {
             if (try self.keptByNull(T, policy)) return self.zero(T);
             return self.read(T, policy);
         }
@@ -737,7 +742,7 @@ pub fn Cursor(comptime Backend: type) type {
         /// map's entries, a key given again taking its later value. Anything
         /// else is read afresh and replaces it. `null` under `Nulls.keep`
         /// leaves it, or empties a sequence or a map.
-        fn readInto(self: *Self, comptime T: type, comptime policy: descriptor.Value, into: *T) Errors(T, Backend)!void {
+        fn readInto(self: *Self, comptime T: type, comptime policy: descriptor.Value, into: *T) Errors(T, Backend, reading)!void {
             @setRuntimeSafety(true);
             if (try self.keptByNull(T, policy)) {
                 if (comptime emptiedByNull(T)) into.* = try self.zero(T);
@@ -756,7 +761,7 @@ pub fn Cursor(comptime Backend: type) type {
                 const entry = @typeInfo(@FieldType(T, "items")).pointer.child;
                 try self.context.enterHook();
                 defer self.context.leaveHook();
-                var access: PolicyAccess(Backend, policy) = .{ .cursor = self };
+                var access: PolicyAccess(Backend, reading, policy) = .{ .cursor = self };
                 into.* = .{ .items = try access.pairsFrom(@FieldType(entry, "key"), @FieldType(entry, "value"), into.items) };
                 if (!access.used or !access.complete) return error.CustomRejected;
                 return;
@@ -787,7 +792,7 @@ pub fn Cursor(comptime Backend: type) type {
                 else => unreachable,
             }
         }
-        fn readUnion(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        fn readUnion(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const i = @typeInfo(T).@"union";
             const opt = comptime descriptor.options(T);
             if (@hasField(@TypeOf(opt), "tag")) return self.tagged(T);
@@ -818,7 +823,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// Routing scans a bounded record once, then replays just the selected
         /// payload. This supports content-before-tag without an unbounded DOM.
-        fn tagged(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        fn tagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const opt = comptime descriptor.options(T);
             const record_start = if (self.pending != null) self.pending_start else self.backend.offset();
             const header = try self.start(.record);
@@ -865,7 +870,7 @@ pub fn Cursor(comptime Backend: type) type {
                         var backend: Replayed(Backend) = undefined;
                         self.backend.replay(&backend, span.start, span.end);
                         defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                        break :blk try deserialize(F, &backend, self.context);
+                        break :blk try deserialize(F, &backend, self.context, reading);
                     } else if (F == void) blk: {
                         // An arm with nothing in it has no field for another
                         // member: an unknown one, refused or passed over.
@@ -877,7 +882,7 @@ pub fn Cursor(comptime Backend: type) type {
                         self.backend.replay(&backend, record_start, record_end);
                         defer if (@hasDecl(Backend, "deinit")) backend.deinit();
                         var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .tag = opt.tag };
-                        break :blk try deserialize(F, &filtered, self.context);
+                        break :blk try deserialize(F, &filtered, self.context, reading);
                     };
                     return @unionInit(T, name, value);
                 }
@@ -889,13 +894,13 @@ pub fn Cursor(comptime Backend: type) type {
                 var backend: Replayed(Backend) = undefined;
                 self.backend.replay(&backend, span.start, span.end);
                 defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                return @unionInit(T, opt.other, try deserialize(F, &backend, self.context));
+                return @unionInit(T, opt.other, try deserialize(F, &backend, self.context, reading));
             }
             return error.UnknownVariant;
         }
         /// An array or a vector; an array read into `prior`, a `*const T` or
         /// `null` known when compiled, reads each element into the one there.
-        fn fixed(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend)!T {
+        fn fixed(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend, reading)!T {
             const i = if (@typeInfo(T) == .array) @typeInfo(T).array else @typeInfo(T).vector;
             if (i.len > policy.max_len) return error.LengthLimit;
 
@@ -980,7 +985,7 @@ pub fn Cursor(comptime Backend: type) type {
         /// A slice: text, bytes or a sequence. A sequence read into `prior`, a
         /// `T` or `null` known when compiled, reads each element into the one
         /// at its position there, and the rest afresh.
-        fn slice(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend)!T {
+        fn slice(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend, reading)!T {
             const i = @typeInfo(T).pointer;
             const direct_text = if (comptime i.child == u8 and @hasDecl(Backend, "text")) (if (policy.as != .bytes) try self.direct("text") else null) else null;
             // Under `text_or_bytes` a sequence of byte values is read as any sequence is.
@@ -1039,7 +1044,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// A sequence's element at `k`: read into `prior`'s at `k` where
         /// there is one, else afresh.
-        inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend)!void {
+        inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend, reading)!void {
             const E = @typeInfo(T).pointer.child;
             const each = comptime descriptor.element(policy, E);
             if (comptime @TypeOf(prior) == T) if (k < prior.len) {
@@ -1050,7 +1055,7 @@ pub fn Cursor(comptime Backend: type) type {
         }
         /// A field read into what it holds; one with a codec of its own is
         /// read afresh.
-        fn readFieldInto(self: *Self, comptime T: type, comptime name: []const u8, into: *@FieldType(T, name)) Errors(T, Backend)!void {
+        fn readFieldInto(self: *Self, comptime T: type, comptime name: []const u8, into: *@FieldType(T, name)) Errors(T, Backend, reading)!void {
             const declared = comptime descriptor.fieldOptions(T, name);
             if (@hasField(@TypeOf(declared), "codec")) {
                 into.* = try self.readField(T, name);
@@ -1059,11 +1064,11 @@ pub fn Cursor(comptime Backend: type) type {
             try self.readInto(@FieldType(T, name), comptime descriptor.field(T, name).value(), into);
             try descriptor.validate(T, name, into.*);
         }
-        fn readField(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend)!@FieldType(T, name) {
+        fn readField(self: *Self, comptime T: type, comptime name: []const u8) Errors(T, Backend, reading)!@FieldType(T, name) {
             const declared = comptime descriptor.fieldOptions(T, name);
             const value = if (@hasField(@TypeOf(declared), "codec")) blk: {
                 try self.context.node();
-                var access: PolicyAccess(Backend, descriptor.field(T, name).value()) = .{ .cursor = self };
+                var access: PolicyAccess(Backend, reading, descriptor.field(T, name).value()) = .{ .cursor = self };
                 const result = try declared.codec.decode(&access);
                 if (!access.used or !access.complete) return error.CustomRejected;
                 break :blk result;
@@ -1074,16 +1079,24 @@ pub fn Cursor(comptime Backend: type) type {
         /// A record of `T` read into `value`: `fresh`, a field no member gives
         /// takes its default; else into what `value` holds, each member merging
         /// with its field (`Duplicates.merge`).
-        fn record(self: *Self, comptime T: type, value: *T, fresh: bool) Errors(T, Backend)!void {
+        fn record(self: *Self, comptime T: type, value: *T, fresh: bool) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const declared: descriptor.Duplicates = if (@hasField(@TypeOf(opt), "duplicates")) opt.duplicates else .reject;
             const duplicates = self.context.acceptance.duplicates orelse declared;
             // A strict reading takes the path that knows nothing of merging
-            // or kept nulls, so that it pays for neither.
-            if (fresh and duplicates != .merge and self.context.acceptance.nulls != .keep) return self.recordWith(T, value, true, duplicates, false);
+            // or kept nulls, so that it pays for neither, and compiles only
+            // the paths its reading can take: one that always merges or keeps
+            // nulls never reads strictly, one that never does reads leniently
+            // only into a value it holds.
+            const strict = comptime !reading.keep_nulls and switch (reading.merge) {
+                .never => true,
+                .by_type => declared != .merge,
+                .always => false,
+            };
+            if (strict and fresh) return self.recordWith(T, value, true, duplicates, false);
             return self.recordWith(T, value, fresh, duplicates, true);
         }
-        fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool) Errors(T, Backend)!void {
+        fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool) Errors(T, Backend, reading)!void {
             const i = @typeInfo(T).@"struct";
             const opt = comptime descriptor.options(T);
             const acceptance = self.context.acceptance;
@@ -1276,11 +1289,11 @@ pub fn Cursor(comptime Backend: type) type {
 /// record/tuple/newtype. A second read or no read is rejected. It cannot obtain
 /// an unmetered token source through this contract.
 pub fn Access(comptime Backend: type) type {
-    return PolicyAccess(Backend, .{});
+    return PolicyAccess(Backend, .{}, .{});
 }
-fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type {
+fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime policy: descriptor.Value) type {
     return struct {
-        cursor: *Cursor(Backend),
+        cursor: *Cursor(Backend, reading),
         used: bool = false,
         complete: bool = true,
         pub const Error = ctx.DecodeError || Backend.Error;
@@ -1300,7 +1313,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (event != .number) return error.UnexpectedType;
             return self.cursor.context.retain(event.number.bytes, event.number.lifetime, policy.borrow);
         }
-        pub fn begin(self: *Self, kind: model.Kind) Error!PolicyCompoundAccess(Backend, policy) {
+        pub fn begin(self: *Self, kind: model.Kind) Error!PolicyCompoundAccess(Backend, reading, policy) {
             if (self.used) return error.CustomRejected;
             self.used = true;
             self.complete = false;
@@ -1309,7 +1322,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (header.len) |n| if (n > policy.max_len) return error.LengthLimit;
             return .{ .access = self, .header = header };
         }
-        pub fn named(self: *Self, comptime T: type, kind: model.Kind, name: []const u8) Errors(T, Backend)!T {
+        pub fn named(self: *Self, comptime T: type, kind: model.Kind, name: []const u8) Errors(T, Backend, reading)!T {
             var compound = try self.begin(kind);
             defer compound.abort();
             if (!try self.cursor.equals(compound.header.name, name)) return error.UnexpectedType;
@@ -1323,7 +1336,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (!try self.cursor.equals(compound.header.name, name)) return error.UnexpectedType;
             try compound.finish();
         }
-        pub fn namedTuple(self: *Self, comptime T: type, name: []const u8) Errors(T, Backend)!T {
+        pub fn namedTuple(self: *Self, comptime T: type, name: []const u8) Errors(T, Backend, reading)!T {
             var compound = try self.begin(.named_tuple);
             defer compound.abort();
             if (!try self.cursor.equals(compound.header.name, name)) return error.UnexpectedType;
@@ -1374,7 +1387,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (!std.unicode.utf8ValidCodepoint(event.scalar)) return error.InvalidUtf8;
             return event.scalar;
         }
-        pub fn sequence(self: *Self, comptime T: type) Errors(T, Backend)![]T {
+        pub fn sequence(self: *Self, comptime T: type) Errors(T, Backend, reading)![]T {
             var sequence_access = try self.begin(.sequence);
             defer sequence_access.abort();
             if (sequence_access.header.len) |n| {
@@ -1390,7 +1403,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
                 if (n >= policy.max_len) return error.LengthLimit;
                 if (n >= self.cursor.context.limits.container_items) return error.ItemLimit;
                 if (n == result.len) {
-                    const capacity = try Cursor(Backend).capacityAfter(n, hint, @min(policy.max_len, self.cursor.context.limits.container_items));
+                    const capacity = try Cursor(Backend, reading).capacityAfter(n, hint, @min(policy.max_len, self.cursor.context.limits.container_items));
                     const grown = try self.alloc(T, capacity);
                     try self.chargeWork(n);
                     @memcpy(grown[0..n], result[0..n]);
@@ -1421,14 +1434,14 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (event != .simple) return error.UnexpectedType;
             return event.simple;
         }
-        pub fn readPairs(self: *Self, comptime K: type, comptime V: type) (Errors(K, Backend) || Errors(V, Backend))![]model.Pair(K, V) {
+        pub fn readPairs(self: *Self, comptime K: type, comptime V: type) (Errors(K, Backend, reading) || Errors(V, Backend, reading))![]model.Pair(K, V) {
             return self.pairsFrom(K, V, &.{});
         }
         /// A map's entries after `prior`'s. Where the reading names a choice
         /// for a key given twice (`Acceptance.duplicates`), a key already
         /// there keeps its first value (`first`) or takes the later one read
         /// afresh (`last`, `merge`); otherwise every entry is kept, in order.
-        fn pairsFrom(self: *Self, comptime K: type, comptime V: type, prior: []const model.Pair(K, V)) (Errors(K, Backend) || Errors(V, Backend))![]model.Pair(K, V) {
+        fn pairsFrom(self: *Self, comptime K: type, comptime V: type, prior: []const model.Pair(K, V)) (Errors(K, Backend, reading) || Errors(V, Backend, reading))![]model.Pair(K, V) {
             const duplicates = self.cursor.context.acceptance.duplicates;
             const unique = duplicates != null and duplicates.? != .reject;
             var map = try self.begin(.map);
@@ -1456,7 +1469,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
                     continue;
                 };
                 if (n == storage.len) {
-                    const capacity = try Cursor(Backend).capacityAfter(n, hint, @min(policy.max_len, self.cursor.context.limits.container_items));
+                    const capacity = try Cursor(Backend, reading).capacityAfter(n, hint, @min(policy.max_len, self.cursor.context.limits.container_items));
                     const next = try self.alloc(model.Pair(K, V), capacity);
                     try self.chargeWork(n);
                     @memcpy(next[0..n], storage[0..n]);
@@ -1476,7 +1489,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             }
             return null;
         }
-        pub fn read(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        pub fn read(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             if (self.used) return error.CustomRejected;
             self.used = true;
             if (!self.cursor.context.replaying) self.cursor.context.items -= 1;
@@ -1565,26 +1578,26 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
     }
 }
 
-fn Errors(comptime T: type, comptime Backend: type) type {
+fn Errors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {
     @setEvalBranchQuota(1_000_000);
-    return ctx.DecodeError || Backend.Error || HookErrors(T, Backend, &.{});
+    return ctx.DecodeError || Backend.Error || HookErrors(T, Backend, reading, &.{});
 }
-fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const type) type {
+fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading, comptime seen: []const type) type {
     for (seen) |prior| if (T == prior) return error{};
     const next = seen ++ .{T};
     if (descriptor.has(T, "strandDeserialize")) {
-        const result = @TypeOf(T.strandDeserialize(@as(*Access(Backend), undefined)));
+        const result = @TypeOf(T.strandDeserialize(@as(*PolicyAccess(Backend, reading, .{}), undefined)));
         const errors = @typeInfo(result).error_union.error_set;
         if (@typeInfo(errors).error_set.error_names == null) @compileError("data codecs require a named error set");
         return errors;
     }
     return switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, next),
+        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, reading, next),
         inline .@"struct", .@"union" => |i| blk: {
             var Set: type = error{};
             for (i.field_types, i.field_names) |F, name| {
                 const opt = descriptor.fieldOptions(T, name);
-                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "decode")) Set = Set || @typeInfo(@TypeOf(opt.codec.decode(@as(*Access(Backend), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, next);
+                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "decode")) Set = Set || @typeInfo(@TypeOf(opt.codec.decode(@as(*PolicyAccess(Backend, reading, .{}), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, reading, next);
                 if (@hasField(@TypeOf(opt), "default") and @typeInfo(@TypeOf(opt.default)) == .@"fn") Set = Set || @typeInfo(@TypeOf(opt.default(@as(*ctx.Context, undefined)))).error_union.error_set;
             }
             if (@typeInfo(Set).error_set.error_names == null) @compileError("field codecs and defaults require named errors");
@@ -1654,11 +1667,11 @@ fn Filtered(comptime Backend: type) type {
 /// Bounded compound visitor: every member is read through the same kernel;
 /// finishing validates the declared arity and consumes the explicit end marker.
 pub fn CompoundAccess(comptime Backend: type) type {
-    return PolicyCompoundAccess(Backend, .{});
+    return PolicyCompoundAccess(Backend, .{}, .{});
 }
-fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Value) type {
+fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime policy: descriptor.Value) type {
     return struct {
-        access: *PolicyAccess(Backend, policy),
+        access: *PolicyAccess(Backend, reading, policy),
         header: model.Compound,
         count: usize = 0,
         key_pending: bool = false,
@@ -1669,7 +1682,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
             if (!self.live or self.key_pending) return error.CustomRejected;
             return !try self.access.cursor.atEnd();
         }
-        pub fn key(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        pub fn key(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             if (!self.live or self.key_pending or (self.header.kind != .map and self.header.kind != .record)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
@@ -1682,12 +1695,12 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
             if (event == .bytes) try self.access.cursor.context.span(event.bytes.bytes.len, true);
             return self.access.cursor.read(T, .{});
         }
-        pub fn element(self: *Self, comptime T: type) Errors(T, Backend)!T {
+        pub fn element(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             return self.elementPolicy(T, .{});
         }
         /// The next member's value or item, read by `seed`, which may be of any seed
         /// type: each nested position its own.
-        pub fn elementSeed(self: *Self, seed: anytype) SeedErrors(@TypeOf(seed), Backend)!SeedOut(@TypeOf(seed), Backend) {
+        pub fn elementSeed(self: *Self, seed: anytype) SeedErrors(@TypeOf(seed), Backend, reading)!SeedOut(@TypeOf(seed), Backend, reading) {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
@@ -1695,7 +1708,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
             self.count += 1;
             return self.access.cursor.readSeed(seed);
         }
-        fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Value) Errors(T, Backend)!T {
+        fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Value) Errors(T, Backend, reading)!T {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
@@ -1722,7 +1735,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
         }
         /// A held value, read as a `T`. Its bytes and nodes were counted when
         /// it was held; reading it again costs work and allocation only.
-        pub fn readHeld(self: *Self, comptime T: type, held: Held) Errors(T, Backend)!T {
+        pub fn readHeld(self: *Self, comptime T: type, held: Held) Errors(T, Backend, reading)!T {
             const cursor = self.access.cursor;
             const was_replaying = cursor.context.replaying;
             cursor.context.replaying = true;
@@ -1730,10 +1743,10 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
             var backend: Replayed(Backend) = undefined;
             cursor.backend.replay(&backend, held.start, held.end);
             defer if (@hasDecl(Replayed(Backend), "deinit")) backend.deinit();
-            return deserialize(T, &backend, cursor.context);
+            return deserialize(T, &backend, cursor.context, reading);
         }
         /// A held value, read by `seed`.
-        pub fn readHeldSeed(self: *Self, seed: anytype, held: Held) SeedErrors(@TypeOf(seed), Replayed(Backend))!SeedOut(@TypeOf(seed), Replayed(Backend)) {
+        pub fn readHeldSeed(self: *Self, seed: anytype, held: Held) SeedErrors(@TypeOf(seed), Replayed(Backend), reading)!SeedOut(@TypeOf(seed), Replayed(Backend), reading) {
             const cursor = self.access.cursor;
             const was_replaying = cursor.context.replaying;
             cursor.context.replaying = true;
@@ -1741,7 +1754,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime policy: descriptor.Valu
             var backend: Replayed(Backend) = undefined;
             cursor.backend.replay(&backend, held.start, held.end);
             defer if (@hasDecl(Replayed(Backend), "deinit")) backend.deinit();
-            return deserializeSeeded(seed, &backend, cursor.context);
+            return deserializeSeeded(seed, &backend, cursor.context, reading);
         }
         pub fn finish(self: *Self) Error!void {
             if (!self.live or self.key_pending) return error.CustomRejected;

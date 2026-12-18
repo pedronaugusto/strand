@@ -115,7 +115,7 @@ fn numbers(_: void, case: *shakedown.Case) anyerror!void {
     case.note("{x} as {s}", .{ @as(u64, @bitCast(v)), spelled });
     // It reads back as the same double, and is JSON.
     try std.testing.expectEqual(if (v == 0) 0 else v, try std.fmt.parseFloat(f64, spelled));
-    var parsed = try json.parse(f64, gpa, spelled, .{});
+    var parsed = try json.parse(f64, gpa, spelled, .{}, .{});
     defer parsed.deinit();
 }
 

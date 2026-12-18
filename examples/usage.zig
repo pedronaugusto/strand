@@ -36,8 +36,7 @@ pub fn main() !void {
     try log.write(.{ .kind = "close", .at = 3 });
 
     var source: std.Io.Reader = .fixed(out.written());
-    var events: strand.jsonl.Reader(Event) = .init(arena, &source, .{
-        .parse = .{ .ignore_unknown_fields = true },
+    var events: strand.jsonl.Reader(Event, .{ .ignore_unknown_fields = true }) = .init(arena, &source, .{
         .max_line_bytes = .literal("64KiB"),
         .on_malformed = .fail,
     });

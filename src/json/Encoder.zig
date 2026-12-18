@@ -277,7 +277,7 @@ pub fn Dialect(comptime json5: bool) type {
             decoder.init(c, payload);
             decoder.checking = true;
             defer decoder.deinit();
-            var cursor: core.Cursor(Decoder) = .{ .backend = &decoder, .context = c };
+            var cursor: core.Cursor(Decoder, .{}) = .{ .backend = &decoder, .context = c };
             cursor.skip() catch |err| return encodeError(err);
             decoder.endInput(c) catch |err| return encodeError(err);
         }

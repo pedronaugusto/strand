@@ -70,14 +70,14 @@ test "a seed makes its own type's value, and hands nested values seeds of other 
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     var numbers: [4]usize = @splat(0);
-    const read = try strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[1, [2, 3], {\"n\": 4, \"m\": [5]}, \"x\"]", .{});
+    const read = try strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[1, [2, 3], {\"n\": 4, \"m\": [5]}, \"x\"]", .{}, .{});
     try testing.expectEqual(@as(usize, 8), read);
     try testing.expectEqualSlices(usize, &.{ 0, 1, 3, 1 }, &numbers);
     // The value made is the seed's own type.
     try testing.expect(@TypeOf(read) == usize);
     // Limits and syntax errors as any parse's; the seed's own errors too.
-    try testing.expectError(error.SyntaxError, strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[1,", .{}));
-    try testing.expectError(error.TooDeep, strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[[[[[1]]]]]", .{}));
+    try testing.expectError(error.SyntaxError, strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[1,", .{}, .{}));
+    try testing.expectError(error.TooDeep, strand.json.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, state.allocator(), "[[[[[1]]]]]", .{}, .{}));
 }
 
 test "every format reads with a seed" {
@@ -87,9 +87,9 @@ test "every format reads with a seed" {
     var numbers: [4]usize = @splat(0);
     const seed: Tally = .{ .numbers = &numbers, .depth = 0 };
     const nested = "[1, [2, 3]]";
-    try testing.expectEqual(@as(usize, 5), try strand.json.parseLeakySeeded(seed, a, nested, .{}));
-    try testing.expectEqual(@as(usize, 5), try strand.json.jsonc.parseLeakySeeded(seed, a, "[1, [2, 3], ] // c", .{}));
-    try testing.expectEqual(@as(usize, 5), try strand.json.json5.parseLeakySeeded(seed, a, "[1, [2, 3],]", .{}));
+    try testing.expectEqual(@as(usize, 5), try strand.json.parseLeakySeeded(seed, a, nested, .{}, .{}));
+    try testing.expectEqual(@as(usize, 5), try strand.json.jsonc.parseLeakySeeded(seed, a, "[1, [2, 3], ] // c", .{}, .{}));
+    try testing.expectEqual(@as(usize, 5), try strand.json.json5.parseLeakySeeded(seed, a, "[1, [2, 3],]", .{}, .{}));
     try testing.expectEqual(@as(usize, 5), try strand.yaml.parseLeakySeeded(seed, a, nested, .{}));
     try testing.expectEqual(@as(usize, 5), try strand.zon.parseLeakySeeded(seed, a, ".{ 1, .{ 2, 3 } }", .{}));
     try testing.expect(try strand.toml.parseLeakySeeded(seed, a, "a = [1, [2, 3]]", .{}) > 0);
@@ -112,7 +112,10 @@ fn anySeeded(_: void, case: *shakedown.Case) anyerror!void {
     const a = state.allocator();
     inline for (.{ strand.json, strand.json.jsonc, strand.json.json5, strand.yaml, strand.zon, strand.toml, strand.ini, strand.dotenv, strand.urlencoded, strand.csv, strand.xml, strand.cbor, strand.msgpack }) |format| {
         var numbers: [4]usize = @splat(0);
-        if (format.parseLeakySeeded(Tally{ .numbers = &numbers, .depth = 0 }, a, input, .{})) |read| {
+        const seed: Tally = .{ .numbers = &numbers, .depth = 0 };
+        // JSON's dialects take their acceptance ahead of their options.
+        const made = if (format == strand.json or format == strand.json.jsonc or format == strand.json.json5) format.parseLeakySeeded(seed, a, input, .{}, .{}) else format.parseLeakySeeded(seed, a, input, .{});
+        if (made) |read| {
             var counted: usize = 0;
             for (numbers) |n| counted += n;
             try testing.expect(counted <= read);

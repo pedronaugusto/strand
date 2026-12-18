@@ -63,8 +63,7 @@ try log.write(.{ .kind = "retry", .at = 2, .level = .warn });
 try log.write(.{ .kind = "close", .at = 3 });
 
 var source: std.Io.Reader = .fixed(out.written());
-var events: strand.jsonl.Reader(Event) = .init(arena, &source, .{
-    .parse = .{ .ignore_unknown_fields = true },
+var events: strand.jsonl.Reader(Event, .{ .ignore_unknown_fields = true }) = .init(arena, &source, .{
     .max_line_bytes = .literal("64KiB"),
     .on_malformed = .fail,
 });
@@ -92,14 +91,16 @@ gained an arm, separated records, and a line protocol.
 
 ## JSON
 
-`strand.json.parse(T, gpa, bytes, options)` returns a `Parsed(T)` whose strings
+`strand.json.parse(T, gpa, bytes, accept, options)` returns a `Parsed(T)` whose strings
 borrow from `bytes` where they need no unescaping: keep `bytes` alive and
 unchanged while the value is used. `parseOwned` copies everything and is
 independent of the input. `parseLeaky` puts the value on an arena the caller
 owns and resets. `deinit` an owner exactly once.
 
-Parsing is strict: an unknown field and a key given twice are refused unless the
-options say otherwise, every string must be UTF-8, and an integer is converted
+What a parse accepts (`json.Accept`) is given at compile time, and what bounds it
+and where it reports (`json.ParseOptions`: `limits`, `diagnostics`) at run time;
+`.{}` is the default of each. Parsing is strict: an unknown field and a key given
+twice are refused unless `accept` says otherwise, every string must be UTF-8, and an integer is converted
 from its decimal digits with no float in between, so a number that does not fit
 its type is refused rather than rounded. Ignored fields and `Raw` values are
 checked like the rest. The default limits are 16 MiB of input or output, 128
@@ -147,7 +148,7 @@ codec of its own declares `strand_json_schema`, since strand cannot know what th
 writes, and one that does not is refused when it is compiled.
 
 A reading can accept more than the strict default, each choice a field of
-`json.ParseOptions` honoured by the one decode path: `.duplicates = .merge` reads a
+`json.Accept` honoured by the one decode path: `.duplicates = .merge` reads a
 member given again into what the first left (`.first` and `.last` keep one;
 `null` leaves it to each type), `.names = .fold_case` matches a name exactly and then
 by case folding, `.nulls = .keep` lets `null` keep a value that has no null (a
@@ -222,14 +223,14 @@ const text =
     \\the relay',
     \\}
 ;
-var settings = try strand.json.json5.parse(Settings, gpa, text, .{});
+var settings = try strand.json.json5.parse(Settings, gpa, text, .{}, .{});
 defer settings.deinit();
 std.debug.assert(settings.value.umask == 0o755);
 std.debug.assert(std.math.isPositiveInf(settings.value.timeout));
 std.debug.assert(std.mem.eql(u8, settings.value.banner, "Built by the relay"));
 
 // Any document: a number stays as it was written.
-var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{});
+var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{}, .{});
 defer value.deinit();
 std.debug.assert(std.mem.eql(u8, value.value.object[2].value.number, "0x1ED"));
 
@@ -244,14 +245,15 @@ std.debug.assert(std.mem.eql(u8, out.written(),
 
 ## JSON Lines
 
-`strand.jsonl.Reader(T)` reads records off a `*std.Io.Reader`. A record and its
+`strand.jsonl.Reader(T, accept)` reads records off a `*std.Io.Reader`, each parsed
+as `json.parseLeaky` parses under `accept`. A record and its
 value last until the next read: `keep` copies one into an owner of its own.
 Lines are numbered from 1 and placed by byte offset, `max_line_bytes` bounds each
 one (a longer line is consumed whole and refused, and reading carries on), a raw
 control byte marks a line as damaged, and `on_malformed = .skip` passes over bad
 lines while counting them. `lines.fault` says which line was refused last, why
 and where. `LineReader` is the same framing with nothing parsed, for a caller
-with its own reading of a line; `Decoder(T)` is the same framing over chunks the
+with its own reading of a line; `Decoder(T, accept)` is the same framing over chunks the
 caller pushes.
 
 `Writer(T)` writes one record a line and asks the destination to drain, and the
@@ -263,8 +265,8 @@ before any of it is written. Pretty records span lines, and an ASCII record
 separator in front of every record (RFC 7464) makes a torn write visible to the
 reader.
 
-`Tail(T)` reads a seekable file backwards, and `last(gpa, n)` hands back the last
-`n` records in one owner. `Follower(T)` reads a file to its end and then as it
+`Tail(T, accept)` reads a seekable file backwards, and `last(gpa, n)` hands back the last
+`n` records in one owner. `Follower(T, accept)` reads a file to its end and then as it
 grows, on the `std.Io` each blocking call is given, follows a path across
 rotations through an `Opener`, and takes a checkpoint to resume from: the file's
 identity, the offset and the line number. `Versioned(T)` wraps a record as

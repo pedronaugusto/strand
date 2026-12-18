@@ -35,7 +35,7 @@ const Event = struct {
 /// How every line here is parsed into an `Event`: a generated line carries
 /// members an `Event` does not have, and passing over them is part of what
 /// is checked.
-const event_parse: json.ParseOptions = .{ .ignore_unknown_fields = true };
+const event_accept: json.Accept = .{ .ignore_unknown_fields = true };
 
 /// The tagged union `tagOf` is asked about.
 const Message = union(enum) {
@@ -110,8 +110,7 @@ fn checkReaderFail(input: []const u8, max_line_bytes: usize) !void {
 }
 
 fn checkReaderFailOver(source: *std.Io.Reader, input: []const u8, max_line_bytes: usize) !void {
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, source, .{
-        .parse = event_parse,
+    var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, source, .{
         .max_line_bytes = .fromRaw(max_line_bytes),
         // The oracle counts bytes, and a mark the reader drops is bytes the
         // oracle would still be counting. `a byte-order mark belongs to the
@@ -137,7 +136,7 @@ fn checkReaderFailOver(source: *std.Io.Reader, input: []const u8, max_line_bytes
         _ = oracle_arena.reset(.retain_capacity);
         // The reader parses the line it framed, and nothing else: a line on
         // its own says what the reader makes of it.
-        const alone = json.parseLeaky(Event, oracle_arena.allocator(), physical.line, event_parse);
+        const alone = json.parseLeaky(Event, oracle_arena.allocator(), physical.line, event_accept, .{});
         if (reader.next()) |maybe_line| {
             const line = maybe_line orelse return error.TestReaderEndedEarly;
             try testing.expectEqual(physical.number, line.number);
@@ -262,8 +261,7 @@ fn checkLineReaderOver(
 /// to its end, whatever it contained.
 fn checkReaderSkip(input: []const u8) !void {
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
-        .parse = event_parse,
+    var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, &source, .{
         .on_malformed = .skip,
         // Long enough that no line can trip it: `.skip` is about parsing.
         .max_line_bytes = .fromRaw(input.len + 1),
@@ -301,8 +299,7 @@ fn checkReaderSkip(input: []const u8) !void {
 /// own byte counts, and what comes back at one of them has to be the line the
 /// oracle put there — not merely a line, and not line 1 of a new stream.
 fn checkResume(input: []const u8) !void {
-    const options: jsonl.Reader(Event).Options = .{
-        .parse = event_parse,
+    const options: jsonl.Reader(Event, event_accept).Options = .{
         // The oracle counts bytes, and a mark the reader drops is bytes the
         // oracle would still be counting.
         .skip_bom = false,
@@ -317,7 +314,7 @@ fn checkResume(input: []const u8) !void {
         if (isBlank(physical.line)) continue;
 
         var source: std.Io.Reader = .fixed(input[@intCast(physical.offset)..]);
-        var reader: jsonl.Reader(Event) = .resumeAt(testing.allocator, &source, .{
+        var reader: jsonl.Reader(Event, event_accept) = .resumeAt(testing.allocator, &source, .{
             .offset = physical.offset,
             .lines_before = physical.number - 1,
         }, options);
@@ -414,7 +411,7 @@ fn checkTagOf(line: []const u8) !void {
     if (!isShallow(line)) return;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const value = json.parseLeaky(Message, arena.allocator(), line, .{}) catch return;
+    const value = json.parseLeaky(Message, arena.allocator(), line, .{}, .{}) catch return;
 
     if (tag) |t| {
         try testing.expectEqual(std.meta.activeTag(value), t);
@@ -481,17 +478,19 @@ fn checkTagged(line: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]json.ParseOptions{ .{}, .{ .ignore_unknown_fields = true } }) |options| {
-        const value = json.parseLeaky(Tagged, a, line, options) catch continue;
-        const bytes = try taggedBytes(a, value);
-        // Written once, it reads back as itself.
-        try testing.expectEqualStrings(bytes, try taggedBytes(a, try json.parseLeaky(Tagged, a, bytes, options)));
-        if (json.tagOf(Tagged, line)) |arm| {
-            try testing.expectEqual(std.meta.activeTag(value), arm);
-        } else {
-            // Declined only for a tag written with an escape.
-            try testing.expect(std.mem.findScalar(u8, line, '\\') != null);
-        }
+    inline for (.{ json.Accept{}, json.Accept{ .ignore_unknown_fields = true } }) |accept| try checkTaggedAs(accept, a, line);
+}
+
+fn checkTaggedAs(comptime accept: json.Accept, a: std.mem.Allocator, line: []const u8) !void {
+    const value = json.parseLeaky(Tagged, a, line, accept, .{}) catch return;
+    const bytes = try taggedBytes(a, value);
+    // Written once, it reads back as itself.
+    try testing.expectEqualStrings(bytes, try taggedBytes(a, try json.parseLeaky(Tagged, a, bytes, accept, .{})));
+    if (json.tagOf(Tagged, line)) |arm| {
+        try testing.expectEqual(std.meta.activeTag(value), arm);
+    } else {
+        // Declined only for a tag written with an escape.
+        try testing.expect(std.mem.findScalar(u8, line, '\\') != null);
     }
 }
 
@@ -575,8 +574,7 @@ test "the shallow guard ignores delimiters in strings and completed containers" 
 /// for line.
 fn checkPretty(input: []const u8) !void {
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
-        .parse = event_parse,
+    var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, &source, .{
         .format = .pretty,
         .on_malformed = .skip,
     });
@@ -609,17 +607,16 @@ const AnyObject = struct {};
 /// say the same about every record. Over `json.Value` with repeated keys
 /// allowed, every JSON value is a record, so this is the whole of the joining
 /// rule over any bytes.
-fn checkPrettyInPlace(comptime T: type, input: []const u8, options: jsonl.Reader(T).Options) !void {
+fn checkPrettyInPlace(comptime T: type, input: []const u8, options: jsonl.Reader(T, .{}).Options) !void {
     var used = options;
     used.format = .pretty;
-    used.parse.ignore_unknown_fields = true;
-    if (T == json.Value) used.parse.duplicates = null;
+    const accept: json.Accept = .{ .ignore_unknown_fields = true, .duplicates = if (T == json.Value) null else .reject };
     var whole: std.Io.Reader = .fixed(input);
     var buffer: [4]u8 = undefined;
     var chunks: fixtures.Chunked = .init(input, &buffer, 3);
-    var in_place: jsonl.Reader(T) = .init(testing.allocator, &whole, used);
+    var in_place: jsonl.Reader(T, accept) = .init(testing.allocator, &whole, used);
     defer in_place.deinit();
-    var joined: jsonl.Reader(T) = .init(testing.allocator, &chunks.interface, used);
+    var joined: jsonl.Reader(T, accept) = .init(testing.allocator, &chunks.interface, used);
     defer joined.deinit();
     for (0..input.len + 2) |_| {
         const want = joined.next();
@@ -653,7 +650,7 @@ fn checkPrettyRoundTrip(events: []const Event) !void {
     try writer.writeAll(events);
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .format = .pretty });
+    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
     defer reader.deinit();
 
     for (events) |want| {
@@ -690,7 +687,7 @@ fn checkWriter(events: []const Event) !void {
     try testing.expectEqual(events.len, std.mem.countScalar(u8, actual.written(), '\n'));
 
     var source: std.Io.Reader = .fixed(actual.written());
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     for (events) |want| {
         const line = (try reader.next()) orelse return error.TestReaderEndedEarly;
@@ -725,7 +722,7 @@ fn checkVersioned(line: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const record = json.parseLeaky(jsonl.Versioned(Versioned2), arena.allocator(), line, .{}) catch return;
+    const record = json.parseLeaky(jsonl.Versioned(Versioned2), arena.allocator(), line, .{}, .{}) catch return;
 
     // A record that came back came back in today's shape, and says which
     // shape the line was in.
@@ -741,7 +738,7 @@ fn checkVersioned(line: []const u8) !void {
 
     var again: std.heap.ArenaAllocator = .init(testing.allocator);
     defer again.deinit();
-    const round = try json.parseLeaky(jsonl.Versioned(Versioned2), again.allocator(), out.written()[0 .. out.written().len - 1], .{});
+    const round = try json.parseLeaky(jsonl.Versioned(Versioned2), again.allocator(), out.written()[0 .. out.written().len - 1], .{}, .{});
     try testing.expectEqual(@as(u32, 2), round.from);
     try testing.expectEqualStrings(record.value.kind, round.value.kind);
     try testing.expectEqual(record.value.at, round.value.at);
@@ -775,14 +772,14 @@ fn checkRaw(line: []const u8) !void {
     const a = arena.allocator();
 
     // A line on its own, as a `Raw`: the line less its outer whitespace.
-    const oracle_value: ?json.Value = json.parseLeaky(json.Value, a, line, .{}) catch null;
-    const alone: ?Raw = json.parseLeaky(Raw, a, line, .{}) catch null;
+    const oracle_value: ?json.Value = json.parseLeaky(json.Value, a, line, .{}, .{}) catch null;
+    const alone: ?Raw = json.parseLeaky(Raw, a, line, .{}, .{}) catch null;
     try testing.expectEqual(oracle_value == null, alone == null);
     if (alone) |raw| try testing.expectEqualStrings(std.mem.trim(u8, line, " \t\r\n"), raw.bytes);
 
     // Inside a record.
-    const want: ?CarryingValues = json.parseLeaky(CarryingValues, a, line, event_parse) catch null;
-    const got: ?Carrying = json.parseLeaky(Carrying, a, line, event_parse) catch null;
+    const want: ?CarryingValues = json.parseLeaky(CarryingValues, a, line, event_accept, .{}) catch null;
+    const got: ?Carrying = json.parseLeaky(Carrying, a, line, event_accept, .{}) catch null;
     try testing.expectEqual(want == null, got == null);
     const record = got orelse return;
 
@@ -796,7 +793,7 @@ fn checkRaw(line: []const u8) !void {
     try writer.write(record);
     try testing.expectEqual(@as(usize, 1), std.mem.countScalar(u8, out.written(), '\n'));
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Carrying) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Carrying, .{}) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     const again = ((try reader.next()) orelse return error.TestReaderEndedEarly).value;
     try expectSameRaw(record.data, again.data);
@@ -808,7 +805,7 @@ fn checkRawValue(a: std.mem.Allocator, line: []const u8, raw: Raw, value: json.V
     try testing.expect(inLineOrDefault(raw, line));
     try testing.expectEqualStrings(std.mem.trim(u8, raw.bytes, " \t\r\n"), raw.bytes);
     // The same value, compared as it is written.
-    const parsed = try json.parseLeaky(json.Value, a, raw.bytes, .{});
+    const parsed = try json.parseLeaky(json.Value, a, raw.bytes, .{}, .{});
     try testing.expectEqualStrings(try written(a, value), try written(a, parsed));
 }
 
@@ -827,14 +824,14 @@ fn expectSameRaw(before: Raw, after: Raw) !void {
 /// reads, and every value it keeps is a view into the line it came from.
 fn checkRawReader(input: []const u8) !void {
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Carrying) = .init(testing.allocator, &source, .{ .parse = event_parse, .on_malformed = .skip });
+    var reader: jsonl.Reader(Carrying, event_accept) = .init(testing.allocator, &source, .{ .on_malformed = .skip });
     defer reader.deinit();
     while (try reader.next()) |line| {
         try testing.expect(inLineOrDefault(line.value.data, line.line));
         for (line.value.more) |raw| try testing.expect(inLineOrDefault(raw, line.line));
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const alone = try json.parseLeaky(Carrying, arena.allocator(), line.line, event_parse);
+        const alone = try json.parseLeaky(Carrying, arena.allocator(), line.line, event_accept, .{});
         try testing.expectEqualStrings(alone.data.bytes, line.value.data.bytes);
         try testing.expectEqual(alone.more.len, line.value.more.len);
     }
@@ -869,8 +866,7 @@ fn checkSeparated(events: []const Event, damage: []const u8) !void {
     try torn.writer.writeAll(out.written());
 
     var source: std.Io.Reader = .fixed(torn.written());
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
-        .parse = event_parse,
+    var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, &source, .{
         .record_separator = true,
         .on_malformed = .skip,
     });
@@ -904,8 +900,7 @@ fn checkSeparated(events: []const Event, damage: []const u8) !void {
 /// is the *i*th from the start of a file of *n* lines is the *(n + 1 - i)*th
 /// from its end.
 fn checkTail(input: []const u8) !void {
-    const options: jsonl.Reader(Event).Options = .{
-        .parse = event_parse,
+    const options: jsonl.Reader(Event, event_accept).Options = .{
         .on_malformed = .skip,
         // A bound the generated input can reach, so that an over-long line is
         // part of the property.
@@ -927,7 +922,7 @@ fn checkTail(input: []const u8) !void {
     }
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, options);
+    var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, &source, options);
     defer reader.deinit();
     while (true) {
         const line = (reader.next() catch |err| switch (err) {
@@ -948,8 +943,7 @@ fn checkTail(input: []const u8) !void {
 
     var buffer: [37]u8 = undefined;
     var file_reader = file.reader(testing.io, &buffer);
-    var tail: jsonl.Tail(Event) = try .init(testing.allocator, &file_reader, .{
-        .parse = event_parse,
+    var tail: jsonl.Tail(Event, event_accept) = try .init(testing.allocator, &file_reader, .{
         .on_malformed = .skip,
         .max_line_bytes = .fromRaw(options.max_line_bytes.raw()),
         .skip_bom = options.skip_bom,
@@ -986,8 +980,7 @@ fn checkTail(input: []const u8) !void {
 /// follower that moved early would lose lines off the end of the old file,
 /// and one that never moved would hang rather than fail.
 fn checkRotation(a: []const u8, b: []const u8) !void {
-    const options: jsonl.Reader(Event).Options = .{
-        .parse = event_parse,
+    const options: jsonl.Reader(Event, event_accept).Options = .{
         .on_malformed = .skip,
         // A follower's own reading policy: a final line the writer never
         // finished is not a line, on the abandoned file as on the live one.
@@ -1002,7 +995,7 @@ fn checkRotation(a: []const u8, b: []const u8) !void {
     }
     for ([_][]const u8{ a, b }) |bytes| {
         var source: std.Io.Reader = .fixed(bytes);
-        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, options);
+        var reader: jsonl.Reader(Event, event_accept) = .init(testing.allocator, &source, options);
         defer reader.deinit();
         while (try reader.next()) |line| try want.append(testing.allocator, .{
             .line = try testing.allocator.dupe(u8, line.line),
@@ -1019,8 +1012,8 @@ fn checkRotation(a: []const u8, b: []const u8) !void {
     var buffer: [64]u8 = undefined;
     var source = file.reader(testing.io, &buffer);
     var path: jsonl.PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "log.jsonl" };
-    var follower: jsonl.Follower(Event) = .init(testing.allocator, &source, .{
-        .reader = .{ .parse = event_parse, .on_malformed = .skip },
+    var follower: jsonl.Follower(Event, event_accept) = .init(testing.allocator, &source, .{
+        .reader = .{ .on_malformed = .skip },
         .wait = .{ .poll = .literal("50us") },
         .reopen = path.opener(),
     });
@@ -1478,20 +1471,19 @@ fn checkDecode(bytes: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const any: json.ParseOptions = .{ .duplicates = null };
-    const value = json.parseLeaky(json.Value, a, bytes, any);
+    const value = json.parseLeaky(json.Value, a, bytes, .{ .duplicates = null }, .{});
     if (isShallow(bytes)) {
         const valid = try std.json.validate(testing.allocator, bytes);
         try testing.expectEqual(valid, if (value) |_| true else |_| false);
     }
     // Written, a value is checked JSON again, repeated keys refused, and it
     // reads back as the bytes it was written as.
-    if (json.parseLeaky(json.Value, a, bytes, .{})) |v| {
+    if (json.parseLeaky(json.Value, a, bytes, .{}, .{})) |v| {
         const once = try written(a, v);
-        try testing.expectEqualStrings(once, try written(a, try json.parseLeaky(json.Value, a, once, .{})));
+        try testing.expectEqualStrings(once, try written(a, try json.parseLeaky(json.Value, a, once, .{}, .{})));
     } else |_| {}
-    if (json.parseLeaky(Event, a, bytes, event_parse)) |_| {} else |_| {}
-    if (json.parseLeaky(Carrying, a, bytes, .{})) |_| {} else |_| {}
+    if (json.parseLeaky(Event, a, bytes, event_accept, .{})) |_| {} else |_| {}
+    if (json.parseLeaky(Carrying, a, bytes, .{}, .{})) |_| {} else |_| {}
 }
 
 test "fuzz: a string is written as std.json writes it" {
@@ -1532,7 +1524,7 @@ fn checkEncode(a: std.mem.Allocator, value: anytype, text: []const u8) !void {
     var theirs: std.Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(value, .{}, &theirs.writer);
     try testing.expectEqualStrings(theirs.written(), ours.written());
-    const back = try json.parseLeaky(T, a, ours.written(), .{});
+    const back = try json.parseLeaky(T, a, ours.written(), .{}, .{});
     try testing.expectEqualStrings(try written(a, value), try written(a, back));
 }
 

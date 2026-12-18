@@ -39,6 +39,7 @@ pub const NamedUnit = @import("core/model.zig").NamedUnit;
 pub const Newtype = @import("core/model.zig").Newtype;
 pub const NamedTuple = @import("core/model.zig").NamedTuple;
 pub const Acceptance = @import("core/context.zig").Acceptance;
+pub const Reading = @import("core/context.zig").Reading;
 pub const Duplicates = @import("core/context.zig").Duplicates;
 pub const Names = @import("core/context.zig").Names;
 pub const Nulls = @import("core/context.zig").Nulls;

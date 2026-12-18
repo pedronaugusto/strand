@@ -21,9 +21,9 @@ pub const ParseOptions = struct {
 };
 fn Decode(comptime T: type) type {
     return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
         /// What a parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, WireDecoder);
+        pub const Made = core.Out(T, WireDecoder, .{});
         fn run(c: *core.Context, input: []const u8, dialect: Dialect) Error!Made {
             return runSeeded(c, input, dialect, .{});
         }
@@ -34,7 +34,7 @@ fn Decode(comptime T: type) type {
             decoder.init(c, input);
             decoder.dialect = dialect;
             defer decoder.deinit();
-            return core.decodeAs(T, seed, &decoder, c) catch |err| {
+            return core.decodeAs(T, seed, &decoder, c, .{}) catch |err| {
                 if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                 return err;
             };
@@ -275,7 +275,7 @@ pub fn Reader(comptime T: type) type {
             decoder.names = self.names;
             decoder.header_read = true;
             defer decoder.deinit();
-            return core.deserialize(T, &decoder, c);
+            return core.deserialize(T, &decoder, c, .{});
         }
 
         /// The header's names, copied into the reader's own arena.
@@ -290,7 +290,7 @@ pub fn Reader(comptime T: type) type {
             decoder.mode = .row;
             decoder.header_read = true;
             defer decoder.deinit();
-            const list = try core.deserialize(Names, &decoder, &c);
+            const list = try core.deserialize(Names, &decoder, &c, .{});
             const spans = try c.alloc(core.Span, list.len);
             for (spans, list) |*span, name| span.* = .{ .bytes = name, .lifetime = .owned };
             return spans;

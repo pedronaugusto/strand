@@ -147,7 +147,7 @@ integers. A type with `std.json`'s `jsonParse` or `jsonStringify` is refused whe
 it is compiled: its meaning belongs in a strand data codec, which every format
 then honours.
 
-`json.parseStdValue(gpa, bytes, options)` is the explicit bounded standard
+`json.parseStdValue(gpa, bytes, accept, options)` is the explicit bounded standard
 Value adapter. It keeps std's integer/float/number_string precision policies and
 moves the core arena into a stable `std.json.Parsed(std.json.Value)` owner.
 Use its `deinit`; managed arrays retain a valid arena allocator. `json.write`
@@ -297,7 +297,8 @@ into `Value` and typed shapes under drawn options and limits:
 ## JSON Lines on the core
 
 `jsonl.Reader` frames a line with `LineReader` and parses it with
-`json.parseLeaky` on its per-line arena, under `Options.parse`. A refused parse is
+`json.parseLeaky` on its per-line arena, under the reader's `Accept` and
+`Options.parse`. A refused parse is
 `MalformedLine`, with the parse's error in `lines.fault.err` and its place found
 by parsing the line again with diagnostics on, so a good line pays nothing for
 them. A pretty record is parsed where it lies in the input's buffer when it can be
@@ -405,7 +406,11 @@ JSON adds two of its text: `integers = .digits` takes an integer only as written
 (no fraction or exponent, a minus only for a signed type), and `invalid_unicode =
 .replace` reads a byte that begins no UTF-8 sequence and a surrogate escape without its
 pair as U+FFFD, in values, keys and passed-over values alike, a byte at a time as Go's
-decoder does; a `Raw` keeps its bytes as written. Every choice costs a strict reading
+decoder does; a `Raw` keeps its bytes as written. The choices are fixed when a parse is compiled (JSON's `Accept` is a comptime
+argument; the other formats read with the default): a record is compiled with only the
+paths its reading can take (`core.Reading`: members merged never, by each record's own
+policy, or always; nulls kept or not), so a strict reader carries no lenient copy, and
+readings that differ in no more share one decoder. Every choice costs a strict reading
 one predictable branch where it is checked; a string is rewritten only on the slow path
 an escape already takes. `json.parsePrefixLeaky` reads one value off the front of its
 input and says where it ended, as a stream decoder leaves the rest.

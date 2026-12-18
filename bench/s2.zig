@@ -13,11 +13,11 @@ const suffix = "\",\"data\":[1,2]}";
 const input = prefix ++ @as([512 - prefix.len - suffix.len]u8, @splat('a')) ++ suffix;
 const Text = struct { text: []const u8 };
 const text_input = "{\"text\":\"" ++ @as([8192]u8, @splat('a')) ++ "\"}";
-const WorkError = core.DecodeError || core.EncodeError || std.json.ParseError(std.json.Scanner) || std.Io.Writer.Error || jsonl.Decoder(Record).Error;
+const WorkError = core.DecodeError || core.EncodeError || std.json.ParseError(std.json.Scanner) || std.Io.Writer.Error || jsonl.Decoder(Record, .{}).Error;
 const Context = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
-    decoder: jsonl.Decoder(Record),
+    decoder: jsonl.Decoder(Record, .{}),
     value: Record,
     buffer: [16384]u8 = undefined,
 };
@@ -25,7 +25,7 @@ fn parseRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: u64 = 0;
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
-        const v = if (strict) try json.parseLeaky(Record, c.arena.allocator(), input, .{}) else try std.json.parseFromSliceLeaky(Record, c.arena.allocator(), input, .{});
+        const v = if (strict) try json.parseLeaky(Record, c.arena.allocator(), input, .{}, .{}) else try std.json.parseFromSliceLeaky(Record, c.arena.allocator(), input, .{});
         sum +%= v.id +% v.label.len +% v.data[0] +% v.data[1];
     }
     std.mem.doNotOptimizeAway(sum);
@@ -39,7 +39,7 @@ fn stdParse(c: *Context, units: u64) WorkError!void {
 fn owned(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
-        var v = try json.parseOwned(Record, c.gpa, input, .{});
+        var v = try json.parseOwned(Record, c.gpa, input, .{}, .{});
         sum +%= v.value.label.len;
         v.deinit();
     }
@@ -61,7 +61,7 @@ fn textRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
-        const v = if (strict) try json.parseLeaky(Text, c.arena.allocator(), text_input, .{}) else try std.json.parseFromSliceLeaky(Text, c.arena.allocator(), text_input, .{});
+        const v = if (strict) try json.parseLeaky(Text, c.arena.allocator(), text_input, .{}, .{}) else try std.json.parseFromSliceLeaky(Text, c.arena.allocator(), text_input, .{});
         sum +%= v.text.len;
     }
     std.mem.doNotOptimizeAway(sum);
@@ -135,7 +135,7 @@ pub fn main(init: std.process.Init) !void {
     var c: Context = .{ .gpa = init.gpa, .arena = .init(init.gpa), .decoder = .init(init.gpa, .{}), .value = undefined };
     defer c.arena.deinit();
     defer c.decoder.deinit();
-    c.value = try json.parseLeaky(Record, c.arena.allocator(), input, .{});
+    c.value = try json.parseLeaky(Record, c.arena.allocator(), input, .{}, .{});
     const expected = try std.json.parseFromSliceLeaky(Record, c.arena.allocator(), input, .{});
     if (!std.meta.eql(c.value.data, expected.data) or c.value.id != expected.id or !std.mem.eql(u8, c.value.label, expected.label)) return error.PolicyMismatch;
     var writer = std.Io.Writer.fixed(&c.buffer);

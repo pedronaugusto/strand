@@ -422,7 +422,7 @@ pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
     var decoder: Decoder = undefined;
     decoder.init(c, payload);
     defer decoder.deinit();
-    var cursor: core.Cursor(Decoder) = .{ .backend = &decoder, .context = c };
+    var cursor: core.Cursor(Decoder, .{}) = .{ .backend = &decoder, .context = c };
     cursor.skip() catch |err| return encodeError(err);
     decoder.endInput(c) catch |err| return encodeError(err);
 }

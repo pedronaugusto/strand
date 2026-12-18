@@ -45,7 +45,7 @@ pub export fn rejected() void {
             _ = core.acquire(Required, .owned, std.testing.failing_allocator, "", .{}, required) catch unreachable;
         },
         3 => {
-            _ = core.deserialize(EncodeOnly, &backend, &c) catch unreachable;
+            _ = core.deserialize(EncodeOnly, &backend, &c, .{}) catch unreachable;
         },
         4 => core.serialize(@as(struct { hidden: ?Secret }, .{ .hidden = null }), &backend, &c) catch unreachable,
         5 => core.serialize(@as([*c]const u8, undefined), &backend, &c) catch unreachable,

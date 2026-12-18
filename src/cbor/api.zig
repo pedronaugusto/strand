@@ -26,9 +26,9 @@ pub const ParseOptions = struct {
 };
 fn Decode(comptime T: type) type {
     return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
         /// What a parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, WireDecoder);
+        pub const Made = core.Out(T, WireDecoder, .{});
         fn run(c: *core.Context, input: []const u8) Error!Made {
             return runSeeded(c, input, .{});
         }
@@ -37,7 +37,7 @@ fn Decode(comptime T: type) type {
             var decoder: WireDecoder = undefined;
             decoder.init(c, input);
             defer decoder.deinit();
-            return core.decodeAs(T, seed, &decoder, c) catch |err| {
+            return core.decodeAs(T, seed, &decoder, c, .{}) catch |err| {
                 if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                 return err;
             };

@@ -11,7 +11,7 @@ comptime {
 pub fn main() !void {
     var no_storage: [0]u8 = .{};
     var no_alloc: std.heap.FixedBufferAllocator = .init(&no_storage);
-    var parsed = try json.parse(Event, no_alloc.allocator(), "{\"n\":1,\"text\":\"hello\"}", .{});
+    var parsed = try json.parse(Event, no_alloc.allocator(), "{\"n\":1,\"text\":\"hello\"}", .{}, .{});
     defer parsed.deinit();
     var buffer: [128]u8 = undefined;
     var output = std.Io.Writer.fixed(&buffer);

@@ -75,7 +75,7 @@ pub fn main() !void {
     // Reading it back: every line arrives in today's shape, and says which
     // shape it was written in.
     var source: std.Io.Reader = .fixed(out.written());
-    var entries: jsonl.Reader(jsonl.Versioned(Entry)) = .init(gpa, &source, .{});
+    var entries: jsonl.Reader(jsonl.Versioned(Entry), .{}) = .init(gpa, &source, .{});
     defer entries.deinit();
     while (try entries.next()) |line| {
         std.log.info("line {d}: v{d}{s} {s}/{s} at {d}", .{
@@ -103,7 +103,7 @@ pub fn main() !void {
         var buffer: [4096]u8 = undefined;
         var file_reader = file.reader(io, &buffer);
 
-        var tail: jsonl.Tail(jsonl.Versioned(Entry)) = try .init(gpa, &file_reader, .{});
+        var tail: jsonl.Tail(jsonl.Versioned(Entry), .{}) = try .init(gpa, &file_reader, .{});
         defer tail.deinit();
 
         // In file order, in one owner, borrowing nothing from the reader.
@@ -163,7 +163,7 @@ fn follow(comptime Entry: type, gpa: std.mem.Allocator, io: std.Io, dir: std.Io.
     // Following: read to the end of the file, wait for it to grow, carry on.
     // There is no end to a file being appended to, so a follower stops when
     // the `std.Io` cancels it — or, as here, when the caller stops asking.
-    var follower: jsonl.Follower(jsonl.Versioned(Entry)) = .init(gpa, &file_reader, .{
+    var follower: jsonl.Follower(jsonl.Versioned(Entry), .{}) = .init(gpa, &file_reader, .{
         .wait = .{ .poll = .literal("5ms") },
     });
     defer follower.deinit(io);
@@ -197,7 +197,7 @@ fn follow(comptime Entry: type, gpa: std.mem.Allocator, io: std.Io, dir: std.Io.
     var reopened_buffer: [4096]u8 = undefined;
     var reopened_reader = reopened.reader(io, &reopened_buffer);
 
-    var resumed: jsonl.Follower(jsonl.Versioned(Entry)) = try .resumeFrom(gpa, io, &reopened_reader, point, .{
+    var resumed: jsonl.Follower(jsonl.Versioned(Entry), .{}) = try .resumeFrom(gpa, io, &reopened_reader, point, .{
         .wait = .{ .poll = .literal("5ms") },
     });
     defer resumed.deinit(io);
@@ -239,7 +239,7 @@ fn separated(gpa: std.mem.Allocator) !void {
     // line carrying no record at all is `error.MissingSeparator` rather than
     // a line that might have been meant.
     var source: std.Io.Reader = .fixed(out.written());
-    var events: jsonl.Reader(Event) = .init(gpa, &source, .{ .record_separator = true });
+    var events: jsonl.Reader(Event, .{}) = .init(gpa, &source, .{ .record_separator = true });
     defer events.deinit();
     while (try events.next()) |line| {
         std.log.info("record {d}: {s} at {d}", .{ line.number, line.value.kind, line.value.at });
@@ -269,7 +269,7 @@ fn arms(arena: std.mem.Allocator) !void {
 
     // An arm this build does not know is routed, and parsed, as `unknown`.
     std.debug.assert(json.tagOf(Message, line) == .unknown);
-    const message = try json.parseLeaky(Message, arena, line, .{});
+    const message = try json.parseLeaky(Message, arena, line, .{}, .{});
     // --- README:arms ---
 
     std.log.info("unrecognised arm kept whole: {s}", .{message.unknown.bytes});
@@ -318,7 +318,7 @@ fn protocol(gpa: std.mem.Allocator, arena: std.mem.Allocator) !void {
             },
             else => |e| return e,
         }) orelse break;
-        const request = json.parseLeaky(Request, arena, raw.line, .{}) catch {
+        const request = json.parseLeaky(Request, arena, raw.line, .{}, .{}) catch {
             try replies.write(.{ .ok = false, .line = raw.number, .message = "not a request" });
             continue;
         };

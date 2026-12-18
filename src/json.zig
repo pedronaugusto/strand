@@ -6,6 +6,7 @@ pub const capabilities = api.capabilities;
 pub const Raw = api.Raw;
 pub const Parsed = api.Parsed;
 pub const Value = api.Value;
+pub const Accept = api.Accept;
 pub const ParseOptions = api.ParseOptions;
 pub const ParseError = api.ParseError;
 pub const parse = api.parse;

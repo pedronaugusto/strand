@@ -64,7 +64,7 @@ fn typed(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
-        const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.document, .{});
+        const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.document, .{}, .{});
         sum +%= value.services.len;
     }
     std.mem.doNotOptimizeAway(sum);
@@ -73,7 +73,7 @@ fn anyValue(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
-        const value = try json.json5.parseLeaky(json.Value, c.arena.allocator(), c.document, .{});
+        const value = try json.json5.parseLeaky(json.Value, c.arena.allocator(), c.document, .{}, .{});
         sum +%= value.object.len;
     }
     std.mem.doNotOptimizeAway(sum);
@@ -92,7 +92,7 @@ fn plainJson(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
-        const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.plain, .{});
+        const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.plain, .{}, .{});
         sum +%= value.services.len;
     }
     std.mem.doNotOptimizeAway(sum);
@@ -106,7 +106,7 @@ pub fn main(init: std.process.Init) !void {
     defer fixture.deinit();
     const text = try document(gpa, if (smoke) 4 else 250);
     defer gpa.free(text);
-    const value = try json.json5.parseLeaky(Config, fixture.allocator(), text, .{});
+    const value = try json.json5.parseLeaky(Config, fixture.allocator(), text, .{}, .{});
     const buffer = try gpa.alloc(u8, text.len * 2);
     defer gpa.free(buffer);
     // The same configuration as JSON, which JSON reads as JSON5 reads it.
@@ -114,7 +114,7 @@ pub fn main(init: std.process.Init) !void {
     try json.write(&plain, value, .{});
     const plain_text = try gpa.dupe(u8, plain.buffered());
     defer gpa.free(plain_text);
-    const again = try json.parseLeaky(Config, fixture.allocator(), plain_text, .{});
+    const again = try json.parseLeaky(Config, fixture.allocator(), plain_text, .{}, .{});
     if (again.services.len != value.services.len or !std.mem.eql(u8, again.services[0].motd, "Welcome to the service")) return error.PolicyMismatch;
     var c: Context = .{ .arena = .init(gpa), .document = text, .plain = plain_text, .value = value, .buffer = buffer };
     defer c.arena.deinit();

@@ -6,7 +6,8 @@ const json = @import("../json.zig");
 const core = @import("../core.zig");
 const framing = @import("framing.zig");
 const line = @import("line.zig");
-pub fn Decoder(comptime T: type) type {
+/// `accept` is how each record is read (`json.Accept`).
+pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
     return struct {
         gpa: std.mem.Allocator,
         options: Options,
@@ -24,7 +25,7 @@ pub fn Decoder(comptime T: type) type {
         bom_checked: bool = false,
         fault: ?Error = null,
         const Self = @This();
-        const ParseError = @typeInfo(@TypeOf(json.parseLeaky(T, @as(std.mem.Allocator, undefined), "", .{}))).error_union.error_set;
+        const ParseError = @typeInfo(@TypeOf(json.parseLeaky(T, @as(std.mem.Allocator, undefined), "", accept, .{}))).error_union.error_set;
         pub const Error = ParseError || error{ LineTooLong, RecoveryLimit, TruncatedRecord, Finished };
         pub const Options = struct {
             max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
@@ -105,7 +106,7 @@ pub fn Decoder(comptime T: type) type {
             if (self.options.skip_blank and line.isBlank(bytes)) return .need_input;
             var options = self.options.parse;
             options.limits.allocation_bytes = self.allocationLeft();
-            const value = json.parseLeaky(T, self.arena.allocator(), bytes, options) catch |failure| {
+            const value = json.parseLeaky(T, self.arena.allocator(), bytes, accept, options) catch |failure| {
                 const err = if (failure == error.OutOfMemory and backing.limited) error.AllocationLimit else failure;
                 self.fault = err;
                 if (self.options.on_malformed == .skip and err != error.OutOfMemory and err != error.AllocationLimit) {

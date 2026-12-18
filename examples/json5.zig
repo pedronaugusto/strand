@@ -37,14 +37,14 @@ pub fn main() !void {
         \\the relay',
         \\}
     ;
-    var settings = try strand.json.json5.parse(Settings, gpa, text, .{});
+    var settings = try strand.json.json5.parse(Settings, gpa, text, .{}, .{});
     defer settings.deinit();
     std.debug.assert(settings.value.umask == 0o755);
     std.debug.assert(std.math.isPositiveInf(settings.value.timeout));
     std.debug.assert(std.mem.eql(u8, settings.value.banner, "Built by the relay"));
 
     // Any document: a number stays as it was written.
-    var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{});
+    var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{}, .{});
     defer value.deinit();
     std.debug.assert(std.mem.eql(u8, value.value.object[2].value.number, "0x1ED"));
 

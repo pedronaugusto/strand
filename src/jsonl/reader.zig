@@ -110,7 +110,8 @@ const shared = struct {
 /// Threads: a `Reader` has no global state and no lock. Two readers on two
 /// streams are independent and may run on two threads at once — that is what
 /// `Follower`'s tests do — but one `Reader` is not shared between threads.
-pub fn Reader(comptime T: type) type {
+/// `accept` is how each record is read (`json.Accept`).
+pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
     return struct {
         /// The line layer: the stream, where this reader is in it, and what
         /// it refused. `lines.number` is the number of the line `next` last
@@ -219,7 +220,7 @@ pub fn Reader(comptime T: type) type {
         /// lines after it here, which means reading them.
         pub fn parse(self: *Self, raw: RawLine) NextError!?Line(T) {
             _ = self.arena.reset(.retain_capacity);
-            if (json.parseLeaky(T, self.arena.allocator(), raw.line, self.options.parse)) |value| {
+            if (json.parseLeaky(T, self.arena.allocator(), raw.line, accept, self.options.parse)) |value| {
                 return .{ .value = value, .line = raw.line, .number = raw.number, .offset = raw.offset };
             } else |err| {
                 @branchHint(.unlikely);
@@ -261,7 +262,7 @@ pub fn Reader(comptime T: type) type {
             while (start < raw.line.len and (rest[start] == ' ' or rest[start] == '\t' or rest[start] == '\r')) start += 1;
             if (start == raw.line.len) return null;
             _ = self.arena.reset(.retain_capacity);
-            const found = json.parsePrefixLeaky(T, self.arena.allocator(), rest, self.options.parse) catch return null;
+            const found = json.parsePrefixLeaky(T, self.arena.allocator(), rest, accept, self.options.parse) catch return null;
             // Whitespace to the end of the line the value ended on, which
             // is where the record ends.
             var at = found.end;
@@ -304,7 +305,7 @@ pub fn Reader(comptime T: type) type {
                 _ = end.follow(record);
             }
             _ = self.arena.reset(.retain_capacity);
-            const value = json.parseLeaky(T, self.arena.allocator(), record, self.options.parse) catch |err| {
+            const value = json.parseLeaky(T, self.arena.allocator(), record, accept, self.options.parse) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 return self.malformed(raw.number, record, err);
             };
@@ -317,7 +318,7 @@ pub fn Reader(comptime T: type) type {
             self.lines.fault.parse(
                 number,
                 line_mod.decodeError(err),
-                line_mod.whereItFailed(T, self.arena.allocator(), record, self.options.parse),
+                line_mod.whereItFailed(T, self.arena.allocator(), record, accept, self.options.parse),
             );
             switch (self.options.on_malformed) {
                 .fail => return error.MalformedLine,

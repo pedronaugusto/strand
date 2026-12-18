@@ -43,7 +43,7 @@ test "aegis scalars made by another copy of aegis are read and written as aegis 
     const text =
         \\{"jobs":4096,"timeout":"1m30s","owner":7}
     ;
-    var parsed = try json.parse(Job, std.testing.allocator, text, .{});
+    var parsed = try json.parse(Job, std.testing.allocator, text, .{}, .{});
     defer parsed.deinit();
     try std.testing.expectEqual(@as(u16, 4096), parsed.value.jobs.raw());
     try std.testing.expectEqual(@as(u64, 90_000), parsed.value.timeout.raw());
@@ -51,7 +51,7 @@ test "aegis scalars made by another copy of aegis are read and written as aegis 
     var w: std.Io.Writer = .fixed(&buffer);
     try json.write(&w, parsed.value, .{});
     try std.testing.expectEqualStrings(text, w.buffered());
-    try std.testing.expectError(error.NumberOutOfRange, json.parse(Job, std.testing.allocator, "{\"jobs\":0,\"timeout\":\"1s\",\"owner\":7}", .{}));
+    try std.testing.expectError(error.NumberOutOfRange, json.parse(Job, std.testing.allocator, "{\"jobs\":0,\"timeout\":\"1s\",\"owner\":7}", .{}, .{}));
 }
 
 const Config = struct {
@@ -90,7 +90,7 @@ test "aegis scalars in JSON: integers as integers, durations and sizes as text" 
     try std.testing.expectEqualStrings(
         \\{"timeout":"1m30s","window":"64KiB","retries":3,"sent":12,"total":-5,"owner":7,"issued":2,"started":1700000000,"grace":"5s"}
     , w.buffered());
-    var parsed = try json.parse(Config, std.testing.allocator, w.buffered(), .{});
+    var parsed = try json.parse(Config, std.testing.allocator, w.buffered(), .{}, .{});
     defer parsed.deinit();
     const want = try sample();
     try std.testing.expectEqual(want.timeout, parsed.value.timeout);
@@ -123,7 +123,7 @@ test "aegis scalars refuse what they cannot hold" {
         .{ .input = "{\"retries\":\"3\"}", .err = error.UnexpectedType },
     };
     for (cases) |case| {
-        try std.testing.expectError(case.err, json.parse(Limits, std.testing.allocator, case.input, .{}));
+        try std.testing.expectError(case.err, json.parse(Limits, std.testing.allocator, case.input, .{}, .{}));
     }
 }
 

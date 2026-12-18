@@ -49,7 +49,7 @@ const Record = struct {
 const record_bytes = [_]u8{ 6, 2, 3, 2, 'i', 'd', 2, 42, 3, 5, 'l', 'a', 'b', 'e', 'l', 3, 2, 'o', 'k', 0 };
 fn decodeRecord(c: *core.Context, bytes: []const u8) core.DecodeError!Record {
     var backend: Reference = .{ .input = bytes };
-    return core.deserialize(Record, &backend, c);
+    return core.deserialize(Record, &backend, c, .{});
 }
 
 test "S1 reference borrowed owned and default storage" {
@@ -156,9 +156,9 @@ test "S1 checked encoding rejects active cycles and invalid UTF8" {
     try std.testing.expectError(error.InvalidUtf8, core.serialize(@as([]const u8, &.{0xff}), &out, &c));
 }
 
-fn decoded(comptime T: type, c: *core.Context, input: []const u8) @TypeOf(core.deserialize(T, @as(*Reference, undefined), c)) {
+fn decoded(comptime T: type, c: *core.Context, input: []const u8) @TypeOf(core.deserialize(T, @as(*Reference, undefined), c, .{})) {
     var backend: Reference = .{ .input = input };
-    return core.deserialize(T, &backend, c);
+    return core.deserialize(T, &backend, c, .{});
 }
 
 test "S1 transient spans always copy and require borrow rejects scratch" {
@@ -714,7 +714,7 @@ test "S1 backend receives destination width and exactness before consuming a sca
     };
     var backend: WidthBackend = .{};
     var c: core.Context = .init(std.testing.failing_allocator, .{}, .borrowed);
-    try std.testing.expectEqual(@as(u9, 256), try core.deserialize(u9, &backend, &c));
+    try std.testing.expectEqual(@as(u9, 256), try core.deserialize(u9, &backend, &c, .{}));
 }
 
 test "S1 a capable semantic backend preserves none and present none separately" {
@@ -866,17 +866,17 @@ test "S1 format exclusions also apply to skipped nonfinite and indefinite wire v
     };
     var backend: Restricted = .{ .source = .{ .input = &.{ 2, 1 } } };
     var c: core.Context = .init(std.testing.failing_allocator, .{}, .borrowed);
-    try std.testing.expectError(error.UnsupportedValue, core.deserialize(u8, &backend, &c));
+    try std.testing.expectError(error.UnsupportedValue, core.deserialize(u8, &backend, &c, .{}));
     backend = .{ .source = .{ .input = &.{ 6, 1, 3, 1, 'x', 10, 0, 0 } } };
     c = .init(std.testing.failing_allocator, .{}, .borrowed);
-    try std.testing.expectError(error.UnsupportedValue, core.deserialize(struct {}, &backend, &c));
+    try std.testing.expectError(error.UnsupportedValue, core.deserialize(struct {}, &backend, &c, .{}));
     var memory: [64]u8 = undefined;
     var out: Reference.Encoder = .{ .buffer = &memory };
     c = .init(std.testing.failing_allocator, .{}, .borrowed);
     try core.serialize(struct { x: f128 }{ .x = std.math.inf(f128) }, &out, &c);
     backend = .{ .source = .{ .input = memory[0..out.used] } };
     c = .init(std.testing.failing_allocator, .{}, .borrowed);
-    try std.testing.expectError(error.UnsupportedValue, core.deserialize(struct {}, &backend, &c));
+    try std.testing.expectError(error.UnsupportedValue, core.deserialize(struct {}, &backend, &c, .{}));
 }
 
 test "S1 Raw validation refuses impossible nominal compound arity" {

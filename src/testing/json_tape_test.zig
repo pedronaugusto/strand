@@ -55,11 +55,11 @@ const Outcome = struct {
     diagnostics: []const u8 = "",
 };
 
-fn outcome(comptime T: type, comptime grammar: Grammar, comptime backend: api.Backend, arena: std.mem.Allocator, input: []const u8, options: json.ParseOptions) !Outcome {
+fn outcome(comptime T: type, comptime grammar: Grammar, comptime backend: api.Backend, arena: std.mem.Allocator, input: []const u8, comptime accept: json.Accept, options: json.ParseOptions) !Outcome {
     var diagnostics: core.Diagnostics = .{};
     var with = options;
     with.diagnostics = &diagnostics;
-    const value = api.parseLeakyWith(T, grammar, backend, arena, input, with) catch |err| {
+    const value = api.parseLeakyWith(T, grammar, backend, arena, input, accept, with) catch |err| {
         var out: std.Io.Writer.Allocating = .init(arena);
         try out.writer.print("offset {d} expected {t} code {?d} path ", .{ diagnostics.offset, diagnostics.expected, diagnostics.custom_code });
         try diagnostics.path.format(&out.writer);
@@ -70,14 +70,14 @@ fn outcome(comptime T: type, comptime grammar: Grammar, comptime backend: api.Ba
     return .{ .text = out.written() };
 }
 
-fn expectSame(comptime T: type, comptime grammar: Grammar, input: []const u8, options: json.ParseOptions) !void {
+fn expectSame(comptime T: type, comptime grammar: Grammar, input: []const u8, comptime accept: json.Accept, options: json.ParseOptions) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const streamed = try outcome(T, grammar, .stream, arena, input, options);
-    const taped = try outcome(T, grammar, .tape, arena, input, options);
+    const streamed = try outcome(T, grammar, .stream, arena, input, accept, options);
+    const taped = try outcome(T, grammar, .tape, arena, input, accept, options);
     errdefer std.debug.print("{s} {t} over {f}\n  streamed {any}\n  taped    {any}\n", .{ @typeName(T), grammar, std.ascii.hexEscape(input, .lower), streamed, taped });
-    if (api.writeTapeOnly(grammar, arena, input, options)) {
+    if (api.writeTapeOnly(grammar, arena, input, accept, options)) {
         if (streamed.err) |err| {
             try testing.expectEqual(err, taped.err orelse return error.TestExpectedError);
             try testing.expectEqualStrings(streamed.diagnostics, taped.diagnostics);
@@ -91,35 +91,35 @@ fn expectSame(comptime T: type, comptime grammar: Grammar, input: []const u8, op
     }
 }
 
-fn expectSameEverywhere(comptime grammar: Grammar, input: []const u8, options: json.ParseOptions) !void {
-    inline for (targets) |T| try expectSame(T, grammar, input, options);
+fn expectSameEverywhere(comptime grammar: Grammar, input: []const u8, comptime accept: json.Accept, options: json.ParseOptions) !void {
+    inline for (targets) |T| try expectSame(T, grammar, input, accept, options);
 }
 
 test "the tape reads the JSON suite as streaming reads it" {
     for (json_suite.cases) |case| {
-        try expectSameEverywhere(.json, case.input, .{});
-        try expectSameEverywhere(.json, case.input, .{ .duplicates = .last, .invalid_unicode = .replace, .ignore_unknown_fields = true });
-        try expectSameEverywhere(.jsonc, case.input, .{});
+        try expectSameEverywhere(.json, case.input, .{}, .{});
+        try expectSameEverywhere(.json, case.input, .{ .duplicates = .last, .invalid_unicode = .replace, .ignore_unknown_fields = true }, .{});
+        try expectSameEverywhere(.jsonc, case.input, .{}, .{});
     }
 }
 
 test "the tape reads the JSON5 suite as streaming reads it" {
     for (json5_suite.cases) |case| {
-        try expectSameEverywhere(.json5, case.input, .{ .duplicates = .last });
-        try expectSameEverywhere(.json5, case.input, .{ .invalid_unicode = .replace, .nulls = .keep, .ignore_unknown_fields = true });
+        try expectSameEverywhere(.json5, case.input, .{ .duplicates = .last }, .{});
+        try expectSameEverywhere(.json5, case.input, .{ .invalid_unicode = .replace, .nulls = .keep, .duplicates = .merge, .ignore_unknown_fields = true }, .{});
     }
 }
 
 test "the tape and streaming stand at the same offset when a typed read fails" {
     // A wrong type, an item past the limit and a key given twice, deep in.
-    try expectSameEverywhere(.json, "{\"a\": 1, \"d\": {\"b\": \"no\"}}", .{});
-    try expectSameEverywhere(.json, "[1, 2, 3, 4]", .{ .limits = .{ .container_items = 3 } });
-    try expectSameEverywhere(.json, "{\"q\": {\"k\": 1, \"k\": 2}}", .{ .ignore_unknown_fields = true });
-    try expectSameEverywhere(.jsonc, "{\"a\": \"y\", /* c */ \"e\": [1, 2,],}", .{});
-    try expectSameEverywhere(.json5, "{a: 'x', b: 0x1F, c: [Infinity, -.5,], d: {c: 'it\\'s'},}", .{ .ignore_unknown_fields = true });
+    try expectSameEverywhere(.json, "{\"a\": 1, \"d\": {\"b\": \"no\"}}", .{}, .{});
+    try expectSameEverywhere(.json, "[1, 2, 3, 4]", .{}, .{ .limits = .{ .container_items = 3 } });
+    try expectSameEverywhere(.json, "{\"q\": {\"k\": 1, \"k\": 2}}", .{ .ignore_unknown_fields = true }, .{});
+    try expectSameEverywhere(.jsonc, "{\"a\": \"y\", /* c */ \"e\": [1, 2,],}", .{}, .{});
+    try expectSameEverywhere(.json5, "{a: 'x', b: 0x1F, c: [Infinity, -.5,], d: {c: 'it\\'s'},}", .{ .ignore_unknown_fields = true }, .{});
     // A Raw ends where its token ends, an escaped string's included.
-    try expectSameEverywhere(.json, "{\"e\": \"a\\u00e9\" , \"f\": true}", .{});
-    try expectSameEverywhere(.json5, "{e: {x: 'a\\x41'} // after\n}", .{});
+    try expectSameEverywhere(.json, "{\"e\": \"a\\u00e9\" , \"f\": true}", .{}, .{});
+    try expectSameEverywhere(.json5, "{e: {x: 'a\\x41'} // after\n}", .{}, .{});
 }
 
 test "a number's length is its token's, the minus included, read either way" {
@@ -128,12 +128,12 @@ test "a number's length is its token's, the minus included, read either way" {
     const arena = arena_state.allocator();
     const one: json.ParseOptions = .{ .limits = .{ .numeric_bytes = .fromRaw(1) } };
     inline for (.{ .stream, .tape }) |backend| {
-        try testing.expectError(error.LengthLimit, api.parseLeakyWith(u8, .json, backend, arena, " -0", one));
-        try testing.expectError(error.LengthLimit, api.parseLeakyWith(i32, .json, backend, arena, "-7", one));
-        try testing.expectEqual(@as(u8, 7), try api.parseLeakyWith(u8, .json, backend, arena, "7", one));
+        try testing.expectError(error.LengthLimit, api.parseLeakyWith(u8, .json, backend, arena, " -0", .{}, one));
+        try testing.expectError(error.LengthLimit, api.parseLeakyWith(i32, .json, backend, arena, "-7", .{}, one));
+        try testing.expectEqual(@as(u8, 7), try api.parseLeakyWith(u8, .json, backend, arena, "7", .{}, one));
     }
-    try expectSameEverywhere(.json, " -0", one);
-    try expectSameEverywhere(.jsonc, "-7 ", one);
+    try expectSameEverywhere(.json, " -0", .{}, one);
+    try expectSameEverywhere(.jsonc, "-7 ", .{}, one);
 }
 
 test "-0 is an unsigned zero, or refused where integers are digits alone, read either way" {
@@ -141,20 +141,14 @@ test "-0 is an unsigned zero, or refused where integers are digits alone, read e
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     inline for (.{ .stream, .tape }) |backend| {
-        try testing.expectEqual(@as(u8, 0), try api.parseLeakyWith(u8, .json, backend, arena, "-0", .{}));
-        try testing.expectError(error.UnexpectedType, api.parseLeakyWith(u8, .json, backend, arena, "-0", .{ .integers = .digits }));
-        try testing.expectEqual(@as(i8, 0), try api.parseLeakyWith(i8, .json, backend, arena, "-0", .{ .integers = .digits }));
+        try testing.expectEqual(@as(u8, 0), try api.parseLeakyWith(u8, .json, backend, arena, "-0", .{}, .{}));
+        try testing.expectError(error.UnexpectedType, api.parseLeakyWith(u8, .json, backend, arena, "-0", .{ .integers = .digits }, .{}));
+        try testing.expectEqual(@as(i8, 0), try api.parseLeakyWith(i8, .json, backend, arena, "-0", .{ .integers = .digits }, .{}));
     }
 }
 
 test "fuzz: the tape and streaming read generated JSON alike" {
-    try shakedown.check(testing.allocator, {}, fuzzSame, .{
-        .cases = 256,
-        .regressions = &.{
-            // ` -0` read as a `u8` under a one-byte numeric limit.
-            "0:0:2:1:0:1:0:0:0:0:1",
-        },
-    });
+    try shakedown.check(testing.allocator, {}, fuzzSame, .{ .cases = 256 });
 }
 
 fn fuzzSame(_: void, case: *shakedown.Case) anyerror!void {
@@ -169,27 +163,31 @@ fn fuzzSame(_: void, case: *shakedown.Case) anyerror!void {
     writer.value(0);
     writer.damage();
     const input = buffer[0..writer.len];
-    const options = drawOptions(s);
+    const accept = gen.intRange(s, u8, 0, accepts.len - 1);
+    const options = drawLimits(s);
     switch (grammar) {
-        inline else => |g| try expectSameEverywhere(g, input, options),
+        inline else => |g| switch (accept) {
+            inline 0...accepts.len - 1 => |k| try expectSameEverywhere(g, input, accepts[k], options),
+            else => unreachable,
+        },
     }
 }
 
-fn drawOptions(s: *Source) json.ParseOptions {
-    var options: json.ParseOptions = .{
-        .ignore_unknown_fields = gen.boolean(s),
-        .duplicates = switch (gen.intRange(s, u8, 0, 4)) {
-            0 => .reject,
-            1 => .first,
-            2 => .last,
-            3 => .merge,
-            else => null,
-        },
-        .names = if (gen.boolean(s)) .exact else .fold_case,
-        .nulls = if (gen.boolean(s)) .refuse else .keep,
-        .integers = if (gen.boolean(s)) .whole else .digits,
-        .invalid_unicode = if (gen.boolean(s)) .refuse else .replace,
-    };
+/// What the fuzzer reads under: the strict reading and the most lenient, and
+/// within them every choice the readers decide apart (names, integers, text
+/// that is not Unicode, a member given again kept first or last). Both
+/// readers hand their values to one cursor, so a reading's record paths are
+/// the same code either way; each reading is compiled for every target,
+/// dialect and reader, and two hold the test to its part's compile.
+const accepts = [_]json.Accept{
+    .{},
+    .{ .ignore_unknown_fields = true, .duplicates = .first, .names = .fold_case, .integers = .digits },
+    .{ .duplicates = .last, .invalid_unicode = .replace },
+    .{ .ignore_unknown_fields = true, .duplicates = .merge, .names = .fold_case, .nulls = .keep, .integers = .digits, .invalid_unicode = .replace },
+};
+
+fn drawLimits(s: *Source) json.ParseOptions {
+    var options: json.ParseOptions = .{};
     if (gen.intRange(s, u8, 0, 3) == 0) options.limits = .{
         .depth = gen.intRange(s, usize, 1, 4),
         .items = gen.intRange(s, usize, 1, 24),

@@ -158,7 +158,8 @@ const shared = struct {
 /// The buffers hold one block plus the line being assembled, so the cost of a
 /// backwards read is the cost of the lines it actually returns — a `last(10)`
 /// over a gigabyte reads one block.
-pub fn Tail(comptime T: type) type {
+/// `accept` is how each record is read (`json.Accept`).
+pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
     return struct {
         /// The file. Not owned: this reader never closes it. It seeks it, and
         /// leaves it wherever the last block read left it, so a caller that
@@ -273,9 +274,9 @@ pub fn Tail(comptime T: type) type {
         /// The value on `raw`, allocated on `arena`, or `null` for a line
         /// passed over under `on_malformed = .skip`.
         fn parseRaw(self: *Self, arena: Allocator, raw: strand.RawLine) NextError!?T {
-            return json.parseLeaky(T, arena, raw.line, self.options.parse) catch |err| {
+            return json.parseLeaky(T, arena, raw.line, accept, self.options.parse) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                self.fault.parse(raw.number, line_mod.decodeError(err), line_mod.whereItFailed(T, arena, raw.line, self.options.parse));
+                self.fault.parse(raw.number, line_mod.decodeError(err), line_mod.whereItFailed(T, arena, raw.line, accept, self.options.parse));
                 switch (self.options.on_malformed) {
                     .fail => return error.MalformedLine,
                     .skip => {

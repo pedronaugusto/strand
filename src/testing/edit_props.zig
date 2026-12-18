@@ -306,7 +306,7 @@ const Jsonc = struct {
     const seven: json.Value = .{ .number = "7" };
     const comment = "//";
     fn read(a: std.mem.Allocator, text: []const u8) !json.Value {
-        return json.jsonc.parseLeaky(json.Value, a, text, .{});
+        return json.jsonc.parseLeaky(json.Value, a, text, .{}, .{});
     }
     fn aliases(_: []const u8) bool {
         return false;

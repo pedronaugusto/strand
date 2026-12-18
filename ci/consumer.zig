@@ -12,6 +12,6 @@ pub fn main() void {
     comptime {
         if (json.Raw.StrandRawFormat != json.Format or json.Parsed(Event) != core.Parsed(Event)) @compileError("facades must retain nominal type identity");
     }
-    _ = &jsonl.Reader(Event).init;
+    _ = &jsonl.Reader(Event, .{}).init;
     _ = &jsonl.Writer(Event).init;
 }

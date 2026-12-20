@@ -1,4 +1,5 @@
 {
+  "site": {"description": "Serialization for Zig: one mapping core over any type, with JSON, JSON Lines, ZON, TOML, YAML, XML, INI, JSON5, CSV, CBOR, MessagePack and more", "category": "data", "license": "MIT"},
   "policy": "family",
   "binary": [
     "testdata/corpus/**"

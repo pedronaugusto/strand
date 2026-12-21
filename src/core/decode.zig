@@ -527,7 +527,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 return value;
             }
             const default_value = (comptime descriptor.default(T, name)) orelse return error.MissingField;
-            return cloneField(F, comptime descriptor.field(T, name).value(), default_value, self.context);
+            return cloneField(F, comptime copyPolicy(T, name), default_value, self.context);
         }
         fn key(self: *Self) Error![]const u8 {
             self.request = .{ .expected = .text };
@@ -1525,57 +1525,82 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
 pub fn clone(comptime T: type, value: T, c: *ctx.Context) ctx.DecodeError!T {
     return cloneField(T, .{}, value, c);
 }
+/// Items and depth are counted no higher than a parse counts them, so what was
+/// parsed is copied under the same limits: a string is one item however long,
+/// a list one beside its items, and what holds other values without a place of
+/// its own on the wire (an option, a pointer, a union, a record) none.
 fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
     @setRuntimeSafety(true);
-    try c.enter();
-    defer c.leave();
     try c.chargeWork(1);
-    try c.node();
     switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => {
+                // No wire depth, as in a parse, and the same cap: a cycle
+                // goes through a pointer or a list.
+                try c.enterHook();
+                defer c.leaveHook();
                 const result = try c.allocPointer(T, 1);
-                result.* = try clone(i.child, value.*, c);
+                result.* = try cloneField(i.child, policy, value.*, c);
                 return result;
             },
             .slice => {
+                try c.node();
                 if (value.len > policy.max_len) return error.LengthLimit;
-                try c.count(value.len);
                 if (i.child == u8) {
                     try c.span(value.len, false);
                     try c.chargeWork(value.len);
                     if (policy.as.utf8() and !std.unicode.utf8ValidateSlice(value)) return error.InvalidUtf8;
+                    const result = try c.allocPointer(T, value.len);
+                    @memcpy(result, value);
+                    return result;
                 }
+                try c.enter();
+                defer c.leave();
+                try c.count(value.len);
                 const result = try c.allocPointer(T, value.len);
-                for (result, value) |*to, from| to.* = try clone(i.child, from, c);
+                for (result, value) |*to, from| to.* = try cloneField(i.child, comptime descriptor.element(policy, i.child), from, c);
                 return result;
             },
             else => unreachable,
         },
-        .optional => |i| return if (value) |v| try clone(i.child, v, c) else null,
+        .optional => |i| {
+            if (value) |v| return try cloneField(i.child, policy, v, c);
+            try c.node();
+            return null;
+        },
         .@"struct" => |i| {
             var result = value;
             inline for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| if (!attrs.@"comptime") {
-                @field(result, name) = try cloneField(F, comptime descriptor.field(T, name).value(), @field(value, name), c);
+                @field(result, name) = try cloneField(F, comptime copyPolicy(T, name), @field(value, name), c);
                 try descriptor.validate(T, name, @field(result, name));
             };
             return result;
         },
-        .array => |i| {
-            var result = value;
-            for (&result) |*v| v.* = try clone(i.child, v.*, c);
-            return result;
-        },
-        .vector => |i| {
-            var result: [i.len]i.child = value;
-            for (&result) |*v| v.* = try clone(i.child, v.*, c);
+        inline .array, .vector => |i| {
+            if (i.child == u8 and policy.as != .normal) {
+                try c.node();
+                try c.chargeWork(i.len);
+                return value;
+            }
+            var result: if (@typeInfo(T) == .array) T else [i.len]i.child = value;
+            for (&result) |*v| v.* = try cloneField(i.child, comptime descriptor.element(policy, i.child), v.*, c);
             return result;
         },
         .@"union" => return switch (value) {
             inline else => |v, tag| @unionInit(T, @tagName(tag), try clone(@TypeOf(v), v, c)),
         },
-        else => return value,
+        else => {
+            try c.node();
+            return value;
+        },
     }
+}
+/// The policy a field's value is copied under: the field's, but that bytes a
+/// codec of its own reads are what the codec made them, UTF-8 or not.
+fn copyPolicy(comptime T: type, comptime name: []const u8) descriptor.Value {
+    var policy = descriptor.field(T, name).value();
+    if (@hasField(@TypeOf(descriptor.fieldOptions(T, name)), "codec")) policy.as = .bytes;
+    return policy;
 }
 
 fn Errors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {

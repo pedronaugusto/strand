@@ -192,3 +192,79 @@ test "a copy is held to its limits" {
     const source: []const []const u8 = &.{ "one", "two", "three" };
     try testing.expectError(error.AllocationLimit, core.clone(testing.allocator, source, .{ .allocation_bytes = .fromRaw(16) }));
 }
+
+test "a copy counts a string as one item, however long" {
+    const long = try testing.allocator.alloc(u8, (2 << 20) + 2);
+    defer testing.allocator.free(long);
+    @memset(long, 'x');
+    long[0] = '"';
+    long[long.len - 1] = '"';
+    var parsed = try json.parse([]const u8, testing.allocator, long, .{}, .{});
+    defer parsed.deinit();
+    var copy = try core.clone(testing.allocator, parsed.value, .{});
+    defer copy.deinit();
+    try testing.expect(std.mem.eql(u8, parsed.value, copy.value));
+}
+
+/// The least of each count `text` parses under is enough to copy the value.
+fn copiedWhereParsed(comptime T: type, text: []const u8) !void {
+    inline for (.{ "items", "container_items", "depth" }) |name| {
+        var limits: core.Limits = .{};
+        @field(limits, name) = 0;
+        var parsed = while (@field(limits, name) < 256) : (@field(limits, name) += 1) {
+            break json.parse(T, testing.allocator, text, .{}, .{ .limits = limits }) catch continue;
+        } else return error.TestUnexpectedResult;
+        defer parsed.deinit();
+        var copy = try core.clone(testing.allocator, parsed.value, limits);
+        defer copy.deinit();
+        try independent(parsed.value, copy.value);
+    }
+}
+
+test "a copy is admitted by the limits its value was parsed under" {
+    const Arm = union(enum) { none, words: []const u8 };
+    const T = struct {
+        name: []const u8,
+        maybe: ?u8,
+        some: []const ?u8,
+        boxed: []const *const u8,
+        arms: []const Arm,
+        id: [8]u8,
+        raw: json.Raw,
+        pub const strand = .{ .fields = .{ .id = .{ .as = .text } } };
+    };
+    try copiedWhereParsed([]const u8, "\"some text\"");
+    try copiedWhereParsed([]const *const u8, "[1,2,3]");
+    try copiedWhereParsed([]const ?u8, "[1,null,3]");
+    try copiedWhereParsed(json.Value, "[1,2,3,4,\"five\",true,null]");
+    try copiedWhereParsed(json.Value, "[1,[2,[3,{\"a\":{\"b\":[null,true,\"x\"]}}]]]");
+    try copiedWhereParsed(T,
+        \\{"name":"some text","maybe":1,"some":[null,2],"boxed":[3,4],
+        \\ "arms":[{"words":"some text"},{"none":{}}],"id":"eight by","raw":[ 1 ]}
+    );
+}
+
+test "a copy keeps bytes that are not UTF-8 wherever a parse took them" {
+    const Hex = struct {
+        pub fn decode(access: anytype) @TypeOf(access.*).Error![]const u8 {
+            const digits = try access.read([]const u8);
+            const out = try access.alloc(u8, digits.len / 2);
+            return std.fmt.hexToBytes(out, digits) catch return error.CustomRejected;
+        }
+    };
+    const T = struct {
+        name: ?[]const u8,
+        names: []const []const u8,
+        key: []const u8,
+        pub const strand = .{ .fields = .{
+            .name = .{ .as = .text_or_bytes },
+            .names = .{ .as = .text_or_bytes },
+            .key = .{ .codec = Hex },
+        } };
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const source = try json.parseLeaky(T, arena.allocator(), "{\"name\":[255,1],\"names\":[\"a\",[254,0]],\"key\":\"ff00\"}", .{}, .{});
+    try testing.expectEqualSlices(u8, &.{ 0xff, 0 }, source.key);
+    try allocationFailures(source);
+}

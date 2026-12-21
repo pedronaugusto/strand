@@ -378,7 +378,8 @@ count that is not the header's, and a lone carriage return are refused. Every fi
 is text until the type asks for a number (in JSON's spelling), a boolean, a name or
 bytes; an empty unquoted field is a null where the type takes one, and the writer
 quotes empty text so it reads back as text. A field holds a value alone: a nested
-record or sequence is refused. `Reader` frames rows on JSON Lines' line reader,
+record or sequence is refused, and so is a row that would be an empty line, its one
+column a null. `Reader` frames rows on JSON Lines' line reader,
 joining lines while a quoted field is open, held to `max_row_bytes`; a row that is not
 a `T` is `error.MalformedRow`, and the reader reads on.
 [examples/table.zig](examples/table.zig) reads a table of readings.

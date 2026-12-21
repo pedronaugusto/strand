@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `csv.Reader` reads a line of only tabs or spaces as the row it is, as `csv.parse` does: a tab-separated row of empty fields, or a field of spaces. Empty lines alone are passed over.
 - `csv.Reader`'s time is linear in the bytes of a row, however many lines its quoted fields span.
 - `csv.Reader` passes over the whole of a row longer than `max_row_bytes`, to the end of its quoted field where one is open: the row after `error.LineTooLong` is the next row. A header refused so is not replaced by the row after it.
+- `csv.write` and `csv.Writer` refuse a row whose line would be empty, its one column a null or a row of no columns, with `error.UnsupportedValue`: a reader passes over an empty line, so the row had no spelling that reads back. After a row refused, `csv.Writer` does not write the header again.
 - `jsonl.LineReader` counts a byte the caller names in a line it refuses as too long (`Options.oversized_count`, `oversizedCount`), for a format whose records run on across line breaks between quotes.
 
 ## [0.16.1] - 2026-12-20

@@ -230,6 +230,28 @@ test "rows written one at a time, the header first" {
     try std.testing.expectError(error.UnsupportedValue, nested.write(.{ .inner = .{ .a = 1 } }));
 }
 
+test "a row whose line would be empty is refused" {
+    const Note = struct { note: ?[]const u8 };
+    const Count = struct { count: ?u8 = null };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try std.testing.expectError(error.UnsupportedValue, csv.write(&out.writer, &[_]Note{ .{ .note = "a" }, .{ .note = null }, .{ .note = "b" } }, .{}));
+    try std.testing.expectError(error.UnsupportedValue, csv.write(&out.writer, &[_]Count{.{}}, .{}));
+    try std.testing.expectError(error.UnsupportedValue, csv.write(&out.writer, &[_]struct { ?u8 }{.{null}}, .{}));
+    try std.testing.expectError(error.UnsupportedValue, csv.write(&out.writer, &[_][]const []const u8{&.{}}, .{}));
+    // Rows written one at a time go on past it, and the header is written once.
+    out.clearRetainingCapacity();
+    var rows: csv.Writer(Note) = .init(&out.writer, .{});
+    try std.testing.expectError(error.UnsupportedValue, rows.write(.{ .note = null }));
+    try rows.write(.{ .note = "" });
+    try rows.write(.{ .note = "b" });
+    try std.testing.expectEqualStrings("note\r\n\"\"\r\nb\r\n", out.written());
+    // Two nulls are a delimiter between them.
+    out.clearRetainingCapacity();
+    try csv.write(&out.writer, &[_]struct { a: ?u8, b: ?u8 }{.{ .a = null, .b = null }}, .{});
+    try std.testing.expectEqualStrings("a,b\r\n,\r\n", out.written());
+}
+
 const Generated = struct {
     text: []const u8,
     raw: []const u8,

@@ -112,7 +112,7 @@ fn names(comptime Row: type) []const []const u8 {
 }
 /// Streams a CSV document: `rows` (a slice or array of struct, tuple or array
 /// rows), the header first when the dialect has one and the rows are structs.
-/// A sink failure may publish a prefix; write into a fixed or allocating
+/// A sink failure or a value refused may publish a prefix; write into a fixed or allocating
 /// writer first where nothing must reach the sink unless all of it does.
 pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(rows, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
     aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
@@ -147,8 +147,9 @@ pub fn Writer(comptime T: type) type {
             var c = core.Context.init(fixed.allocator(), self.options.limits, .borrowed);
             var encoder: WireEncoder = undefined;
             encoder.init(self.output, self.options.dialect, .row, names(T), self.header_pending);
+            // The header is written once, whether the row after it is or is refused.
+            defer self.header_pending = encoder.write_header;
             try core.serialize(row, &encoder, &c);
-            self.header_pending = false;
         }
     };
 }

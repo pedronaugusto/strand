@@ -618,9 +618,10 @@ number is a lexeme in JSON's grammar, converted by JSON's exact kernels. A null 
 one thing a field cannot say for itself, so the core tells the format where one is
 taken: `Request.nullable` is set for an optional, and there an empty unquoted field
 is null; anywhere else it is empty text, or for a number a refusal. The writer quotes
-empty text, so null and empty text read back as they were. A field holds one value:
-a record, a sequence or a union in one has no spelling and is refused, so a document
-is a table and not a tree.
+empty text, so null and empty text read back as they were. A row of one column whose
+value is null would be an empty line, which every reader passes over: it has no
+spelling, and is refused. A field holds one value: a record, a sequence or a union in
+one has no spelling and is refused, so a document is a table and not a tree.
 
 `Reader(T)` frames rows on JSON Lines' `LineReader`, with its CRLF handling off so
 that a row keeps its `\r` and a quoted field its line breaks byte for byte: a row is

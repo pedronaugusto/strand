@@ -3,6 +3,8 @@
 //! the quote or a line break, or is empty text, with its quotes doubled. A
 //! row's fields go in the header's order: one the core leaves out (a null
 //! omitted, a default left off) is an empty field. A null is an empty field.
+//! A row with nothing on its line (its one field a null, or no field at all)
+//! is `UnsupportedValue`: a reader passes over an empty line.
 //! A field holds a value alone: a record, a sequence or a union in one is
 //! `UnsupportedValue`.
 const std = @import("std");
@@ -29,6 +31,8 @@ frame: Frame,
 /// The column the next field of a row is, and the one a key named.
 column: usize,
 pending: ?usize,
+/// Whether nothing has been written on the row's line yet.
+blank: bool,
 const Self = @This();
 
 pub fn init(self: *Self, writer: *std.Io.Writer, dialect: fields.Dialect, mode: Decoder.Mode, names: []const []const u8, write_header: bool) void {
@@ -41,6 +45,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, dialect: fields.Dialect, mode: 
         .frame = .none,
         .column = 0,
         .pending = null,
+        .blank = true,
     };
 }
 
@@ -54,6 +59,7 @@ fn putField(self: *Self, value: []const u8, quote_empty: bool, c: *core.Context)
     if (self.column > 0) try self.put(&.{self.dialect.delimiter}, c);
     self.column += 1;
     const quoted = if (value.len == 0) quote_empty else fields.needsQuotes(value, self.dialect);
+    if (self.column > 1 or quoted or value.len != 0) self.blank = false;
     if (!quoted) return self.put(value, c);
     try c.chargeWork(value.len);
     try self.put(&.{self.dialect.quote}, c);
@@ -157,6 +163,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
     if (self.frame == .none) try self.header(c);
     self.column = 0;
     self.pending = null;
+    self.blank = true;
     self.frame = if (kind == .record or kind == .map) .record else .tuple;
 }
 pub fn end(self: *Self, c: *core.Context) Error!void {
@@ -166,6 +173,7 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
                 if (self.pending != null) return error.CustomRejected;
                 while (self.column < self.names.len) try self.putField("", false, c);
             }
+            if (self.blank) return error.UnsupportedValue;
             try self.put(self.dialect.ending(), c);
             self.frame = if (self.mode == .document) .rows else .done;
         },

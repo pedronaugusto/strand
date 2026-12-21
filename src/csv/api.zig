@@ -230,7 +230,8 @@ pub fn Reader(comptime T: type) type {
         fn recordOrBlank(self: *Self) NextError!?Record {
             const first = (try self.lines.next()) orelse return null;
             var bytes = first.line;
-            while (fields.open(bytes, self.options.parse.dialect.quote)) {
+            var quotes: fields.Quotes = .{ .quote = self.options.parse.dialect.quote };
+            while (quotes.open(bytes)) {
                 switch (try self.lines.join(first.number, bytes)) {
                     .grown => |grown| bytes = grown,
                     .ended => {

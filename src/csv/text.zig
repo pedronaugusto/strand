@@ -131,10 +131,33 @@ pub fn needsQuotes(value: []const u8, d: Dialect) bool {
     return false;
 }
 
-/// Whether `record` leaves a quoted field open: an odd number of quotes, so
-/// the line break after it is inside the field.
-pub fn open(record: []const u8, quote: u8) bool {
-    return std.mem.countScalar(u8, record, quote) % 2 == 1;
+/// The quotes of a record that grows a line at a time: an odd number of them
+/// leaves a quoted field open, so the line break after them is inside it.
+/// Each byte is looked at once, however many lines the record has.
+pub const Quotes = struct {
+    quote: u8,
+    /// How many of the record's bytes have been looked at.
+    counted: usize = 0,
+    odd: bool = false,
+
+    /// Whether `record`, the one asked about before and what has been joined
+    /// to it since, leaves a quoted field open.
+    pub fn open(self: *Quotes, record: []const u8) bool {
+        if (std.mem.countScalar(u8, record[self.counted..], self.quote) % 2 == 1) self.odd = !self.odd; // the record only grows, so `counted` is within it
+        self.counted = record.len;
+        return self.odd;
+    }
+};
+
+test "a growing record's quotes are counted once" {
+    var record = "a,\"b\nc\nd\",e".*;
+    var quotes: Quotes = .{ .quote = '"' };
+    try std.testing.expect(quotes.open(record[0..4]));
+    // What was counted is not read again: another quote there changes nothing.
+    record[0] = '"';
+    try std.testing.expect(quotes.open(record[0..6]));
+    record[5] = '"';
+    try std.testing.expect(!quotes.open(&record));
 }
 
 test "fields as RFC 4180 writes them" {

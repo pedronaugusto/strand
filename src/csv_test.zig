@@ -164,6 +164,18 @@ test "a line of tabs or spaces is a row, whole and streamed" {
     try std.testing.expectEqual(null, try notes.next());
 }
 
+test "a quoted field of many lines is one row" {
+    const One = struct { note: []const u8 };
+    const breaks: [1 << 16]u8 = @splat('\n');
+    var source: std.Io.Reader = .fixed("note\n\"" ++ breaks ++ "\"\nx\n");
+    var rows: csv.Reader(One) = .init(gpa, &source, .{});
+    defer rows.deinit();
+    try std.testing.expectEqualStrings(&breaks, (try rows.next()).?.value.note);
+    const last = (try rows.next()).?;
+    try std.testing.expectEqualStrings("x", last.value.note);
+    try std.testing.expectEqual(breaks.len + 3, last.line);
+}
+
 test "rows written one at a time, the header first" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();

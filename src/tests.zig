@@ -28,6 +28,7 @@ test {
         _ = @import("jcs_test.zig");
         _ = @import("versioned_test.zig");
         _ = @import("core/edit.zig");
+        _ = @import("core/key_index.zig");
         _ = @import("core/keys.zig");
     }
     // JSON and its dialects.

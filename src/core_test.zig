@@ -1,6 +1,8 @@
 const shakedown = @import("shakedown");
 const std = @import("std");
 pub const core = @import("core.zig");
+const key_index = @import("core/key_index.zig");
+const fixtures = @import("testing/fixtures.zig");
 
 test "S1 admission sees rejected inactive branches and recursive data" {
     const Node = struct {
@@ -1149,4 +1151,20 @@ test "limits sized for a document raise the defaults to its size and keep them a
     try std.testing.expectEqual(@as(usize, 800 << 20), big.work);
     try std.testing.expectEqual(@as(usize, 1024), big.numeric_bytes.raw());
     try std.testing.expectEqual(@as(usize, 128), big.depth);
+}
+
+test "names of one hash are compared, and each comparison is charged" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const texts = try fixtures.collidingTexts(arena.allocator(), "", 200);
+    for (texts) |text| try std.testing.expectEqual(std.hash.Wyhash.hash(0, texts[0]), std.hash.Wyhash.hash(0, text));
+    // Each of 200 names is compared with all before it.
+    const compared = 200 * 199 / 2 * (texts[0].len + 1);
+    var c: core.Context = .init(gpa, .{ .work = compared }, .borrowed);
+    var names: key_index.Names(void) = .{};
+    defer names.deinit(gpa);
+    for (texts) |text| try std.testing.expectEqual(null, try names.add(gpa, &c, text, {}));
+    try std.testing.expectEqual(compared, c.workUsed());
+    try std.testing.expectError(error.WorkLimit, names.get(&c, texts[199]));
 }

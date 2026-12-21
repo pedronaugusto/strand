@@ -11,6 +11,7 @@ const std = @import("std");
 const fixtures = @import("testing/fixtures.zig");
 const yaml = @import("yaml.zig");
 const core = @import("core.zig");
+const schema = @import("yaml/schema.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -179,6 +180,27 @@ test "a mapping's keys are given once, and a key may be any node" {
     try std.testing.expectEqual(@as(u16, 16), numbered.value.items[1].key);
     // A record's keys are text: a collection is none.
     try std.testing.expectError(error.UnexpectedType, yaml.parse(struct { a: u8 }, gpa, "? [a]\n: 1", .{}));
+}
+
+test "a mapping's keys are told apart in work charged, whatever their hashes" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // A key is hashed as its kind, its bits (a string's are zero) and its text.
+    const lead = [_]u8{@backingInt(schema.Kind.string)} ++ @as([16]u8, @splat(0));
+    const keys = try fixtures.collidingTexts(arena.allocator(), &lead, 200);
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    for (keys) |key| try input.writer.print("{s}: 1\n", .{key});
+    try std.testing.expectError(error.WorkLimit, yaml.parse(Value, gpa, input.written(), .{ .limits = .{ .work = 1 << 20 } }));
+    var parsed = try yaml.parse(Value, gpa, input.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(200, parsed.value.mapping.len);
+    // The same keys in mappings beside and inside one another are each its own.
+    var nested = try yaml.parse(Value, gpa, "a: {a: {a: 1, b: 2}, b: 3}\nb: {a: 4}\n", .{});
+    nested.deinit();
+    for ([_][]const u8{ "a: {b: {c: 1}, b: 2}", "a: 1\nb: {a: 1}\na: 2", "a: {b: 1}\nc: {b: 1, d: 2, b: 3}" }) |twice| {
+        try std.testing.expectError(error.DuplicateField, yaml.parse(Value, gpa, twice, .{}));
+    }
 }
 
 test "anchors and aliases: repeated where they are, never inside themselves, and their expansion bounded" {

@@ -101,6 +101,39 @@ pub const Chunked = struct {
     }
 };
 
+/// `count` texts of printable ASCII, all of one Wyhash of seed 0 where `lead`, at most 40
+/// bytes, is hashed before each: they differ in 8 bytes alone, which the hash multiplies by
+/// the 8 after them made zero, those being its own running state there.
+pub fn collidingTexts(arena: std.mem.Allocator, lead: []const u8, count: usize) error{OutOfMemory}![]const []const u8 {
+    // The rest of the hash's first block of 48 bytes, chosen so that its state is printable.
+    var buffer: [48]u8 = @splat('h');
+    const head = buffer[0 .. buffer.len - lead.len];
+    var state: [8]u8 = undefined;
+    var attempt: u32 = 0;
+    search: while (true) : (attempt += 1) {
+        spell(head[0..8], attempt);
+        var running: std.hash.Wyhash = .init(0);
+        running.update(lead);
+        running.update(head);
+        running.update("."); // past the block, which goes into the state
+        std.mem.writeInt(u64, &state, running.state[0], .little);
+        for (state) |b| if (!std.ascii.isAlphanumeric(b) and b != '-' and b != '_' and b != '.') continue :search;
+        break;
+    }
+    const tail: [33]u8 = @splat('t');
+    const texts = try arena.alloc([]const u8, count);
+    for (texts, 0..) |*text, i| {
+        var number: [8]u8 = undefined;
+        spell(&number, @intCast(i));
+        text.* = try std.mem.concat(arena, u8, &.{ head, &number, &state, &tail });
+    }
+    return texts;
+}
+/// `n` in 8 letters, `a` to `p`.
+fn spell(out: *[8]u8, n: u32) void {
+    for (out, 0..) |*letter, place| letter.* = 'a' + @as(u8, @truncate((n >> @intCast(4 * place)) & 15));
+}
+
 /// A map's key that its own serializer spells into a buffer on its stack,
 /// gone once that call returns: what an encoder holds of a key past the call
 /// must be a copy. Two keys spelled one after the other share the buffer's

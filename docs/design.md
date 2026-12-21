@@ -492,6 +492,12 @@ can supply; it never permits labelling scratch as input. Canonical Raw emission
 must normalize or refuse; the core refuses unnormalized Raw in canonical mode.
 The binary `testing/Reference.zig` backend exists only to exercise these contracts.
 
+Keys looked for among those before are found by `core/key_index.zig`, a digital search
+tree on their hashes: keys of different hashes part within 64 steps however the hashes
+fall, and keys of one hash are compared, each comparison charged by its bytes. A hash
+table would let input choose keys that probe each other's slots, uncharged, since strand
+has no random seed to hash with.
+
 A writer holds a key past the call that gives it only as a copy: a key's bytes are its
 caller's for that call alone, such as a character spelled on the stack or a custom
 codec's temporary. The streaming writers (JSON, ZON, INI, .env, YAML, XML) hold the keys
@@ -782,7 +788,9 @@ such as `!Ref` or YAML 1.1's `!!binary`, `!!set` and `!!omap` would make a value
 type strand does not read, and dropping it would read the value as something it is
 not. A tagged scalar must be what its tag says. A mapping's scalar keys are each given
 once, compared as the values they are (`a` and `"a"`, `1` and `0x1`, `~` and `null` are
-the same key; `1` and `"1"` are not); a key that is a collection is not compared.
+the same key; `1` and `"1"` are not); a key that is a collection is not compared. The
+keys of the mappings open are held in a stack, each mapping's the tree of
+`core/key_index.zig`, and let go when it closes.
 
 A plain scalar is resolved where it is read, as YAML lets an application resolve one:
 when the type asks for text, a number, a boolean or a unit and the spelling is one, it

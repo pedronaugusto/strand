@@ -12,6 +12,7 @@
 //! mapping, an alias to an anchor never set or set on a node still open.
 const std = @import("std");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const parser = @import("parser.zig");
 const schema = @import("schema.zig");
 
@@ -97,37 +98,28 @@ pub const Document = struct {
 /// A scalar key in a mapping, as what it is: two keys are the same when
 /// they are the same value (`a` and `"a"`, `1` and `0x1`, `~` and `null`),
 /// as `yaml.Value` compares them, and two values spelled alike may differ (`1`
-/// and `"1"`). A string compares its bytes, which `node` holds.
-pub const Key = struct {
-    mapping: u32,
+/// and `"1"`).
+const Key = struct {
     kind: schema.Kind,
     /// An integer's value, a float's bits (zero and NaN made one), a boolean.
     bits: u128 = 0,
-    node: u32 = none,
-};
-pub const KeyContext = struct {
-    nodes: []const Node,
-    input: []const u8,
-    decoded: []const u8,
-    fn text(self: KeyContext, n: u32) []const u8 {
-        const node = self.nodes[n];
-        const source = if (node.decoded) self.decoded else self.input;
-        return source[node.data.start..][0..node.data.len];
-    }
-    pub fn hash(self: KeyContext, key: Key) u64 {
-        var h: std.hash.Wyhash = .init(key.mapping);
+    /// A string's bytes, or a number's spelling where no `bits` hold it.
+    text: ?[]const u8 = null,
+
+    fn hash(key: Key) u64 {
+        var h: std.hash.Wyhash = .init(0);
         h.update(&.{@backingInt(key.kind)});
         h.update(std.mem.asBytes(&key.bits));
-        if (key.node != none) h.update(self.text(key.node));
+        if (key.text) |text| h.update(text);
         return h.final();
     }
-    pub fn eql(self: KeyContext, a: Key, b: Key) bool {
-        if (a.mapping != b.mapping or a.kind != b.kind or a.bits != b.bits or (a.node == none) != (b.node == none)) return false;
-        return a.node == none or std.mem.eql(u8, self.text(a.node), self.text(b.node));
+    fn eql(a: Key, b: Key) bool {
+        if (a.kind != b.kind or a.bits != b.bits or (a.text == null) != (b.text == null)) return false;
+        return a.text == null or std.mem.eql(u8, a.text.?, b.text.?);
     }
 };
-/// What a scalar key is, as a value.
-fn keyOf(mapping: u32, node: Node, index: u32, text: []const u8) Key {
+/// What a scalar key is, as a value: `text` is what `node` spells.
+fn keyOf(node: Node, text: []const u8) Key {
     const kind: schema.Kind = switch (node.tag) {
         .none => if (node.style == .plain) schema.resolve(text) else .string,
         .non_specific, .str, .seq, .map => .string,
@@ -136,27 +128,30 @@ fn keyOf(mapping: u32, node: Node, index: u32, text: []const u8) Key {
         .bool => .boolean,
         .null => .null,
     };
-    var key: Key = .{ .mapping = mapping, .kind = kind };
+    var key: Key = .{ .kind = kind };
     switch (kind) {
         .null => {},
         .boolean => key.bits = @intFromBool(schema.boolean(text).?),
         .integer => {
-            if (schema.integer(i128, text)) |n| key.bits = @bitCast(n) else key.node = index;
+            if (schema.integer(i128, text)) |n| key.bits = @bitCast(n) else key.text = text;
         },
         .float => {
             // Past a binary64's range, a float is its spelling.
             if (schema.float(text)) |f| {
                 key.bits = if (std.math.isNan(f)) 1 else if (f == 0) 0 else @as(u64, @bitCast(f));
-            } else key.node = index;
+            } else key.text = text;
         },
-        .string => key.node = index,
+        .string => key.text = text,
     }
     return key;
 }
+/// A scalar key of a mapping open: the node that spells it.
+const HeldKey = struct { link: key_index.Link, node: u32 };
 
-/// A collection open: its position, its members so far, and how many nodes
-/// the stream was, aliases repeated, when it opened.
-const Open = struct { node: u32, members: u32, expanded: u64 };
+/// A collection open: its position, its members so far, how many nodes the
+/// stream was, aliases repeated, when it opened, and where its keys start
+/// among those held.
+const Open = struct { node: u32, members: u32, expanded: u64, keys: u32 };
 
 /// Where each node is written, which `readSpans` records for an editor.
 pub const Spans = struct {
@@ -181,8 +176,10 @@ fn BuilderOf(comptime recording: bool) type {
         p: *parser.Parser,
         nodes: std.ArrayList(Node) = .empty,
         open: std.ArrayList(Open) = .empty,
-        anchors: std.StringHashMapUnmanaged(u32) = .empty,
-        keys: std.HashMapUnmanaged(Key, void, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
+        /// Each anchor's node, the last it is on.
+        anchors: key_index.Names(u32) = .{},
+        /// The scalar keys of the mappings open, an inner one's after its outer's.
+        keys: std.ArrayList(HeldKey) = .empty,
         /// How many nodes a walk of the stream reads, each alias repeating its
         /// node: held to the item limit before anything is walked, so that
         /// aliases of aliases cannot multiply past it.
@@ -204,8 +201,14 @@ fn BuilderOf(comptime recording: bool) type {
                 else => error.SyntaxError,
             };
         }
-        fn keyContext(self: *const Builder) KeyContext {
-            return .{ .nodes = self.nodes.items, .input = self.p.scanner.input, .decoded = self.p.scanner.decoded.items };
+        fn textOf(self: *const Builder, node: Node) []const u8 {
+            const source = if (node.decoded) self.p.scanner.decoded.items else self.p.scanner.input;
+            return source[node.data.start..][0..node.data.len];
+        }
+        /// A collection opened at `position`, its keys after those held.
+        fn enter(self: *Builder, position: u32, expanded: u64) Error!void {
+            const keys: u32 = @intCast(self.keys.items.len); // safe: fewer than the nodes, whose positions are below `none`
+            self.open.append(self.allocator, .{ .node = position, .members = 0, .expanded = expanded, .keys = keys }) catch |err| return self.oom(err);
         }
 
         fn tagOf(self: *Builder, event: parser.Event) Error!Tag {
@@ -245,20 +248,49 @@ fn BuilderOf(comptime recording: bool) type {
                 const members = if (container.kind == .mapping) (top.members + 1) / 2 else top.members;
                 if (members > self.c.limits.container_items) return self.fail(node.at, error.ItemLimit);
                 // A mapping's keys: each given once.
-                if (container.kind == .mapping and top.members % 2 == 1) try self.checkKey(top.node, position);
+                if (container.kind == .mapping and top.members % 2 == 1) try self.checkKey(top.keys, position);
             }
             return position;
         }
-        fn checkKey(self: *Builder, mapping: u32, position: u32) Error!void {
+        /// Holds the key at `position` for the mapping whose keys start at
+        /// `first`, which must not have it already.
+        fn checkKey(self: *Builder, first: u32, position: u32) Error!void {
             const key_node = self.resolvedIndex(position);
             const node = self.nodes.items[key_node];
             if (node.kind != .scalar) return;
-            const context = self.keyContext();
-            const text = context.text(key_node);
+            const text = self.textOf(node);
             try self.c.chargeWork(text.len + 1);
-            const slot = self.keys.getOrPutContext(self.allocator, keyOf(mapping, node, key_node, text), context) catch |err| return self.oom(err);
-            if (slot.found_existing) return self.fail(self.nodes.items[position].at, error.DuplicateField);
+            const key = keyOf(node, text);
+            const held: HeldKey = .{ .link = .{ .hash = key.hash() }, .node = key_node };
+            const i: u32 = @intCast(self.keys.items.len); // safe: fewer than the nodes, whose positions are below `none`
+            if (i == first) {
+                self.keys.append(self.allocator, held) catch |err| return self.oom(err);
+                return;
+            }
+            const sought: Sought = .{ .builder = self, .key = key };
+            switch (try key_index.find(sought, first, held.link.hash)) {
+                .found => return self.fail(self.nodes.items[position].at, error.DuplicateField),
+                .free => |place| {
+                    self.keys.append(self.allocator, held) catch |err| return self.oom(err);
+                    self.keys.items[place.at].link.below[place.side] = i;
+                },
+            }
         }
+        /// A key looked for among those held.
+        const Sought = struct {
+            builder: *const Builder,
+            key: Key,
+
+            pub fn link(sought: Sought, i: u32) key_index.Link {
+                return sought.builder.keys.items[i].link;
+            }
+            pub fn same(sought: Sought, i: u32) error{WorkLimit}!bool {
+                const node = sought.builder.nodes.items[sought.builder.keys.items[i].node];
+                const text = sought.builder.textOf(node);
+                try sought.builder.c.chargeWork(text.len + 1);
+                return sought.key.eql(keyOf(node, text));
+            }
+        };
         fn resolvedIndex(self: *const Builder, position: u32) u32 {
             const node = self.nodes.items[position];
             return if (node.kind == .alias) node.target() else position;
@@ -266,13 +298,15 @@ fn BuilderOf(comptime recording: bool) type {
         fn anchor(self: *Builder, event: parser.Event, position: u32) Error!void {
             if (event.anchor.len == 0) return;
             const name = self.p.text(event.anchor);
-            self.anchors.put(self.allocator, name, position) catch |err| return self.oom(err);
+            const held = self.anchors.add(self.allocator, self.c, name, position) catch |err| return self.oom(err);
+            // An anchor set again is the node it is on last.
+            if (held) |earlier| earlier.* = position;
         }
 
         fn run(self: *Builder) Error!void {
             // The stream: a sequence of its documents.
             const stream = try self.add(.{ .kind = .sequence, .at = 0 });
-            self.open.append(self.allocator, .{ .node = stream, .members = 0, .expanded = 0 }) catch |err| return self.oom(err);
+            try self.enter(stream, 0);
             while (true) {
                 const event = self.p.next() catch |err| {
                     self.failed_at = self.p.failedAt();
@@ -283,7 +317,7 @@ fn BuilderOf(comptime recording: bool) type {
                     .stream_start, .document_end => {},
                     .document_start => {
                         // Anchors are a document's own.
-                        self.anchors.clearRetainingCapacity();
+                        self.anchors.clear();
                     },
                     .stream_end => break,
                     .sequence_start, .mapping_start => {
@@ -299,10 +333,11 @@ fn BuilderOf(comptime recording: bool) type {
                         const position = try self.add(.{ .kind = kind, .tag = tag, .at = at });
                         if (recording) self.spans.nodes.items[position].flow = event.flow;
                         try self.anchor(event, position);
-                        self.open.append(self.allocator, .{ .node = position, .members = 0, .expanded = self.expanded - 1 }) catch |err| return self.oom(err);
+                        try self.enter(position, self.expanded - 1);
                     },
                     .sequence_end, .mapping_end => {
                         const top = self.open.pop().?;
+                        self.keys.shrinkRetainingCapacity(top.keys);
                         const node = &self.nodes.items[top.node];
                         node.data.len = if (node.kind == .mapping) top.members / 2 else top.members;
                         node.data.start = std.math.cast(u32, self.expanded - top.expanded) orelse none;
@@ -319,7 +354,7 @@ fn BuilderOf(comptime recording: bool) type {
                     },
                     .alias => {
                         const name = self.p.text(event.anchor);
-                        const target = self.anchors.get(name) orelse return self.fail(at, error.SyntaxError);
+                        const target = try self.anchors.get(self.c, name) orelse return self.fail(at, error.SyntaxError);
                         // An alias inside the node its anchor is on would repeat
                         // itself without end.
                         if (self.nodes.items[target].end == 0) return self.fail(at, error.SyntaxError);

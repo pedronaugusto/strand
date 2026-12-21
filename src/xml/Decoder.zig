@@ -318,8 +318,9 @@ fn element(self: *Self, d: *const document.Document, c: *core.Context, j: u32, r
         .record, .variant => return self.members(d, c, j, false),
         .map => return self.members(d, c, j, true),
         .unknown => if (has_elements or attributes != 0) return self.members(d, c, j, true),
+        // A namespace declared on it is scope, not something it holds.
         .unit => {
-            if (node.end != j + 1) return error.UnexpectedType;
+            if (node.end != first_child or ownAttributes(d, j)) return error.UnexpectedType;
             return .unit;
         },
         else => {},

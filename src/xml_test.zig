@@ -291,6 +291,14 @@ test "the namespaces a write is given are declared on the root, whatever it is w
         defer read.deinit();
         try std.testing.expectEqualDeep(shape, read.value);
     }
+    // An arm that holds nothing may declare namespaces, and has no attribute of its own.
+    const Bare = union(enum) { none, some: u8 };
+    var bare = try xml.parse(Bare, gpa, "<none xmlns=\"u\" xmlns:s=\"v\"/>", .{});
+    defer bare.deinit();
+    try std.testing.expectEqual(Bare.none, bare.value);
+    for ([_][]const u8{ "<none a=\"1\"/>", "<none xmlns=\"u\" a=\"1\"/>", "<none xmlns=\"u\">x</none>" }) |held| {
+        try std.testing.expectError(error.UnexpectedType, xml.parse(Bare, gpa, held, .{}));
+    }
     const record = try written(struct { @"@a": u8 }{ .@"@a" = 1 }, options);
     defer gpa.free(record);
     try std.testing.expectEqualStrings("<s:r" ++ declared ++ " a=\"1\"/>", record);

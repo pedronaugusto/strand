@@ -170,3 +170,27 @@ pub fn multilineLine(input: []const u8, at: usize) ?Line {
     if (next < input.len) next += 1;
     return .{ .content = input[at + 2 .. content_end], .content_end = content_end, .next = next };
 }
+
+/// Whether checked `source` ends in a line that only a line break ends: a
+/// `//` comment, or a multiline string's.
+pub fn endsOpen(source: []const u8) bool {
+    // Nothing else goes on past the line it starts on.
+    var at = if (std.mem.findScalarLast(u8, source, '\n')) |k| k + 1 else 0;
+    while (at < source.len) : (at += 1) switch (source[at]) {
+        '"', '\'' => |quote| {
+            at += 1;
+            while (at < source.len and source[at] != quote) : (at += 1) {
+                if (source[at] == '\\') at += 1;
+            }
+        },
+        // Outside quotes a slash begins a comment and a backslash a string's line.
+        '/', '\\' => return true,
+        else => {},
+    };
+    return false;
+}
+
+test endsOpen {
+    for ([_][]const u8{ "\\\\a", "\\\\a\n  \\\\b // c", "1 // c", ".{ 1, // c\n 2 } // d" }) |source| try std.testing.expect(endsOpen(source));
+    for ([_][]const u8{ "", "1", "\\\\a\n", ".{ // c\n }", "\"a // \\\" \\\\ b\"", ".{ '\\'', '\"', \"//\" }" }) |source| try std.testing.expect(!endsOpen(source));
+}

@@ -8,6 +8,7 @@ const limit = @import("../core/limit.zig");
 const Keys = @import("../core/keys.zig").Keys(void);
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
+const syntax = @import("text.zig");
 pub const Format = Decoder.Format;
 pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
@@ -432,7 +433,10 @@ fn encodeError(err: core.DecodeError) core.EncodeError {
         else => error.InvalidRaw,
     };
 }
+/// A checked value's bytes. One that ends in a line only a line break ends is
+/// given it, so what is written next is no part of that line.
 pub fn raw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
     try self.before(c);
     try self.put(payload, c);
+    if (syntax.endsOpen(payload)) try self.put("\n", c);
 }

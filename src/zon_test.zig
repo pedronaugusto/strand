@@ -547,6 +547,30 @@ test "ZON maps, tagged unions and raw values" {
     try testing.expectError(error.InvalidRaw, zon.write(&bad_out.writer, bad, .{}));
 }
 
+test "a Raw that ends in a comment or a multiline string is written apart from what follows" {
+    const Holder = struct { before: u8, kept: zon.Raw, after: u8 };
+    const Strings = struct { before: u8, kept: []const u8, after: u8 };
+    var holder = try zon.parse(Holder, testing.allocator, ".{ .before = 1, .kept = \\\\one\n\\\\two\n, .after = 2 }", .{});
+    defer holder.deinit();
+    try testing.expectEqualStrings("\\\\one\n\\\\two", holder.value.kept.bytes);
+    for ([_]bool{ true, false }) |whitespace| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try zon.write(&out.writer, holder.value, .{ .whitespace = whitespace });
+        var back = try zon.parse(Strings, testing.allocator, out.written(), .{});
+        defer back.deinit();
+        try testing.expectEqualStrings("one\ntwo", back.value.kept);
+        try testing.expectEqual(@as(u8, 2), back.value.after);
+
+        out.clearRetainingCapacity();
+        try zon.write(&out.writer, Holder{ .before = 1, .kept = .{ .bytes = "\"a\" // c" }, .after = 2 }, .{ .whitespace = whitespace });
+        var commented = try zon.parse(Strings, testing.allocator, out.written(), .{});
+        defer commented.deinit();
+        try testing.expectEqualStrings("a", commented.value.kept);
+        try testing.expectEqual(@as(u8, 2), commented.value.after);
+    }
+}
+
 test "borrowed text points into the input and owned text does not" {
     const Doc = struct { plain: []const u8, escaped: []const u8, lines: []const u8, one: []const u8 };
     var source = ".{ .plain = \"plain text\", .escaped = \"two\\nlines\", .lines = \\\\a\n\\\\b\n, .one = \\\\single\n }".*;

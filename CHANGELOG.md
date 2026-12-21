@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.jsonc.Edit` keeps the document as it was when an edit runs out of memory, wherever in the edit it does, and says so with `error.OutOfMemory`: a refused allocation is never a text lost, a name taken for another or a `WriteFailed`.
 - `jsonl.Follower` with `Options.reopen` measures the old file once more after the path is seen to hold another: what a writer appended just before it rotated is read, and only then the new file started.
 - `core.clone`, `core.cloneLeaky` and every reader's `keep` count items and depth no higher than a parse does, so a record that parsed is copied under the same item and depth limits: a string is one item however long, where each of its bytes was one, and copied whole; an option, a pointer, a union and a record add none, and only a list adds depth. Bytes that are not UTF-8 are copied wherever a parse took them: in an optional field or a list spelled `.bytes` or `.text_or_bytes`, and in a field with a codec of its own.
+- `json.json5.write` with an indenting `whitespace` keeps a `Raw`'s strings in single quotes and its comments as they are, where spaces and punctuation in them were laid out as tokens are; a final comma has no blank line after it.
 
 ## [0.16.1] - 2026-12-20
 

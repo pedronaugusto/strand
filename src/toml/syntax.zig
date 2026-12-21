@@ -147,8 +147,8 @@ fn ReaderOf(comptime recording: bool) type {
         version: Version,
         allocator: std.mem.Allocator,
         nodes: std.ArrayList(Node) = .empty,
-        /// Each node's container, while the document is read: a key is found by
-        /// its table and its name, and a header's depth by its table's line.
+        /// Each node's container, while the document is read: a header's depth
+        /// is counted up its table's.
         parents: std.ArrayList(u32) = .empty,
         /// Each container's last member, while the document is read.
         lasts: std.ArrayList(u32) = .empty,

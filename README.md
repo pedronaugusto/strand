@@ -767,7 +767,8 @@ added goes after its table's or mapping's last member at its members' indentatio
 TOML after the last `key = value` line of its section, inside its braces, or under its
 dotted prefix, and a table or an array of tables is a section of its own. A member
 removed takes its line and the comment on it; a TOML table removed takes every section
-and dotted key it is made of. Each edit is read back whole before it is kept, and that
+and dotted key it is made of, and leaves the comments after them, which are the next
+section's. Each edit is read back whole before it is kept, and that
 read finds the next edit's place: a change that would leave text the reader refuses is
 an error, and the text is as it was. In YAML a node replaced takes its anchor with it,
 an alias left naming none is refused, and a stream holds at most one document, as

@@ -200,6 +200,47 @@ test "TOML: arrays of tables appended and removed" {
     try std.testing.expectEqualStrings("[[server]]\nname = \"b\"\n\n[[server]]\nname = \"c\"\n", e.bytes());
 }
 
+test "TOML: the comment above a section stays with it, whatever changes before it" {
+    const Table = struct { n: u8 };
+    const text = "[server]\nport = 1\n\n# Limits, per worker.\n[limits]\ncpus = 1\n";
+    const Edited = enum { set, insert, remove };
+    const cases = [_]struct { text: []const u8, edit: Edited, path: []const u8, want: []const u8 }{
+        .{ .text = text, .edit = .remove, .path = "/server", .want = "# Limits, per worker.\n[limits]\ncpus = 1\n" },
+        .{ .text = text, .edit = .set, .path = "/server", .want = "# Limits, per worker.\n[limits]\ncpus = 1\n\n[server]\nn = 7\n" },
+        .{ .text = text, .edit = .set, .path = "/server/tls", .want = "[server]\nport = 1\n\n[server.tls]\nn = 7\n\n# Limits, per worker.\n[limits]\ncpus = 1\n" },
+        // Comments between a table's own sections go with them; those after its last line stay.
+        .{
+            .text = "[t]\nk = 1\n\n# about sub\n[t.sub]\nz = 0\n# after\n\n# about u\n[u]\nw = 1\n",
+            .edit = .remove,
+            .path = "/t",
+            .want = "# after\n\n# about u\n[u]\nw = 1\n",
+        },
+        .{ .text = "a = 1\n\n[t]\nk = 1\n\n# the end\n", .edit = .remove, .path = "/t", .want = "a = 1\n\n# the end\n" },
+        // A line like a comment in a string is not one.
+        .{ .text = "[t]\ns = \"\"\"\n# text\"\"\"\n[u]\nw = 1\n", .edit = .set, .path = "/t/sub", .want = "[t]\ns = \"\"\"\n# text\"\"\"\n\n[t.sub]\nn = 7\n\n[u]\nw = 1\n" },
+        // Elements: put above the comments of the section after them, and after the sections of the element before.
+        .{ .text = "[[s]]\nn = 1\n\n# second\n[[s]]\nn = 2\n", .edit = .insert, .path = "/s/1", .want = "[[s]]\nn = 1\n\n[[s]]\nn = 7\n\n# second\n[[s]]\nn = 2\n" },
+        .{ .text = "[[s]]\nn = 1\n[s.sub]\nz = 1\n\n# about t\n[t]\nw = 1\n", .edit = .set, .path = "/s/-", .want = "[[s]]\nn = 1\n[s.sub]\nz = 1\n\n[[s]]\nn = 7\n\n# about t\n[t]\nw = 1\n" },
+        .{ .text = "[[s]]\nn = 1\n\n# second\n[[s]]\nn = 2\n", .edit = .remove, .path = "/s/0", .want = "# second\n[[s]]\nn = 2\n" },
+    };
+    for (cases) |case| {
+        var e = try toml.Edit.init(gpa, case.text, .{});
+        defer e.deinit();
+        errdefer std.debug.print("{t} {s} on:\n{s}\n", .{ case.edit, case.path, case.text });
+        switch (case.edit) {
+            .set => try e.set(case.path, Table{ .n = 7 }),
+            .insert => try e.insert(case.path, Table{ .n = 7 }),
+            .remove => try e.remove(case.path),
+        }
+        try std.testing.expectEqualStrings(case.want, e.bytes());
+    }
+    // A key added before the first section goes above its comment.
+    var e = try toml.Edit.init(gpa, "# Limits.\n[limits]\ncpus = 1\n", .{});
+    defer e.deinit();
+    try e.set("/title", @as([]const u8, "x"));
+    try std.testing.expectEqualStrings("title = \"x\"\n# Limits.\n[limits]\ncpus = 1\n", e.bytes());
+}
+
 test "TOML: dotted keys inside braces and under an element of an array of tables" {
     var braces = try toml.Edit.init(gpa, "t = {a.b.c = 1, a.b.d = 2}\n", .{});
     defer braces.deinit();

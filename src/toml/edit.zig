@@ -11,8 +11,11 @@
 //! added is a new section at the end of its parent's. A table made by
 //! headers is set by removing it and adding the new one. Removing a key takes
 //! its line; removing a table takes every section and dotted key it is made
-//! of. Each edit is read back before it is kept: a change that would leave
-//! text the reader refuses is an error, and the text is as it was.
+//! of. The comment lines right above a header are its section's: what goes
+//! between two sections goes above them, and a section removed ends at its
+//! last line, the comments after it left. Each edit is read back before it
+//! is kept: a change that would leave text the reader refuses is an error,
+//! and the text is as it was.
 const std = @import("std");
 const core = @import("../core.zig");
 const edit = @import("../core/edit.zig");
@@ -216,8 +219,8 @@ pub const Edit = struct {
         }
         // A table: every section it or a table under it is, and every dotted
         // key under it outside them.
-        for (r.spans.headers.items) |h| {
-            if (h.node != 0 and r.isUnder(h.node, n)) try splices.append(a, .{ .start = h.start, .end = h.end, .replacement = "" });
+        for (try sectionsOf(a, r, n)) |run| {
+            try splices.append(a, .{ .start = run.start, .end = blankEnd(text, run.body_end, run.end), .replacement = "" });
         }
         for (r.spans.nodes.items, 0..) |s, i| {
             if (s.entry == none or !r.isUnder(@intCast(i), n)) continue;
@@ -262,13 +265,10 @@ pub const Edit = struct {
         if (r.header(parent)) |h| {
             if (sections) {
                 // After the last section under the table, its own among them.
-                var end = h.end;
-                for (r.spans.headers.items) |other| if (r.isUnder(other.node, parent)) {
-                    end = @max(end, other.end);
-                };
+                const end = sectionEnd(r, parent);
                 return self.commit(a, &.{.{ .start = end, .end = end, .replacement = try separated(a, text, end, written) }});
             }
-            const insert_at = if (h.body_end != 0) h.body_end else h.end;
+            const insert_at = if (h.body_end != 0) h.body_end else sectionStart(r, h.end);
             return self.commit(a, &.{.{ .start = insert_at, .end = insert_at, .replacement = try newlineBefore(a, text, insert_at, written) }});
         }
         // A table made only on the way to others: a section of its own at the
@@ -279,7 +279,7 @@ pub const Edit = struct {
         return self.commit(a, &.{.{ .start = end, .end = end, .replacement = try separated(a, text, end, section) }});
     }
     /// A table added to an array of tables: its `[[...]]` section after the
-    /// last element's, or before element `at`'s.
+    /// last element's and those under it, or before element `at`'s.
     fn addTable(self: *Edit, a: std.mem.Allocator, r: *const Read, parent_path: edit.Pointer, parent: u32, at: ?usize, value: anytype) Error!void {
         const text = self.bytes();
         const split = parent_path.split() orelse return error.PathNotFound;
@@ -294,12 +294,13 @@ pub const Edit = struct {
         while (element != none) : (element = r.node(element).next) {
             if (at != null and k == at.?) {
                 const h = r.header(element) orelse return error.PathNotFound;
-                return self.commit(a, &.{.{ .start = h.start, .end = h.start, .replacement = try std.mem.concat(a, u8, &.{ written, "\n" }) }});
+                const start = sectionStart(r, h.start);
+                return self.commit(a, &.{.{ .start = start, .end = start, .replacement = try std.mem.concat(a, u8, &.{ written, "\n" }) }});
             }
             last = element;
             k += 1;
         }
-        const end = if (last != none) (r.header(last) orelse return error.PathNotFound).end else text.len;
+        const end = if (last != none) sectionEnd(r, last) else text.len;
         return self.commit(a, &.{.{ .start = end, .end = end, .replacement = try separated(a, text, end, written) }});
     }
     fn addElement(self: *Edit, a: std.mem.Allocator, r: *const Read, parent: u32, at: usize, spelled: []const u8) Error!void {
@@ -469,6 +470,17 @@ fn lineCut(text: []const u8, start: usize, end: usize) edit.Splice {
     if (!alone) return .{ .start = start, .end = end, .replacement = "" };
     return .{ .start = line, .end = if (stop < text.len) stop + 1 else stop, .replacement = "" };
 }
+/// Where the blank lines from `from`, a line's start, end: at a line that
+/// holds something, or at `to`.
+fn blankEnd(text: []const u8, from: usize, to: usize) usize {
+    var at = from;
+    while (at < to) {
+        const line_end = edit.lineEnd(text, at);
+        if (std.mem.trim(u8, text[at..line_end], " \t\r\n").len != 0) return at;
+        at = line_end;
+    }
+    return to;
+}
 fn newlineBefore(a: std.mem.Allocator, text: []const u8, at: usize, line: []const u8) Error![]const u8 {
     if (at == 0 or text[at - 1] == '\n') return line;
     return std.mem.concat(a, u8, &.{ "\n", line });
@@ -494,8 +506,49 @@ fn tableKeys(a: std.mem.Allocator, r: *const Read, path: edit.Pointer) Error![]c
     }
     return keys.items;
 }
+/// Sections one after another in the text: where the first one's header line
+/// starts, the end of the last one's last line, and where the header after
+/// them starts its line.
+const Run = struct { start: usize, body_end: usize, end: usize };
+/// The sections table `n` is made of, its own and those under it, in the
+/// order they lie.
+fn sectionsOf(a: std.mem.Allocator, r: *const Read, n: u32) Error![]const Run {
+    var runs: std.ArrayList(Run) = .empty;
+    for (r.spans.headers.items) |h| {
+        if (h.node == 0 or !r.isUnder(h.node, n)) continue;
+        if (runs.items.len != 0) {
+            const last = &runs.items[runs.items.len - 1];
+            if (last.end == h.start) {
+                last.body_end = h.body_end;
+                last.end = h.end;
+                continue;
+            }
+        }
+        try runs.append(a, .{ .start = h.start, .body_end = h.body_end, .end = h.end });
+    }
+    return runs.items;
+}
+/// Where the section whose header's line starts at `at` begins: at the
+/// comment lines right above the header, if any, which are about it. The
+/// text's end, where no header is, is itself.
+fn sectionStart(r: *const Read, at: usize) usize {
+    if (at == r.text.len) return at;
+    const before = for (r.spans.headers.items) |h| {
+        if (h.end == at) break h;
+    } else return at;
+    var start: ?usize = null;
+    var line: usize = before.body_end;
+    while (line < at) {
+        const line_end = edit.lineEnd(r.text, line);
+        const comment = std.mem.startsWith(u8, std.mem.trimStart(u8, r.text[line..line_end], " \t"), "#");
+        if (!comment) start = null else if (start == null) start = line;
+        line = line_end;
+    }
+    return start orelse at;
+}
 /// Where the part of the text the nearest table at or above `n` with a
-/// section of its own ends: after its last section and those under it.
+/// section of its own ends: after its last section and those under it, and
+/// above the comments of the section that follows.
 fn sectionEnd(r: *const Read, n: u32) usize {
     var at = n;
     while (at != 0 and at != none) : (at = r.parents[at]) if (r.header(at)) |own| {
@@ -503,7 +556,7 @@ fn sectionEnd(r: *const Read, n: u32) usize {
         for (r.spans.headers.items) |h| if (r.isUnder(h.node, at)) {
             end = @max(end, h.end);
         };
-        return end;
+        return sectionStart(r, end);
     };
     return r.text.len;
 }

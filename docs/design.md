@@ -1046,7 +1046,9 @@ check with the reader every parse uses, YAML refusing a second document as `pars
 does; JSONC checks with its decoder reading the document as a `Raw`, checked as every
 value is and building nothing. A removal that remakes a TOML table (the last key of
 `[a.b.c]`'s `a.b`) holds the text it started from until the table is made again, and is
-that text again if it cannot be.
+that text again if it cannot be. A TOML section ends at its last line: the comments after
+it are kept when it is removed, and those right above a header stay above it, whatever
+is put before them.
 
 The evidence is each format's suite: in every valid document of toml-test 1.1.0,
 yaml-test-suite and JSONTestSuite (and the yaml-test-suite's JSON, as JSONC), up to 64

@@ -12,6 +12,7 @@ pub const Error = scanner.Error || error{WorkLimit};
 pub const Mark = scanner.Mark;
 pub const Ref = scanner.Ref;
 pub const Style = scanner.Style;
+pub const Tail = scanner.Tail;
 
 pub const Kind = enum(u8) {
     stream_start,
@@ -85,6 +86,8 @@ pub const Parser = struct {
     /// Where the last token taken that is written ends: the end of the
     /// event just given, for an editor's spans.
     last_end: u32 = 0,
+    /// How that token ends, where it is a block scalar.
+    last_tail: ?Tail = null,
     /// Where the last `-` or `?` taken starts, until a reader of spans takes it.
     indicator: ?u32 = null,
 
@@ -112,6 +115,7 @@ pub const Parser = struct {
         const token = &self.scanner.tokens.items[self.scanner.head];
         if (token.end.index > token.start.index) {
             self.last_end = token.end.index;
+            self.last_tail = token.tail;
             if (token.kind == .block_entry or token.kind == .key) self.indicator = token.start.index;
         }
         self.scanner.skip();

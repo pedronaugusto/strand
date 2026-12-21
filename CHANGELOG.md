@@ -22,6 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A map of any number of keys the reader takes can be written to JSON, ZON, YAML, TOML, INI, .env and XML's attributes: checking that a key is given once costs its own bytes, where each key was compared with every one before it and a map of a few thousand was refused with `WorkLimit`.
 - `xml.WriteOptions.namespaces` are declared on the root whatever it is written from: an `xml.Element` and a union as a struct is. A value whose root has an attribute declaring one of those prefixes itself is refused with `DuplicateField`.
 - XML written indented reads back as the value it was written from where an element holds text after a child: such an element keeps all its children on its line, not only those after its text.
+- `yaml.Edit` leaves the value of a block scalar beside an edit as it is: a key or an entry added after `|+` or `>+` goes past the empty lines it keeps, and where a removal would leave empty lines or a deeper comment right after a block scalar, as its text, the empty lines go with the member and the comment moves to the members' column.
 
 ## [0.16.1] - 2026-12-20
 

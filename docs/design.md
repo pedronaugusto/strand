@@ -1030,7 +1030,10 @@ found by the format's own reader in a comptime instance that records spans (TOML
 and headers, YAML's nodes with their entry indicators and the end of their last token,
 JSONC's member and element spans read container by container along the path), and what
 they hold is spelled by the format's own writer: inline or as sections in TOML, block or
-flow in YAML (`WriteOptions.flow`), at the indentation of where it goes. A path is a JSON
+flow in YAML (`WriteOptions.flow`), at the indentation of where it goes. YAML's block
+scalars reach past their last token's text: the scanner says where each ends with the empty
+lines it keeps, and how deep a line after it would be its text (`scanner.Tail`), so an
+addition goes past those lines and a removal leaves none that would join it. A path is a JSON
 Pointer (RFC 6901), the one syntax the three data models share.
 
 An edit is kept only if the text it makes reads whole. The editor holds the text and

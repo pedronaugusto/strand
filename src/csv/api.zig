@@ -165,7 +165,8 @@ pub fn Reader(comptime T: type) type {
         pub const Options = struct {
             parse: ParseOptions = .{},
             /// The longest row accepted, its line breaks included. A longer
-            /// one is `error.LineTooLong`, and the reader moves on past it.
+            /// one is `error.LineTooLong`, and the reader moves on past it,
+            /// the rest of its quoted field included.
             max_row_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
         };
         pub const Row = struct {
@@ -187,6 +188,9 @@ pub fn Reader(comptime T: type) type {
         header: std.heap.ArenaAllocator,
         names: []const core.Span = &.{},
         header_done: bool,
+        /// The last row refused as too long ended a line inside a quoted
+        /// field: the lines up to the field's end are the rest of that row.
+        refused_open: bool = false,
         rows: u64 = 0,
         /// What the last malformed row was refused for, and its line.
         fault: struct { line: u64 = 0, err: ?core.DecodeError = null } = .{},
@@ -203,6 +207,7 @@ pub fn Reader(comptime T: type) type {
                     // may hold either, and the row's grammar says what they are.
                     .crlf = false,
                     .reject_control_bytes = false,
+                    .oversized_count = options.parse.dialect.quote,
                 }),
                 .options = options,
                 .arena = .init(gpa),
@@ -228,6 +233,28 @@ pub fn Reader(comptime T: type) type {
             }
         }
         fn recordOrBlank(self: *Self) NextError!?Record {
+            if (!try self.passRefused()) return null;
+            return self.joined() catch |err| {
+                if (err == error.LineTooLong) self.refused_open = self.lines.oversizedCount() % 2 == 1;
+                return err;
+            };
+        }
+        /// Passes over what is left of a row refused as too long, a line at a
+        /// time to the quote that ends its field. False when the stream ends
+        /// before one does.
+        fn passRefused(self: *Self) NextError!bool {
+            while (self.refused_open) {
+                const quotes: u64 = if (self.lines.next()) |line|
+                    std.mem.countScalar(u8, (line orelse return false).line, self.options.parse.dialect.quote)
+                else |err| switch (err) {
+                    error.LineTooLong => self.lines.oversizedCount(),
+                    else => return err,
+                };
+                if (quotes % 2 == 1) self.refused_open = false;
+            }
+            return true;
+        }
+        fn joined(self: *Self) NextError!?Record {
             const first = (try self.lines.next()) orelse return null;
             var bytes = first.line;
             var quotes: fields.Quotes = .{ .quote = self.options.parse.dialect.quote };
@@ -249,7 +276,11 @@ pub fn Reader(comptime T: type) type {
         pub fn next(self: *Self) NextError!?Row {
             _ = self.arena.reset(.retain_capacity);
             if (!self.header_done) {
-                const head = (try self.record()) orelse return null;
+                const head = (self.record() catch |err| {
+                    // The row after a header refused is a row, not the header.
+                    if (err == error.LineTooLong) self.header_done = true;
+                    return err;
+                }) orelse return null;
                 self.header_done = true;
                 self.names = self.readNames(head.bytes) catch |err| {
                     self.fault = .{ .line = head.line, .err = err };

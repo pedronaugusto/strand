@@ -27,6 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A URL-encoded form's work limit counts every pair a record or a sequence passes over, one another member took among them.
 - `csv.Reader` reads a line of only tabs or spaces as the row it is, as `csv.parse` does: a tab-separated row of empty fields, or a field of spaces. Empty lines alone are passed over.
 - `csv.Reader`'s time is linear in the bytes of a row, however many lines its quoted fields span.
+- `csv.Reader` passes over the whole of a row longer than `max_row_bytes`, to the end of its quoted field where one is open: the row after `error.LineTooLong` is the next row. A header refused so is not replaced by the row after it.
+- `jsonl.LineReader` counts a byte the caller names in a line it refuses as too long (`Options.oversized_count`, `oversizedCount`), for a format whose records run on across line breaks between quotes.
 
 ## [0.16.1] - 2026-12-20
 

@@ -3,6 +3,7 @@
 //! the writer writes read back as it was.
 const std = @import("std");
 const csv = @import("csv.zig");
+const fixtures = @import("testing/fixtures.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -176,6 +177,46 @@ test "a quoted field of many lines is one row" {
     try std.testing.expectEqual(breaks.len + 3, last.line);
 }
 
+test "a row past the bound is refused whole, the rest of its quoted field with it" {
+    const Small = struct { name: []const u8, count: u8 };
+    const inputs = [_][]const u8{
+        // Too long on its first line, and once joined; a line of the rest too long as well.
+        "name,count\n\"aaaaaaaaaaaaaaaaaaaaaaaa\nadmin,1\nmore\",2\nbob,3\n",
+        "name,count\n\"aaaaaaaaaa\nbbbbbbbbbb\nadmin,1\n\"\"\nmore\",2\nbob,3\n",
+        "name,count\n\"aaaaaaaaaa\nbbbbbbbbbb\nadmin,1\n\"\"cccccccccccccccccccc\nmore\",2\nbob,3\n",
+        "name,count\n\"aaaaaaaaaa\nbbbbbbbbbb\nadmin,1\ncccccccccccccccccccc\",2\nbob,3\n",
+        // Its field ended on the line refused: the next line is the next row.
+        "name,count\n\"aaaaaaaaaaaaaaaaaaaaaaaa\",1\nbob,3\n",
+    };
+    for (inputs) |input| for ([_]bool{ false, true }) |streamed| {
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var rows: csv.Reader(Small) = .init(gpa, if (streamed) &chunked.interface else &fixed, .{ .max_row_bytes = .fromRaw(16) });
+        defer rows.deinit();
+        try std.testing.expectError(error.LineTooLong, rows.next());
+        const bob = (try rows.next()).?;
+        try std.testing.expectEqualStrings("bob", bob.value.name);
+        try std.testing.expectEqual(3, bob.value.count);
+        try std.testing.expectEqual(null, try rows.next());
+    };
+    // A field the stream ends in is refused once, and is the end.
+    var open: std.Io.Reader = .fixed("name,count\n\"aaaaaaaaaaaaaaaaaaaaaaaa\nadmin,1\nmore,2\n");
+    var rows: csv.Reader(Small) = .init(gpa, &open, .{ .max_row_bytes = .fromRaw(16) });
+    defer rows.deinit();
+    try std.testing.expectError(error.LineTooLong, rows.next());
+    try std.testing.expectEqual(null, try rows.next());
+    // The row after a header refused is a row still.
+    const Pair = struct { []const u8, u8 };
+    var headed: std.Io.Reader = .fixed("a_long_name,a_long_count\namy,1\nbob,3\n");
+    var pairs: csv.Reader(Pair) = .init(gpa, &headed, .{ .max_row_bytes = .fromRaw(16) });
+    defer pairs.deinit();
+    try std.testing.expectError(error.LineTooLong, pairs.next());
+    try std.testing.expectEqualStrings("amy", (try pairs.next()).?.value[0]);
+    try std.testing.expectEqualStrings("bob", (try pairs.next()).?.value[0]);
+    try std.testing.expectEqual(null, try pairs.next());
+}
+
 test "rows written one at a time, the header first" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -248,6 +289,21 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     defer reader.deinit();
     for (rows) |want| try expectSame(want, (try reader.next()).?.value);
     try std.testing.expectEqual(null, try reader.next());
+    // Held to a bound the header fits: each row read as it was or refused, none in its place.
+    var short: std.Io.Reader = .fixed(out.written());
+    var bounded: csv.Reader(Generated) = .init(case.gpa, &short, .{
+        .parse = .{ .dialect = dialect },
+        .max_row_bytes = .fromRaw(gen.intRange(case.source, usize, 64, 192)),
+    });
+    defer bounded.deinit();
+    for (rows) |want| {
+        const row = bounded.next() catch |err| switch (err) {
+            error.LineTooLong => continue,
+            else => return err,
+        };
+        try expectSame(want, row.?.value);
+    }
+    try std.testing.expectEqual(null, try bounded.next());
 }
 
 test "fuzz: what the writer writes of generated rows reads back as it was, whole and streamed" {

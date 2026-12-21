@@ -626,12 +626,14 @@ is a table and not a tree.
 that a row keeps its `\r` and a quoted field its line breaks byte for byte: a row is
 a physical line joined with the next while its quotes are odd, a byte-order mark at
 the start is skipped, empty lines are passed over, and a row is held to
-`max_row_bytes`. The header is the first row; each row after it is parsed on an arena
-kept for it alone. `Writer(T)` writes the header before its first row. The header's
-names are the struct's, as the core writes them (`core.wireNames`), so a field the
-core leaves out of a row is an empty field in its column. A document's dialect reaches
-its decoder inside the acquisition, which takes a decoder value with a `run` method
-for a decoder that carries settings.
+`max_row_bytes`: a longer one is refused and passed over whole, its quotes counted in
+what is discarded (`oversized_count`) so that no line of its quoted field is read as a
+row. The header is the first row; each row after it is parsed on an arena kept for it
+alone. `Writer(T)` writes the header before its first row. The header's names are the
+struct's, as the core writes them (`core.wireNames`), so a field the core leaves out of
+a row is an empty field in its column. A document's dialect reaches its decoder inside
+the acquisition, which takes a decoder value with a `run` method for a decoder that
+carries settings.
 
 ## CBOR
 

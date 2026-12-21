@@ -1732,6 +1732,26 @@ test "a torn record longer than the bound does not refuse the record after it" {
     }
 }
 
+test "a line refused as too long says how many of a named byte it held" {
+    const long = "x\"" ++ @as([40]u8, @splat('y')) ++ "\"z\"";
+    for ([_]bool{ false, true }) |streamed| for ([_]bool{ false, true }) |separated| {
+        const input: []const u8 = if (separated) "\x1e\"\x1e" ++ long ++ "\n\x1ea\n" else long ++ "\na\n";
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var lines: jsonl.LineReader = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+            .record_separator = separated,
+            .max_line_bytes = .fromRaw(16),
+            .oversized_count = '"',
+        });
+        defer lines.deinit();
+        try testing.expectError(error.LineTooLong, lines.next());
+        try testing.expectEqual(@as(u64, 3), lines.oversizedCount());
+        try testing.expectEqualStrings("a", (try lines.next()).?.line);
+        try testing.expectEqual(@as(?jsonl.RawLine, null), try lines.next());
+    };
+}
+
 test "a torn prefix does not count against a separated record's bound" {
     var input: std.Io.Writer.Allocating = .init(testing.allocator);
     defer input.deinit();

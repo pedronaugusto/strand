@@ -8,6 +8,8 @@
 //! hold lines like comments, and is not held to this). In YAML a value an alias repeats changes
 //! where the alias is too, and a node replaced takes its anchor: there an
 //! edit may be refused, and what it makes is held only to reading back.
+//! In TOML each member is set to a table too, whatever sections it was made
+//! of, and an edit that is refused leaves the text as it was.
 const std = @import("std");
 const json = @import("../json.zig");
 const toml = @import("../toml.zig");
@@ -393,6 +395,57 @@ fn expectNone(comptime F: type, tally: Tally) !void {
     }
 }
 
+/// Each member of a TOML document, tables and elements of arrays of tables
+/// among them, set to a table: it reads back as the document with that member
+/// so, or is refused; and to a table with an integer TOML has no room for,
+/// which is always refused. An edit refused leaves the text as it was.
+fn tableSet(name: []const u8, text: []const u8, tally: *Tally) !void {
+    const Table = struct { k: u64 };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = Toml.read(a, text) catch return;
+    tally.documents += 1;
+    var leaves: std.ArrayList([]const u8) = .empty;
+    var members: std.ArrayList([]const u8) = .empty;
+    try Toml.M.paths(a, old, "", &leaves, &members);
+    for (members.items[0..@min(members.items.len, per_document)]) |path| {
+        var e = try toml.Edit.init(gpa, text, .{});
+        defer e.deinit();
+        const refused = if (e.set(path, Table{ .k = std.math.maxInt(u64) })) |_| false else |_| true;
+        if (!refused or !std.mem.eql(u8, e.bytes(), text)) {
+            std.log.err("TOML: {s} set {s} to what is refused:\n{s}\n---\n{s}", .{ name, path, text, e.bytes() });
+            tally.failures += 1;
+            continue;
+        }
+        e.set(path, Table{ .k = 7 }) catch |err| {
+            tally.refused += 1;
+            if (std.mem.eql(u8, e.bytes(), text)) continue;
+            std.log.err("TOML: {s} set {s} to a table: refused ({t}), the text changed", .{ name, path, err });
+            tally.failures += 1;
+            continue;
+        };
+        tally.sets += 1;
+        const now = Toml.read(a, e.bytes()) catch |err| {
+            std.log.err("TOML: {s} set {s} to a table: reads back {t}:\n{s}", .{ name, path, err, e.bytes() });
+            tally.failures += 1;
+            continue;
+        };
+        const table: toml.Value = .{ .table = &.{.{ .key = "k", .value = Toml.seven }} };
+        const expected = try Toml.M.changed(a, old, try tokensOf(a, path), table);
+        if (!eql(expected, now)) {
+            std.log.err("TOML: {s} set {s} to a table:\n{s}\n---\n{s}", .{ name, path, text, e.bytes() });
+            tally.failures += 1;
+        }
+    }
+}
+
+test "TOML editing over toml-test: each member set to a table, each refused edit undone" {
+    var tally: Tally = .{};
+    for (toml_suite.v1_1) |case| if (case.json != null) try tableSet(case.name, case.toml, &tally);
+    try expectNone(Toml, tally);
+    try std.testing.expect(tally.documents > 200 and tally.sets > 1000);
+}
 test "TOML editing over toml-test: each leaf set, each member removed" {
     var tally: Tally = .{};
     for (toml_suite.v1_1) |case| if (case.json != null) try property(Toml, case.name, case.toml, &tally);
@@ -438,6 +491,19 @@ fn anyDocument(comptime F: type) fn (void, *shakedown.Case) anyerror!void {
 
 test "fuzz: TOML editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Toml), .{ .cases = 600 });
+}
+test "fuzz: a table set in any TOML document read" {
+    const body = struct {
+        fn run(_: void, case: *shakedown.Case) anyerror!void {
+            var buffer: [160]u8 = undefined;
+            const input = shakedown.gen.mutated(case.source, &buffer, &Toml.examples);
+            case.note("input: {s}", .{input});
+            var tally: Tally = .{};
+            try tableSet("a mutated document", input, &tally);
+            try std.testing.expectEqual(0, tally.failures);
+        }
+    };
+    try shakedown.check(gpa, {}, body.run, .{ .cases = 600 });
 }
 test "fuzz: YAML editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Yaml), .{ .cases = 600 });

@@ -228,6 +228,39 @@ test "TOML: an element of an array of tables set where it is, the others kept" {
     }
 }
 
+test "TOML: a table is as it was when the value set over it is refused" {
+    const Deps = struct { x: u64 };
+    const text = "[deps]\nx = 1\n\n[a.b]\nn = 1\n\n[[s]]\nn = 1\n";
+    var e = try toml.Edit.init(gpa, text, .{});
+    defer e.deinit();
+    for ([_][]const u8{ "/deps", "/a", "/a/b", "/s", "/s/0" }) |path| {
+        try std.testing.expectError(error.NumberOutOfRange, e.set(path, Deps{ .x = std.math.maxInt(u64) }));
+        try std.testing.expectEqualStrings(text, e.bytes());
+    }
+    // The text is still one to edit.
+    try e.set("/deps", Deps{ .x = 2 });
+    try std.testing.expectEqualStrings("[a.b]\nn = 1\n\n[[s]]\nn = 1\n\n[deps]\nx = 2\n", e.bytes());
+}
+
+test "TOML: a table is as it was when memory runs out while it is set or removed" {
+    const text = "[a.b]\nn = 1\n\n[c]\nn = 1\n";
+    for ([_]bool{ true, false }) |setting| {
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = fail_index });
+            var e = toml.Edit.init(failing.allocator(), text, .{}) catch continue;
+            defer e.deinit();
+            // The table `a` is made again once `b` is taken out of it.
+            const edited = if (setting) e.set("/a/b", .{ .n = @as(u8, 2) }) else e.remove("/a/b");
+            edited catch {
+                try std.testing.expectEqualStrings(text, e.bytes());
+                continue;
+            };
+            break;
+        }
+    }
+}
+
 test "TOML: the comment above a section stays with it, whatever changes before it" {
     const Table = struct { n: u8 };
     const text = "[server]\nport = 1\n\n# Limits, per worker.\n[limits]\ncpus = 1\n";

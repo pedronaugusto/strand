@@ -1044,18 +1044,20 @@ that read on an arena of its own (`edit.Held`), so the read that checked one edi
 the next one's place: a session of n edits reads the text n + 1 times. TOML and YAML
 check with the reader every parse uses, YAML refusing a second document as `parse`
 does; JSONC checks with its decoder reading the document as a `Raw`, checked as every
-value is and building nothing. A removal that remakes a TOML table (the last key of
-`[a.b.c]`'s `a.b`) holds the text it started from until the table is made again, and is
-that text again if it cannot be. A TOML section ends at its last line: the comments after
-it are kept when it is removed, and those right above a header stay above it, whatever
-is put before them.
+value is and building nothing. A TOML edit of several commits (a table set, which is
+removed and added; a removal that remakes a table, the last key of `[a.b.c]`'s `a.b`)
+holds the text it started from until the last of them, and is that text again if one
+fails. An element of an array of tables is set in one commit, where it is: removed, the
+one after it would take its index. A TOML section ends at its last line: the comments
+after it are kept when it is removed, and those right above a header stay above it,
+whatever is put before them.
 
 The evidence is each format's suite: in every valid document of toml-test 1.1.0,
 yaml-test-suite and JSONTestSuite (and the yaml-test-suite's JSON, as JSONC), up to 64
 leaves set to 7 and 64 members removed (and in YAML a member added to each of 64
 collections), each result read back and compared, keyed
 entries in any order, with the value the change makes by a model over the format's
-`Value` (`src/testing/edit_props.zig`); the text a set replaces holds no comment line;
+`Value` (`src/testing/edit_props.zig`); in TOML each member set to a table too; the text a set replaces holds no comment line;
 an edit refused leaves the text as it was. In YAML a value an alias repeats changes
 where the alias does too, and there an edit is held only to reading back. The same
 property runs over documents mutated from commented examples. In private trials

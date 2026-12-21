@@ -18,6 +18,7 @@
 //! back before it is kept: a change that would leave text the reader
 //! refuses is an error, and the text is as it was.
 const std = @import("std");
+const aegis = @import("aegis");
 const core = @import("../core.zig");
 const edit = @import("../core/edit.zig");
 const syntax = @import("syntax.zig");
@@ -92,8 +93,8 @@ pub const Edit = struct {
     /// The text as it is now, and where each part is written in it.
     held: edit.Held(Read),
     options: EditOptions,
-    /// The next commit leaves the text it replaces to the caller: a removal
-    /// that remakes a table keeps the text it started from until it is done.
+    /// The next commit leaves the text it replaces to the caller: an edit of
+    /// several commits keeps the text it started from until it is done.
     keep_held: bool = false,
 
     /// `text` checked as TOML and copied: the edit's own.
@@ -125,8 +126,12 @@ pub const Edit = struct {
             // An element of an array of tables: the one after it would be at
             // its index once it is removed.
             if (r.parents[n] != none and r.node(r.parents[n]).kind == .array) return self.setTable(a, r, path, n, value);
+            // Removed and added in its place: one edit, undone if either fails.
+            var steps = self.begin();
+            errdefer self.undo(steps);
             try self.remove(pointer);
-            return self.set(pointer, value);
+            try self.set(pointer, value);
+            return self.done(&steps);
         }
         const split = path.split() orelse return error.PathNotFound;
         const parent = (try find(a, r, split.parent)) orelse return error.PathNotFound;
@@ -151,21 +156,36 @@ pub const Edit = struct {
     /// what was taken out made (`[a.b.c]` for `a.b`, `a.b = 1` for `a`)
     /// stays, empty, as a removal leaves the rest.
     pub fn remove(self: *Edit, pointer: []const u8) Error!void {
-        // A table remade is part of the one edit: the text before it is
-        // held until the edit is done, and is the text again if it fails.
         const parent = ((try edit.Pointer.parse(pointer)).split() orelse return error.PathNotFound).parent;
-        var before = self.held;
+        // A table remade is part of the one edit.
+        var steps = self.begin();
+        errdefer self.undo(steps);
+        try self.keep(parent, try self.cut(pointer));
+        self.done(&steps);
+    }
+    /// An edit made of several commits: the text it starts from is held
+    /// until it is done, and is the text again if one of them fails.
+    const Steps = struct {
+        before: edit.Held(Read),
+        /// Whether these are steps of another such edit that has made no
+        /// commit yet, which then holds the text they start from.
+        inner: bool,
+    };
+    fn begin(self: *Edit) Steps {
+        const steps: Steps = .{ .before = self.held, .inner = self.keep_held };
         self.keep_held = true;
-        const kind = self.cut(pointer) catch |err| {
-            self.keep_held = false;
-            return err;
-        };
-        self.keep(parent, kind) catch |err| {
-            self.held.deinit();
-            self.held = before;
-            return err;
-        };
-        before.deinit();
+        return steps;
+    }
+    /// The text as it was before `steps`.
+    fn undo(self: *Edit, steps: Steps) void {
+        if (!self.keep_held) self.held.deinit();
+        self.held = steps.before;
+        self.keep_held = steps.inner;
+    }
+    /// The end of `steps`, one commit at least among them.
+    fn done(self: *Edit, steps: *Steps) void {
+        aegis.assert.invariant(!self.keep_held, "a step was committed, so the text held is not the one the steps began with");
+        if (!steps.inner) steps.before.deinit();
     }
     /// The container `path` reached before a removal, of `kind`, made again
     /// empty where nothing defines it now, and its own the same way.

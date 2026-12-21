@@ -9,13 +9,14 @@
 //! section (or inside its braces, for an inline table; under its dotted
 //! prefix, for a table dotted keys made), and a table or an array of tables
 //! added is a new section at the end of its parent's. A table made by
-//! headers is set by removing it and adding the new one. Removing a key takes
-//! its line; removing a table takes every section and dotted key it is made
-//! of. The comment lines right above a header are its section's: what goes
-//! between two sections goes above them, and a section removed ends at its
-//! last line, the comments after it left. Each edit is read back before it
-//! is kept: a change that would leave text the reader refuses is an error,
-//! and the text is as it was.
+//! headers is set by removing it and adding the new one; an element of an
+//! array of tables, by writing its section again where it is. Removing a
+//! key takes its line; removing a table takes every section and dotted key
+//! it is made of. The comment lines right above a header are its section's:
+//! what goes between two sections goes above them, and a section removed
+//! ends at its last line, the comments after it left. Each edit is read
+//! back before it is kept: a change that would leave text the reader
+//! refuses is an error, and the text is as it was.
 const std = @import("std");
 const core = @import("../core.zig");
 const edit = @import("../core/edit.zig");
@@ -108,8 +109,8 @@ pub const Edit = struct {
     }
 
     /// The value at `pointer` made `value`: replaced where it is written as a
-    /// value, or a table remade, or a key added where there is none, or an
-    /// element appended where the last token is `-`.
+    /// value or as an element's section, or a table remade, or a key added
+    /// where there is none, or an element appended where the last token is `-`.
     pub fn set(self: *Edit, pointer: []const u8, value: anytype) Error!void {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
@@ -121,6 +122,9 @@ pub const Edit = struct {
                 const s = r.span(n);
                 return self.commit(a, &.{.{ .start = s.start, .end = s.end, .replacement = try self.spellInline(a, value) }});
             }
+            // An element of an array of tables: the one after it would be at
+            // its index once it is removed.
+            if (r.parents[n] != none and r.node(r.parents[n]).kind == .array) return self.setTable(a, r, path, n, value);
             try self.remove(pointer);
             return self.set(pointer, value);
         }
@@ -282,12 +286,7 @@ pub const Edit = struct {
     /// last element's and those under it, or before element `at`'s.
     fn addTable(self: *Edit, a: std.mem.Allocator, r: *const Read, parent_path: edit.Pointer, parent: u32, at: ?usize, value: anytype) Error!void {
         const text = self.bytes();
-        const split = parent_path.split() orelse return error.PathNotFound;
-        const keys = try tableKeys(a, r, split.parent);
-        const name = split.last.unescape(try a.alloc(u8, split.last.written.len));
-        const one = [1]@TypeOf(value){value};
-        const written = try self.spellUnder(a, keys, name, @as([]const @TypeOf(value), &one));
-        if (written.len == 0 or !std.mem.startsWith(u8, written, "[[")) return error.UnsupportedValue;
+        const written = try self.spellElement(a, r, parent_path, value);
         var element = r.node(parent).first();
         var k: usize = 0;
         var last: u32 = none;
@@ -302,6 +301,20 @@ pub const Edit = struct {
         }
         const end = if (last != none) sectionEnd(r, last) else text.len;
         return self.commit(a, &.{.{ .start = end, .end = end, .replacement = try separated(a, text, end, written) }});
+    }
+    /// Element `n` of an array of tables, which `path` reaches, written again
+    /// where it is: its first section is the new value's, and any other it
+    /// was made of is cut.
+    fn setTable(self: *Edit, a: std.mem.Allocator, r: *const Read, path: edit.Pointer, n: u32, value: anytype) Error!void {
+        const text = self.bytes();
+        const split = path.split() orelse return error.PathNotFound;
+        const written = try self.spellElement(a, r, split.parent, value);
+        var splices: std.ArrayList(edit.Splice) = .empty;
+        for (try sectionsOf(a, r, n), 0..) |run, i| {
+            const end = if (i == 0) run.body_end else blankEnd(text, run.body_end, run.end);
+            try splices.append(a, .{ .start = run.start, .end = end, .replacement = if (i == 0) written else "" });
+        }
+        return self.commit(a, splices.items);
     }
     fn addElement(self: *Edit, a: std.mem.Allocator, r: *const Read, parent: u32, at: usize, spelled: []const u8) Error!void {
         const text = self.bytes();
@@ -346,6 +359,17 @@ pub const Edit = struct {
         const written = out.written();
         // A section starts after the line break the writer puts between sections.
         return std.mem.trimStart(u8, written, "\n");
+    }
+    /// `value` as an element's `[[...]]` section, and those under it, of the
+    /// array of tables `array` reaches.
+    fn spellElement(self: *Edit, a: std.mem.Allocator, r: *const Read, array: edit.Pointer, value: anytype) Error![]const u8 {
+        const split = array.split() orelse return error.PathNotFound;
+        const keys = try tableKeys(a, r, split.parent);
+        const name = split.last.unescape(try a.alloc(u8, split.last.written.len));
+        const one = [1]@TypeOf(value){value};
+        const written = try self.spellUnder(a, keys, name, @as([]const @TypeOf(value), &one));
+        if (!std.mem.startsWith(u8, written, "[[")) return error.UnsupportedValue;
+        return written;
     }
     /// The text the splices make, if it reads as TOML: that read is held for
     /// the next edit. What the edit read of the text before is gone, unless

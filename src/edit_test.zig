@@ -200,6 +200,34 @@ test "TOML: arrays of tables appended and removed" {
     try std.testing.expectEqualStrings("[[server]]\nname = \"b\"\n\n[[server]]\nname = \"c\"\n", e.bytes());
 }
 
+test "TOML: an element of an array of tables set where it is, the others kept" {
+    const Server = struct { name: []const u8 };
+    const three = "[[server]]\nname = \"a\"\n\n# the second\n[[server]]\nname = \"b\" # b\n\n[[server]]\nname = \"c\"\n";
+    const cases = [_]struct { text: []const u8, path: []const u8, want: []const u8 }{
+        .{ .text = three, .path = "/server/0", .want = "[[server]]\nname = \"x\"\n\n# the second\n[[server]]\nname = \"b\" # b\n\n[[server]]\nname = \"c\"\n" },
+        .{ .text = three, .path = "/server/1", .want = "[[server]]\nname = \"a\"\n\n# the second\n[[server]]\nname = \"x\"\n\n[[server]]\nname = \"c\"\n" },
+        .{ .text = three, .path = "/server/2", .want = "[[server]]\nname = \"a\"\n\n# the second\n[[server]]\nname = \"b\" # b\n\n[[server]]\nname = \"x\"\n" },
+        .{ .text = "[[server]]\nname = \"a\"", .path = "/server/0", .want = "[[server]]\nname = \"x\"\n" },
+        // The sections under it go, those of another table between them stay.
+        .{
+            .text = "[[s]]\nn = 1\n[s.sub]\nz = 1\n\n[t]\nw = 1\n\n[s.more]\ny = 1\n\n# second\n[[s]]\nn = 2\n",
+            .path = "/s/0",
+            .want = "[[s]]\nname = \"x\"\n\n[t]\nw = 1\n\n# second\n[[s]]\nn = 2\n",
+        },
+        .{ .text = "[[a]]\n[[a.b]]\nn = 1\n[[a.b]]\nn = 2\n", .path = "/a/0/b/0", .want = "[[a]]\n[[a.b]]\nname = \"x\"\n[[a.b]]\nn = 2\n" },
+    };
+    for (cases) |case| {
+        var e = try toml.Edit.init(gpa, case.text, .{});
+        defer e.deinit();
+        errdefer std.debug.print("set {s} on:\n{s}\n", .{ case.path, case.text });
+        try e.set(case.path, Server{ .name = "x" });
+        try std.testing.expectEqualStrings(case.want, e.bytes());
+        // An element of an array of tables is a table.
+        try std.testing.expectError(error.UnsupportedValue, e.set(case.path, @as(u8, 1)));
+        try std.testing.expectEqualStrings(case.want, e.bytes());
+    }
+}
+
 test "TOML: the comment above a section stays with it, whatever changes before it" {
     const Table = struct { n: u8 };
     const text = "[server]\nport = 1\n\n# Limits, per worker.\n[limits]\ncpus = 1\n";

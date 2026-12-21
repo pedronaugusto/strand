@@ -1569,6 +1569,9 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
             return null;
         },
         .@"struct" => |i| {
+            // Each field's policy is found here, more than the default
+            // thousand steps for a record of many fields.
+            @setEvalBranchQuota(1_000_000);
             var result = value;
             inline for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| if (!attrs.@"comptime") {
                 @field(result, name) = try cloneField(F, comptime copyPolicy(T, name), @field(value, name), c);
@@ -1595,12 +1598,12 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
         },
     }
 }
-/// The policy a field's value is copied under: the field's, but that bytes a
-/// codec of its own reads are what the codec made them, UTF-8 or not.
+/// The policy a field's value is copied under: the field's own, but that what
+/// a codec of its own made is taken as it is, UTF-8 or not, and its length left
+/// to `descriptor.validate`, which holds it to the field's as a parse does.
 fn copyPolicy(comptime T: type, comptime name: []const u8) descriptor.Value {
-    var policy = descriptor.field(T, name).value();
-    if (@hasField(@TypeOf(descriptor.fieldOptions(T, name)), "codec")) policy.as = .bytes;
-    return policy;
+    if (@hasField(@TypeOf(descriptor.fieldOptions(T, name)), "codec")) return .{ .as = .bytes };
+    return descriptor.field(T, name).value();
 }
 
 fn Errors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {

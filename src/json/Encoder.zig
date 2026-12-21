@@ -5,6 +5,7 @@ const Keys = @import("../core/keys.zig").Keys(void);
 const core = @import("../core.zig");
 const strings = @import("text.zig");
 const decoding = @import("Decoder.zig");
+const json5_tokens = @import("json5.zig");
 
 /// The encoder of a dialect: JSON, or with `json5` JSON5, which is JSON as
 /// it is written but for the floats JSON has no spelling for, `Infinity`,
@@ -287,12 +288,25 @@ pub fn Dialect(comptime json5: bool) type {
                 else => error.InvalidRaw,
             };
         }
-        /// A checked value's bytes. A line break in one is only ever between two
-        /// tokens, where a space is the same JSON, so it is written as one: a value
-        /// written on one line stays on one line, which a JSON Lines record needs.
+        /// A checked value's bytes. A line break between two tokens is written as
+        /// a space, which is the same value: in JSON, where one is nowhere else, a
+        /// value written on one line stays on one line, which a JSON Lines record
+        /// needs. In JSON5 the line break that ends a `//` comment stays, and is
+        /// given to one the payload leaves open, and a string's stay as they are.
         pub fn raw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
             try self.before(c);
             var rest = payload;
+            if (json5) while (json5_tokens.lineBound(rest)) |part| {
+                try self.spaced(rest[0..part.start], c);
+                try self.put(rest[part.start..part.end], c);
+                if (part.open) return self.put("\n", c);
+                rest = rest[part.end..];
+            };
+            try self.spaced(rest, c);
+        }
+        /// Text between tokens or around them, each line break in it a space.
+        fn spaced(self: *Self, between: []const u8, c: *core.Context) Error!void {
+            var rest = between;
             while (std.mem.findAny(u8, rest, "\r\n")) |at| {
                 try self.put(rest[0..at], c);
                 try self.put(" ", c);

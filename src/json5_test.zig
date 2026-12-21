@@ -194,6 +194,37 @@ test "JSON5 written: JSON, but for the floats JSON cannot spell" {
     try std.testing.expectError(error.InvalidRaw, json.write(&plain.writer, json.Raw{ .bytes = "{a: 'b'}" }, .{}));
 }
 
+test "a JSON5 Raw is written as the value it is, beside others, on one line and indented" {
+    const Holder = struct { r: json.Raw, n: u8 };
+    const payloads = [_][]const u8{
+        "{a:1 // x\n, b:2}",
+        "{a: 1, // it's\r\n // and\xe2\x80\xa8 b: [2, /* 'c'\n */ 3,]}",
+        "'a\\\nb\\\r\nc'",
+        "{a: 'x y, z: {', \"b\": \"it's // no comment\", 'c\\'/*': 4}",
+        "1 // c",
+        "[1,\n2] /* d */ // e\n",
+        "{ // nothing\n }",
+    };
+    for (payloads) |payload| {
+        var want = try json.json5.parse(json.Value, gpa, payload, .{}, .{});
+        defer want.deinit();
+        for ([_]json.Whitespace{ .minified, .indent_2, .indent_tab }) |whitespace| {
+            var out: std.Io.Writer.Allocating = .init(gpa);
+            defer out.deinit();
+            try json.json5.write(&out.writer, Holder{ .r = .{ .bytes = payload }, .n = 7 }, .{ .whitespace = whitespace });
+            var back = try json.json5.parse(struct { r: json.Value, n: u8 }, gpa, out.written(), .{}, .{});
+            defer back.deinit();
+            try std.testing.expect(same(want.value, back.value.r));
+            try std.testing.expectEqual(7, back.value.n);
+        }
+    }
+    // A line break between two tokens is a space, and the text is else as it was.
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try json.json5.write(&out.writer, json.Raw{ .bytes = "[1,\n'a\\\nb', // c\n2]" }, .{});
+    try std.testing.expectEqualStrings("[1, 'a\\\nb', // c\n2]", out.written());
+}
+
 test "fuzz: any JSON document reads as the same value as JSON5" {
     try shakedown.check(gpa, {}, jsonIsJson5, .{ .cases = 2000 });
 }
@@ -233,6 +264,7 @@ fn same(a: json.Value, b: json.Value) bool {
 const examples = [_][]const u8{
     "// c\n{a: 'b\\\nc', \"d\": [0x1F, +.5, 5., -Infinity, NaN,], \\u0065: {'f': \"g\\x41\\v\"},}",
     "[\xe2\x80\x82'\\ud83d\\ude00', σ, \"\\'\", /* x */ 1e3, true, null]",
+    "[1, // it's\n 'a // b', /* \"c */ {}, // d\r]",
     "{ünïcode_key\xe2\x80\x8d: '\t', $: 0, _1: -0x0, sig\\u03A3ma: 'line\\\r\nnext' }",
 };
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
@@ -262,6 +294,15 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var back = try json.json5.parse(json.Value, case.gpa, out.written(), .{}, .{});
     defer back.deinit();
     try std.testing.expect(same(read.value, back.value));
+    // So does its text, whatever the layout.
+    for ([_]json.Whitespace{ .minified, .indent_2 }) |whitespace| {
+        out.clearRetainingCapacity();
+        try json.json5.write(&out.writer, raw.value, .{ .whitespace = whitespace });
+        case.note("written: {f}", .{std.zig.fmtString(out.written())});
+        var text = try json.json5.parse(json.Value, case.gpa, out.written(), .{}, .{});
+        defer text.deinit();
+        try std.testing.expect(same(read.value, text.value));
+    }
 }
 
 test "fuzz: any bytes are a JSON5 value or refused, passed over as they are read, and a value written reads back as itself" {

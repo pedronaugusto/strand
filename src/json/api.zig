@@ -328,7 +328,9 @@ pub const json5 = struct {
     }
     /// `json.write` as JSON5: the same text, but that a float JSON has no
     /// spelling for is written `Infinity`, `-Infinity` or `NaN` and not
-    /// refused, and a `Value`'s number or a `Raw` is checked as JSON5.
+    /// refused, and a `Value`'s number or a `Raw` is checked as JSON5. A
+    /// `Raw`'s comments are written with it, a `//` one with the line break
+    /// that ends it.
     pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteErrorOf(@TypeOf(value), true)!void {
         return writeDialect(true, output, value, options);
     }

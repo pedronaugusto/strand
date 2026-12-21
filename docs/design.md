@@ -225,7 +225,10 @@ float's range out of it (the reference makes it `Infinity`); `duplicates` and
 is, so bytes in it that are not UTF-8 are not refused. The format is JSON's, so a `Raw` read from
 JSON5 is its JSON5 text and a `Value` keeps a JSON5 lexeme. The encoder is a dialect too:
 JSON5's writes JSON but for the floats that are not finite, and checks a `Raw` and a
-`Value`'s number as JSON5 reads them, where JSON's refuses both. A value passed over
+`Value`'s number as JSON5 reads them, where JSON's refuses both. A `Raw`'s line breaks
+become spaces only between tokens: a string continued over one and the one that ends a
+`//` comment keep theirs, and a comment the text leaves open is given one. The indented
+layout reads strings in either quote and comments as units. A value passed over
 compares its keys as written, escapes and all, by the text they spell, in every dialect.
 The evidence is json5-tests, every case read as the reference reads it (the expected
 values in `src/testing/json5_suite.zig` are the reference's), properties that any JSON

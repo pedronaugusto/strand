@@ -203,7 +203,8 @@ looked at.
 `json.Value` keeps each number as it was written, so `0x1F` stays `0x1F`.
 `json.json5.write` writes JSON, but that a float JSON cannot spell is written
 `Infinity`, `-Infinity` or `NaN`, and a `Value`'s number and a `Raw` are checked as
-JSON5; `json.write` refuses them. The json5 project's json5-tests run in the tests,
+JSON5; `json.write` refuses them. A `Raw`'s comments are written with it, and a `//` one
+keeps the line break that ends it. The json5 project's json5-tests run in the tests,
 each case read as the reference reads it. [examples/json5.zig](examples/json5.zig)
 reads and writes a build's settings.
 

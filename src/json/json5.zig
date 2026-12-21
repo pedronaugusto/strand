@@ -50,6 +50,44 @@ fn lineEnd(bytes: []const u8, from: usize) usize {
     return bytes.len;
 }
 
+/// A string or a `//` comment in checked text, which a line break is a part
+/// of: a string continues over one after a backslash, and a comment ends at
+/// one. Everywhere else a line break is white space.
+pub const LineBound = struct {
+    start: usize,
+    /// Past the string's quote, or past the line feed or carriage return that
+    /// ends the comment.
+    end: usize,
+    /// Whether it is a comment nothing ends but the end of the text.
+    open: bool,
+};
+
+/// The first string or `//` comment in `bytes`, checked text that begins
+/// between two tokens.
+pub fn lineBound(bytes: []const u8) ?LineBound {
+    var at: usize = 0;
+    while (std.mem.findAnyPos(u8, bytes, at, "\"'/")) |i| {
+        if (bytes[i] != '/') return .{ .start = i, .end = stringEnd(bytes, i + 1, bytes[i]), .open = false };
+        if (std.mem.startsWith(u8, bytes[i..], "//")) {
+            const stop = lineEnd(bytes, i + 2);
+            return .{ .start = i, .end = @min(stop + 1, bytes.len), .open = stop == bytes.len };
+        }
+        // A `/* */` comment, which may hold a quote.
+        at = if (std.mem.findPos(u8, bytes, i + 2, "*/")) |close| close + 2 else bytes.len;
+    }
+    return null;
+}
+
+/// Past the `quote` that ends the checked string whose body begins at `from`.
+fn stringEnd(bytes: []const u8, from: usize, quote: u8) usize {
+    var at = from;
+    while (std.mem.findAnyPos(u8, bytes, at, &.{ quote, '\\' })) |i| {
+        if (bytes[i] == quote) return i + 1;
+        at = i + 2;
+    }
+    return bytes.len;
+}
+
 /// Whether `bytes` begin with U+2028 or U+2029, the line and paragraph
 /// separators ECMAScript ends a line at.
 fn separator(bytes: []const u8) bool {
@@ -436,6 +474,18 @@ test space {
     try std.testing.expectEqual(@as(usize, 1), space(" /x", 0));
     // U+180E, a space separator before Unicode 6.3, is not one now.
     try std.testing.expectEqual(@as(usize, 0), space("\xe1\xa0\x8e", 0));
+}
+
+test lineBound {
+    const cases = [_]struct { []const u8, ?LineBound }{
+        .{ "{a: 1,\n b: [2]}", null },
+        .{ "{a: 'x\\'y', b: 2}", .{ .start = 4, .end = 10, .open = false } },
+        .{ "[\"it's\"]", .{ .start = 1, .end = 7, .open = false } },
+        .{ "/* it's // */ 1 // c\n", .{ .start = 16, .end = 21, .open = false } },
+        .{ "/*/ ' */ 1 // c", .{ .start = 11, .end = 15, .open = true } },
+        .{ "// c\xe2\x80\xa91", .{ .start = 0, .end = 5, .open = false } },
+    };
+    for (cases) |case| try std.testing.expectEqual(case[1], lineBound(case[0]));
 }
 
 test "the white space beyond ASCII is the space separators and four more" {

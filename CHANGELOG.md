@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `jsonl.LineReader` counts a byte the caller names in a line it refuses as too long (`Options.oversized_count`, `oversizedCount`), for a format whose records run on across line breaks between quotes.
+
 ### Fixed
 
 - `json.Raw.encode` of a `std.json.Value` returns its one allocation and nothing else: what the value is converted to while it is written is given back, on success and on failure.
@@ -32,7 +36,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `toml.Edit.set` on an element of an array of tables writes that element's section again where it is and leaves every other element as it was.
 - `toml.Edit.set` over a table leaves the text as it was when the new value is refused or memory runs out.
 - `toml.Edit` keeps the comments after a section that is removed or replaced, and puts a section, an element or a key above the comment lines right above the next header, not between them and it. An element added at the end of an array of tables goes after the sections under the last one, which stay that element's.
-- `jsonl.LineReader` counts a byte the caller names in a line it refuses as too long (`Options.oversized_count`, `oversizedCount`), for a format whose records run on across line breaks between quotes.
 
 ## [0.16.1] - 2026-12-20
 

@@ -2,7 +2,8 @@
 //! toml-test (1.1.0), yaml-test-suite and JSONTestSuite (and the
 //! yaml-test-suite's JSON, as JSONC), each leaf set to 7 reads back as the
 //! document's value with that leaf 7, and each member removed as the value
-//! without it; and the text a set changes holds no comment line, so the
+//! without it; in YAML, a key or an entry added to each collection as the
+//! value with it last; and the text a set changes holds no comment line, so the
 //! comments around a value stay (a quoted or block scalar replaced may
 //! hold lines like comments, and is not held to this). In YAML a value an alias repeats changes
 //! where the alias is too, and a node replaced takes its anchor: there an
@@ -69,6 +70,32 @@ fn Model(comptime V: type, comptime seq: []const u8, comptime map: []const u8) t
                     try paths(a, @field(e, "value"), p, leaves, members);
                 }
             } else try leaves.append(a, prefix);
+        }
+        /// Every path to a collection, `v`'s own the first.
+        fn collections(a: std.mem.Allocator, v: V, prefix: []const u8, list: *std.ArrayList([]const u8)) !void {
+            if (isSeq(v)) {
+                try list.append(a, prefix);
+                for (@field(v, seq), 0..) |x, i| {
+                    var buffer: [24]u8 = undefined;
+                    try collections(a, x, try std.mem.concat(a, u8, &.{ prefix, "/", try std.mem.print(&buffer, "{d}", .{i}) }), list);
+                }
+            } else if (isMap(v)) {
+                try list.append(a, prefix);
+                const entries = @field(v, map);
+                for (entries) |e| {
+                    if (!addressable(entries, e)) continue;
+                    try collections(a, @field(e, "value"), try std.mem.concat(a, u8, &.{ prefix, "/", try escape(a, keyText(e).?) }), list);
+                }
+            }
+        }
+        /// The value at `tokens` in `v`.
+        fn reached(v: V, tokens: []const []const u8) !V {
+            if (tokens.len == 0) return v;
+            if (isSeq(v)) return reached(@field(v, seq)[try std.fmt.parseInt(usize, tokens[0], 10)], tokens[1..]);
+            for (@field(v, map)) |e| {
+                if (keyText(e)) |text| if (std.mem.eql(u8, text, tokens[0])) return reached(@field(e, "value"), tokens[1..]);
+            }
+            return error.TestUnexpectedResult;
         }
         /// `v` with the value at `tokens` made `new`, or taken out for null.
         fn changed(a: std.mem.Allocator, v: V, tokens: []const []const u8, new: ?V) !V {
@@ -181,7 +208,7 @@ fn commentChanged(before: []const u8, after: []const u8, marker: []const u8) boo
     return false;
 }
 
-const Tally = struct { documents: usize = 0, sets: usize = 0, removes: usize = 0, refused: usize = 0, failures: usize = 0 };
+const Tally = struct { documents: usize = 0, sets: usize = 0, removes: usize = 0, adds: usize = 0, refused: usize = 0, failures: usize = 0 };
 
 /// The property over one document of format `F`. An edit refused leaves
 /// the text as it was.
@@ -263,6 +290,46 @@ fn property(comptime F: type, name: []const u8, text: []const u8, tally: *Tally)
     }
 }
 
+/// An addition to each collection of one YAML document: a new key set in a
+/// mapping, an entry appended to a sequence, read back as the value with it
+/// last and every other as it was.
+fn additions(name: []const u8, text: []const u8, tally: *Tally) !void {
+    // What an alias repeats changes where the alias is too.
+    if (Yaml.aliases(text)) return;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = Yaml.read(a, text) catch return;
+    var list: std.ArrayList([]const u8) = .empty;
+    try Yaml.M.collections(a, old, "", &list);
+    for (list.items[0..@min(list.items.len, per_document)]) |path| {
+        const tokens = try tokensOf(a, path);
+        const new: yaml.Value = switch (try Yaml.M.reached(old, tokens)) {
+            .sequence => |items| .{ .sequence = try std.mem.concat(a, yaml.Value, &.{ items, &.{Yaml.seven} }) },
+            .mapping => |entries| .{ .mapping = try std.mem.concat(a, Yaml.M.Entry, &.{ entries, &.{.{ .key = .{ .string = "a new key" }, .value = Yaml.seven }} }) },
+            else => unreachable, // unreachable: only collections are listed
+        };
+        const added = try std.mem.concat(a, u8, &.{ path, if (new == .sequence) "/-" else "/a new key" });
+        var e = try yaml.Edit.init(gpa, text, .{});
+        defer e.deinit();
+        e.set(added, @as(u8, 7)) catch |err| {
+            std.log.err("YAML: {s} add {s}: {t}:\n{s}", .{ name, added, err, text });
+            tally.failures += 1;
+            continue;
+        };
+        tally.adds += 1;
+        const now = Yaml.read(a, e.bytes()) catch |err| {
+            std.log.err("YAML: {s} add {s}: reads back {t}:\n{s}", .{ name, added, err, e.bytes() });
+            tally.failures += 1;
+            continue;
+        };
+        if (!eql(try Yaml.M.changed(a, old, tokens, new), now)) {
+            std.log.err("YAML: {s} add {s}:\n{s}\n---\n{s}", .{ name, added, text, e.bytes() });
+            tally.failures += 1;
+        }
+    }
+}
+
 const Toml = struct {
     const name = "TOML";
     const Edit = toml.Edit;
@@ -297,6 +364,7 @@ const Yaml = struct {
         "# top\na: 1 # one\nb:\n  c: [1, 2] # flow\n  d:\n    - x\n    # between\n    - y\n",
         "- name: a\n  tags: {k: v, w: [1]}\n- ? complex\n  : value\n-\n  - nested\n",
         "s: |\n  block\n  text\nq: 'quoted'\nanchor: &a {x: 1}\nalias: *a\n---\nsecond: 2\n",
+        "p: |+\n  kept\n\nq: 1\n\n  # deep\nl:\n  - >+\n    folded\n\n  - |-\n    x\n",
     };
 };
 const Jsonc = struct {
@@ -337,6 +405,12 @@ test "YAML editing over yaml-test-suite: each leaf set, each member removed" {
     try expectNone(Yaml, tally);
     try std.testing.expect(tally.documents > 200 and tally.sets > 500 and tally.removes > 500);
 }
+test "YAML editing over yaml-test-suite: a member added to each collection" {
+    var tally: Tally = .{};
+    for (yaml_suite.cases) |case| if (!case.invalid) try additions(case.path, case.yaml, &tally);
+    try expectNone(Yaml, tally);
+    try std.testing.expect(tally.adds > 200);
+}
 test "JSONC editing over JSONTestSuite and yaml-test-suite's JSON: each leaf set, each member removed" {
     var tally: Tally = .{};
     for (json_suite.cases) |case| if (case.accept) try property(Jsonc, case.name, case.input, &tally);
@@ -356,6 +430,7 @@ fn anyDocument(comptime F: type) fn (void, *shakedown.Case) anyerror!void {
             case.note("input: {s}", .{input});
             var tally: Tally = .{};
             try property(F, "a mutated document", input, &tally);
+            if (F == Yaml) try additions("a mutated document", input, &tally);
             try std.testing.expectEqual(0, tally.failures);
         }
     }.run;

@@ -5,9 +5,10 @@
 //! document markers.
 const std = @import("std");
 const aegis = @import("aegis");
+const core = @import("../core.zig");
 const scanner = @import("scanner.zig");
 
-pub const Error = scanner.Error;
+pub const Error = scanner.Error || error{WorkLimit};
 pub const Mark = scanner.Mark;
 pub const Ref = scanner.Ref;
 pub const Style = scanner.Style;
@@ -71,6 +72,8 @@ const State = enum {
 const Directive = struct { handle: Ref, prefix: Ref };
 
 pub const Parser = struct {
+    /// Charged for the directives looked at.
+    c: *core.Context,
     scanner: scanner.Scanner,
     // libyaml's parser states, whose transitions are its grammar: the next byte or event decides the edge, and one no edge takes is a syntax error, held to the format's suite and fuzzed
     state: State = .stream_start,
@@ -85,8 +88,8 @@ pub const Parser = struct {
     /// Where the last `-` or `?` taken starts, until a reader of spans takes it.
     indicator: ?u32 = null,
 
-    pub fn init(input: []const u8, allocator: std.mem.Allocator, decoded: *std.ArrayList(u8)) Parser {
-        return .{ .scanner = .init(input, allocator, decoded) };
+    pub fn init(c: *core.Context, input: []const u8, allocator: std.mem.Allocator, decoded: *std.ArrayList(u8)) Parser {
+        return .{ .c = c, .scanner = .init(input, allocator, decoded) };
     }
     pub fn deinit(self: *Parser) void {
         self.scanner.deinit();
@@ -222,7 +225,7 @@ pub const Parser = struct {
                 .tag_directive => {
                     if (self.open_ended) return self.fail(token.start);
                     const handle = self.bytes(token.handle);
-                    for (self.directives.items) |d| if (std.mem.eql(u8, self.bytes(d.handle), handle)) return self.fail(token.start);
+                    if (try self.directiveOf(handle) != null) return self.fail(token.start);
                     try self.directives.append(self.scanner.allocator, .{ .handle = token.handle, .prefix = token.value });
                 },
                 .reserved_directive => if (self.open_ended) return self.fail(token.start),
@@ -230,6 +233,16 @@ pub const Parser = struct {
             }
             self.skip();
         }
+    }
+
+    /// The document's TAG directive for `handle`, each one looked at charged.
+    fn directiveOf(self: *Parser, handle: []const u8) Error!?Directive {
+        for (self.directives.items) |d| {
+            const named = self.bytes(d.handle);
+            try self.c.chargeWork(@min(named.len, handle.len) + 1);
+            if (std.mem.eql(u8, named, handle)) return d;
+        }
+        return null;
     }
 
     fn documentContent(self: *Parser) Error!Event {
@@ -271,7 +284,7 @@ pub const Parser = struct {
         if (token.handle.len == 0) return token.value;
         const handle = self.bytes(token.handle);
         const prefix: []const u8, const prefix_ref: ?Ref = blk: {
-            for (self.directives.items) |d| if (std.mem.eql(u8, self.bytes(d.handle), handle)) break :blk .{ "", d.prefix };
+            if (try self.directiveOf(handle)) |d| break :blk .{ "", d.prefix };
             if (std.mem.eql(u8, handle, "!")) break :blk .{ "!", null };
             if (std.mem.eql(u8, handle, "!!")) break :blk .{ "tag:yaml.org,2002:", null };
             return self.fail(token.start);

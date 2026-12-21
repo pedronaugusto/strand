@@ -137,6 +137,29 @@ test "a tag the core schema lacks is refused: no application type is read from o
     try std.testing.expectEqualStrings("a", parsed.value.sequence[1].string);
 }
 
+test "a document's TAG directives are looked at as work, given once and for each tag" {
+    const limits: core.Limits = .{ .work = 1 << 20 };
+    var many: std.Io.Writer.Allocating = .init(gpa);
+    defer many.deinit();
+    for (0..1000) |i| try many.writer.print("%TAG !{d:0>4}! x\n", .{i});
+    try many.writer.writeAll("--- x\n");
+    try std.testing.expectError(error.WorkLimit, yaml.parse(Value, gpa, many.written(), .{ .limits = limits }));
+    var read = try yaml.parse(Value, gpa, many.written(), .{});
+    defer read.deinit();
+    try std.testing.expectEqualStrings("x", read.value.string);
+    // A tag looks for its handle among them, the last here.
+    var tagged: std.Io.Writer.Allocating = .init(gpa);
+    defer tagged.deinit();
+    for (0..200) |i| try tagged.writer.print("%TAG !{d:0>3}! tag:yaml.org,2002:\n", .{i});
+    try tagged.writer.writeAll("---\n");
+    for (0..2000) |_| try tagged.writer.writeAll("- !199!int 1\n");
+    try std.testing.expectError(error.WorkLimit, yaml.parse(Value, gpa, tagged.written(), .{ .limits = limits }));
+    var ints = try yaml.parse(Value, gpa, tagged.written(), .{});
+    defer ints.deinit();
+    try std.testing.expectEqual(@as(i128, 1), ints.value.sequence[1999].integer);
+    try std.testing.expectError(error.SyntaxError, yaml.parse(Value, gpa, "%TAG !a! x\n%TAG !a! y\n--- x\n", .{}));
+}
+
 test "a mapping's keys are given once, and a key may be any node" {
     for ([_][]const u8{ "a: 1\na: 2", "a: 1\n'a': 2", "{a: 1, \"a\": 2}", "&k a: 1\n*k : 2", "1: x\n0x1: y", "~: x\nnull: y", "1.0: x\n1e0: y", "true: x\nTrue: y" }) |input| {
         try std.testing.expectError(error.DuplicateField, yaml.parse(Value, gpa, input, .{}));

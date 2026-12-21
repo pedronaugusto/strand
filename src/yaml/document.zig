@@ -200,6 +200,7 @@ fn BuilderOf(comptime recording: bool) type {
             return switch (err) {
                 error.OutOfMemory => if (self.c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
                 error.InputLimit => error.InputLimit,
+                error.WorkLimit => error.WorkLimit,
                 else => error.SyntaxError,
             };
         }
@@ -387,7 +388,7 @@ fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Alloc
     try c.chargeWork(input.len);
     if (!std.unicode.utf8ValidateSlice(input)) return error.InvalidUtf8;
     var decoded: std.ArrayList(u8) = .empty;
-    var p: parser.Parser = .init(input, allocator, &decoded);
+    var p: parser.Parser = .init(c, input, allocator, &decoded);
     defer p.deinit();
     var builder: BuilderOf(recording) = .{ .c = c, .allocator = allocator, .p = &p, .spans = spans };
     defer {

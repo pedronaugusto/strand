@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.json5.write` writes a `Raw` as the value it is: a line break becomes a space only between tokens, so a string continued across lines keeps its text, and a `//` comment ends on its line, the last one of a `Raw` too.
 - `zon.write` ends a `Raw`'s last line where only a line break does, a multiline string's or a `//` comment's, before it writes what follows.
 - Every comparison an XML parse makes to check namespaces is charged as work: each binding looked at for a prefix, and each pair of attributes compared, by the bytes compared. An attribute's prefix is resolved once, a tag's attribute names are kept as they are read instead of read again for each one after them, and grouping the children of one name is charged by the names' bytes.
+- A YAML document's `%TAG` directives are charged as work where they are looked at: each one compared with a new directive's handle, and with each tag's.
 
 ## [0.16.1] - 2026-12-20
 

@@ -5,6 +5,7 @@
 const std = @import("std");
 const testdata = @import("testdata");
 const parser = @import("../yaml/parser.zig");
+const core = @import("../core.zig");
 const yaml = @import("../yaml.zig");
 const json = @import("../json.zig");
 
@@ -38,7 +39,8 @@ pub const cases = listed(testdata.file("corpus/yaml/cases"));
 pub fn events(gpa: std.mem.Allocator, input: []const u8, out: *std.Io.Writer) !void {
     var decoded: std.ArrayList(u8) = .empty;
     defer decoded.deinit(gpa);
-    var p: parser.Parser = .init(input, gpa, &decoded);
+    var c: core.Context = .init(gpa, .{}, .borrowed);
+    var p: parser.Parser = .init(&c, input, gpa, &decoded);
     defer p.deinit();
     while (true) {
         const e = try p.next();

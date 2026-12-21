@@ -12,6 +12,7 @@
 //! from the input; one with escapes is unescaped in the arena.
 const std = @import("std");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const text = @import("text.zig");
 const ini = @import("../ini/Decoder.zig");
 pub const Format = enum { dotenv };
@@ -77,6 +78,8 @@ fn failure(c: *core.Context, err: anyerror) Error {
     return switch (err) {
         error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
         error.AllocationLimit => error.AllocationLimit,
+        error.ItemLimit => error.ItemLimit,
+        error.WorkLimit => error.WorkLimit,
         else => error.SyntaxError,
     };
 }
@@ -89,7 +92,7 @@ fn load(self: *Self, c: *core.Context) Error!void {
     try c.chargeWork(input.len);
     if (!std.unicode.utf8ValidateSlice(input)) return error.InvalidUtf8;
     const a = self.allocator;
-    var keys: std.StringHashMapUnmanaged(void) = .empty;
+    var keys: key_index.Names(void) = .{};
     defer keys.deinit(a);
     // A byte-order mark first is not text, as python-dotenv takes it off.
     var at: usize = if (std.mem.startsWith(u8, input, "\u{feff}")) 3 else 0;
@@ -107,7 +110,7 @@ fn load(self: *Self, c: *core.Context) Error!void {
             b.key = out[0..text.lineFeeds(b.key, out)];
             lifetime = .owned;
         }
-        if ((keys.getOrPut(a, b.key) catch |err| return failure(c, err)).found_existing) return error.DuplicateField;
+        if ((keys.add(a, c, b.key, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
         self.bindings.append(a, .{ .binding = b, .key_lifetime = lifetime }) catch |err| return failure(c, err);
     }
 }

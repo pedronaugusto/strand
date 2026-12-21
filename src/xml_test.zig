@@ -476,3 +476,18 @@ test "a child element's name spelled on its key's stack is held while its elemen
     try xml.write(&output, maps[1], .{ .root = "r" });
     try std.testing.expectEqualStrings("<?xml version=\"1.0\" encoding=\"UTF-8\"?><r><a>1</a><a>2</a></r>", output.buffered());
 }
+
+test "entities are told apart in work charged, whatever their hashes" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const texts = try fixtures.collidingTexts(arena.allocator(), "", 200);
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    try input.writer.writeAll("<!DOCTYPE r [");
+    for (texts) |text| try input.writer.print("<!ENTITY {s} 'x'>", .{text});
+    try input.writer.print("]><r>&{s};</r>", .{texts[199]});
+    try std.testing.expectError(error.WorkLimit, xml.parse([]const u8, gpa, input.written(), .{ .limits = .{ .work = 1 << 20 } }));
+    var parsed = try xml.parse([]const u8, gpa, input.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("x", parsed.value);
+}

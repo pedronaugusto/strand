@@ -197,6 +197,7 @@ fn BuilderOf(comptime recording: bool) type {
             return switch (err) {
                 error.OutOfMemory => if (self.c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
                 error.InputLimit => error.InputLimit,
+                error.ItemLimit => error.ItemLimit,
                 error.WorkLimit => error.WorkLimit,
                 else => error.SyntaxError,
             };

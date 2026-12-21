@@ -383,7 +383,7 @@ const Builder = struct {
     /// undeclared, where every declaration was read, is not well-formed.
     fn entity(self: *Builder, name: []const u8, at: u32) Error!dtd_reader.Entity {
         if (self.options.namespaces and std.mem.findScalar(u8, name, ':') != null) return self.fail(at);
-        if (self.doc.dtd.general.get(name)) |found| return found;
+        if (try self.doc.dtd.general.get(self.c, name)) |found| return found;
         if (self.doc.dtd.unread and !self.standalone) return error.UnsupportedValue;
         return self.fail(at);
     }

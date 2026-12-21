@@ -10,6 +10,7 @@
 //! Nothing is fetched: an external entity is a name and an identifier.
 const std = @import("std");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const text = @import("text.zig");
 
 pub const Error = error{ SyntaxError, InvalidUtf8, DepthLimit, ItemLimit, LengthLimit, WorkLimit, AllocationLimit, OutOfMemory };
@@ -23,8 +24,8 @@ pub const Entity = struct {
 };
 
 pub const Dtd = struct {
-    general: std.StringHashMapUnmanaged(Entity) = .empty,
-    parameter: std.StringHashMapUnmanaged(Entity) = .empty,
+    general: key_index.Names(Entity) = .{},
+    parameter: key_index.Names(Entity) = .{},
     /// The replacement texts of internal entities, one after another.
     replacement: std.ArrayList(u8) = .empty,
     /// The subset refers to a parameter entity, or there is an external
@@ -126,7 +127,7 @@ const Reader = struct {
         const end = at + 1 + n.len;
         if (end >= bytes.len or bytes[end] != ';') return r.fail(bytes, end);
         r.dtd.unread = true;
-        const entity = r.dtd.parameter.get(n) orelse {
+        const entity = try r.dtd.parameter.get(r.c, n) orelse {
             // An undeclared parameter entity: nothing more is taken.
             r.taking = false;
             return end + 1;
@@ -234,8 +235,7 @@ const Reader = struct {
         if (r.taking) {
             const table = if (is_parameter) &r.dtd.parameter else &r.dtd.general;
             if (table.count() >= r.c.limits.container_items) return error.ItemLimit;
-            const slot = try table.getOrPut(r.allocator, n);
-            if (!slot.found_existing) slot.value_ptr.* = declared;
+            _ = try table.add(r.allocator, r.c, n, declared);
         }
         return i;
     }
@@ -403,7 +403,7 @@ const Reader = struct {
                 .entity => |e| {
                     i = e.end;
                     if (isPredefined(e.name) != null) continue;
-                    const found = r.dtd.general.get(e.name) orelse {
+                    const found = try r.dtd.general.get(r.c, e.name) orelse {
                         if (!r.dtd.unread) return false;
                         continue;
                     };
@@ -503,9 +503,9 @@ test "an internal subset's entities" {
         \\<!ENTITY ext SYSTEM "a.xml"> <!NOTATION n PUBLIC "x"> <!-- c --> <?pi x?>
     ;
     try read(&c, std.testing.allocator, &dtd, subset, 0, false, true, &failed);
-    try std.testing.expectEqualStrings("xA&f;", dtd.replacementOf(dtd.general.get("e").?));
-    try std.testing.expectEqualStrings("G", dtd.replacementOf(dtd.general.get("g").?));
-    try std.testing.expectEqual(Entity.Kind.external, dtd.general.get("ext").?.kind);
+    try std.testing.expectEqualStrings("xA&f;", dtd.replacementOf((try dtd.general.get(&c, "e")).?));
+    try std.testing.expectEqualStrings("G", dtd.replacementOf((try dtd.general.get(&c, "g")).?));
+    try std.testing.expectEqual(Entity.Kind.external, (try dtd.general.get(&c, "ext")).?.kind);
     for ([_][]const u8{ "<!ENTITY e \"%p;\">", "<!ELEMENT a (b|c,d)>", "<!ENTITY a>", "<!FOO>", "<!ENTITY % p '<!ENTITY'> %p;", "<!ATTLIST a x CDATA \"&u;\">" }) |bad| {
         var d: Dtd = .{};
         defer d.deinit(std.testing.allocator);

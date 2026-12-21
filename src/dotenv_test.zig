@@ -202,3 +202,16 @@ test "a map's keys spelled on their serializer's stack are held past the call th
     output = std.Io.Writer.fixed(&buffer);
     try std.testing.expectError(error.DuplicateField, dotenv.write(&output, maps[1], .{}));
 }
+
+test "keys are told apart in work charged, whatever their hashes" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const texts = try fixtures.collidingTexts(arena.allocator(), "", 200);
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    for (texts) |text| try input.writer.print("{s}=1\n", .{text});
+    try std.testing.expectError(error.WorkLimit, dotenv.parse(Env, gpa, input.written(), .{ .limits = .{ .work = 1 << 20 } }));
+    var parsed = try dotenv.parse(Env, gpa, input.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(200, parsed.value.items.len);
+}

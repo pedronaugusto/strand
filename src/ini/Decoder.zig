@@ -15,6 +15,7 @@
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const text = @import("text.zig");
 const numbers = @import("../json/number.zig");
 pub const Format = enum { ini };
@@ -105,6 +106,8 @@ fn failure(c: *core.Context, err: anyerror) Error {
     return switch (err) {
         error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
         error.AllocationLimit => error.AllocationLimit,
+        error.ItemLimit => error.ItemLimit,
+        error.WorkLimit => error.WorkLimit,
         else => error.SyntaxError,
     };
 }
@@ -125,9 +128,9 @@ fn load(self: *Self, c: *core.Context) Error!void {
     var indent_level: usize = 0;
     var option: ?usize = null;
     // A section or a key in one given twice is refused, as configparser's strict mode does.
-    var names: std.StringHashMapUnmanaged(void) = .empty;
+    var names: key_index.Names(void) = .{};
     defer names.deinit(a);
-    var keys: std.StringHashMapUnmanaged(void) = .empty;
+    var keys: key_index.Names(void) = .{};
     defer keys.deinit(a);
     while (at < input.len) {
         const l = text.line(input, at);
@@ -156,8 +159,8 @@ fn load(self: *Self, c: *core.Context) Error!void {
         if (text.sectionName(content.text)) |name| {
             if (self.sections.items.len > c.limits.container_items) return error.ItemLimit;
             try c.chargeWork(name.len);
-            if ((names.getOrPut(a, name) catch |err| return failure(c, err)).found_existing) return error.DuplicateField;
-            keys.clearRetainingCapacity();
+            if ((names.add(a, c, name, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
+            keys.clear();
             self.sections.append(a, .{ .name = name, .at = self.current, .first = self.entries.items.len, .count = 0 }) catch |err| return failure(c, err);
             option = null;
             continue;
@@ -169,7 +172,7 @@ fn load(self: *Self, c: *core.Context) Error!void {
         if (written.len == 0) return error.SyntaxError;
         if (delimiter == null and !d.keys_without_values) return error.SyntaxError;
         const name = try self.folded(c, written);
-        if ((keys.getOrPut(a, name.bytes) catch |err| return failure(c, err)).found_existing) return error.DuplicateField;
+        if ((keys.add(a, c, name.bytes, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
         var lines: ?usize = null;
         if (delimiter) |i| {
             self.pieces.append(a, text.trim(content.text[i + 1 ..])) catch |err| return failure(c, err);

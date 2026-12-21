@@ -147,7 +147,7 @@ pub fn Writer(comptime T: type) type {
             var c = core.Context.init(fixed.allocator(), self.options.limits, .borrowed);
             var encoder: WireEncoder = undefined;
             encoder.init(self.output, self.options.dialect, .row, names(T), self.header_pending);
-            // The header is written once, whether the row after it is or is refused.
+            // The header is written once, whether the row after it is written or refused.
             defer self.header_pending = encoder.write_header;
             try core.serialize(row, &encoder, &c);
         }

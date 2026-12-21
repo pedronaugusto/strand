@@ -246,6 +246,12 @@ test "a row whose line would be empty is refused" {
     try rows.write(.{ .note = "" });
     try rows.write(.{ .note = "b" });
     try std.testing.expectEqualStrings("note\r\n\"\"\r\nb\r\n", out.written());
+    // A header the sink had no room for is not one written.
+    var small: [4]u8 = undefined;
+    var sink: std.Io.Writer = .fixed(&small);
+    var short: csv.Writer(Note) = .init(&sink, .{});
+    try std.testing.expectError(error.WriteFailed, short.write(.{ .note = "a" }));
+    try std.testing.expect(short.header_pending);
     // Two nulls are a delimiter between them.
     out.clearRetainingCapacity();
     try csv.write(&out.writer, &[_]struct { a: ?u8, b: ?u8 }{.{ .a = null, .b = null }}, .{});

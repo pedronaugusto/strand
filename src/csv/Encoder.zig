@@ -74,10 +74,11 @@ fn putField(self: *Self, value: []const u8, quote_empty: bool, c: *core.Context)
 }
 fn header(self: *Self, c: *core.Context) Error!void {
     if (!self.write_header) return;
-    self.write_header = false;
     self.column = 0;
     for (self.names) |name| try self.putField(name, true, c);
     try self.put(self.dialect.ending(), c);
+    // Written once it is whole: a `Writer` whose header failed still owes it.
+    self.write_header = false;
 }
 
 /// Where a value goes: the column a key named in a struct row, or the next

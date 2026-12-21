@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `json.Raw.encode` of a `std.json.Value` returns its one allocation and nothing else: what the value is converted to while it is written is given back, on success and on failure.
+- `json.jcs.write` writes a `json.Value` with numbers in it and a `json.Raw`, as `json.jcs.canonicalize` writes the same text; both were `UnsupportedValue`. A map past 128 keys or 4 KiB of key bytes, or a `Raw` as large, is held on the allocator it is given, where it was `OutOfMemory`.
 
 ## [0.16.1] - 2026-12-20
 

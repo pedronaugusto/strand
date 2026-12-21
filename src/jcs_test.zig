@@ -104,6 +104,39 @@ test "JCS refuses what has no one spelling" {
     try std.testing.expectEqualStrings("{\"a\":\"x\u{7f}\\u0001\",\"b\":2,\"c\":null}", out.written());
 }
 
+test "JCS: a Value's numbers and a Raw are written canonically, as the same text is" {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var value = try json.parse(json.Value, gpa, "{\"b\":1,\"a\":[2.0,9007199254740993]}", .{}, .{});
+    defer value.deinit();
+    try json.jcs.write(gpa, &out.writer, value.value, .{});
+    try std.testing.expectEqualStrings("{\"a\":[2,9007199254740992],\"b\":1}", out.written());
+    out.clearRetainingCapacity();
+    const Carrier = struct { r: json.Raw, n: u8 };
+    try json.jcs.write(gpa, &out.writer, Carrier{ .r = .{ .bytes = "{ \"b\": 1e0, \"a\": [2.0] }" }, .n = 3 }, .{});
+    try std.testing.expectEqualStrings("{\"n\":3,\"r\":{\"a\":[2],\"b\":1}}", out.written());
+    // What is not JSON is refused, and a typed integer beside it still checked.
+    try std.testing.expectError(error.InvalidRaw, json.jcs.write(gpa, &out.writer, json.Value{ .number = "0x1" }, .{}));
+    try std.testing.expectError(error.InvalidRaw, json.jcs.write(gpa, &out.writer, json.Raw{ .bytes = "[1," }, .{}));
+    try std.testing.expectError(error.NumberOutOfRange, json.jcs.write(gpa, &out.writer, struct { r: json.Raw, n: u64 }{ .r = .null, .n = 1 << 60 }, .{}));
+}
+
+test "JCS: an object of more members than a writer holds inline" {
+    var text: std.Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    for (0..200) |i| try text.writer.print("{c}\"k{d:0>3}\":{d}", .{ @as(u8, if (i == 0) '{' else ','), i, i });
+    try text.writer.writeByte('}');
+    var value = try json.parse(json.Value, gpa, text.written(), .{}, .{});
+    defer value.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try json.jcs.write(gpa, &out.writer, value.value, .{});
+    try std.testing.expectEqualStrings(text.written(), out.written());
+    out.clearRetainingCapacity();
+    try json.jcs.write(gpa, &out.writer, json.Raw{ .bytes = text.written() }, .{});
+    try std.testing.expectEqualStrings(text.written(), out.written());
+}
+
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 

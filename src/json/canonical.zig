@@ -23,14 +23,16 @@ pub const Error = core.DecodeError || core.EncodeError || std.Io.Writer.Error;
 /// `json.Value` and written canonically. `gpa` holds the two in between.
 pub fn write(gpa: std.mem.Allocator, output: *std.Io.Writer, value: anytype, options: Options) (Error || api.WriteError(@TypeOf(value)))!void {
     try checkIntegers(value, options);
-    var scratch: std.Io.Writer.Allocating = .init(gpa);
-    defer scratch.deinit();
-    api.write(&scratch.writer, value, .{ .limits = options.limits }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
-    return canonicalize(gpa, output, scratch.written(), options);
+    const written = try api.Raw.encode(gpa, value, .{ .limits = options.limits });
+    defer gpa.free(written.bytes);
+    return canonicalize(gpa, output, written.bytes, options);
 }
 
 /// Refuses an integer in `value` past ±(2^53−1), by writing it through a
-/// backend that checks integers and writes nothing.
+/// backend that checks integers and writes nothing. A `Raw` and a
+/// `json.Value`'s number are JSON text, whose numbers are doubles already:
+/// they pass, and are checked and spelled canonically with the rest of the
+/// text.
 fn checkIntegers(value: anytype, options: Options) (core.EncodeError || error{WriteFailed})!void {
     var no_scratch: [0]u8 = .{};
     var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
@@ -41,7 +43,7 @@ fn checkIntegers(value: anytype, options: Options) (core.EncodeError || error{Wr
 const IntegerCheck = struct {
     pub const Format = api.Format;
     pub const capabilities = api.capabilities;
-    pub const canonical = true;
+    pub const canonical = false;
     pub const Error = core.EncodeError || error{WriteFailed};
     const Self = @This();
     pub fn integer(_: *Self, value: anytype, _: *core.Context) Self.Error!void {

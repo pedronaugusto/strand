@@ -141,6 +141,29 @@ test "rows streamed off a reader, across line breaks in quotes, numbered and pla
     try std.testing.expectEqual(null, try rows.next());
 }
 
+test "a line of tabs or spaces is a row, whole and streamed" {
+    const Three = struct { a: ?u8, b: ?u8, c: ?u8 };
+    const One = struct { note: []const u8 };
+    const tabs = "a\tb\tc\n1\t2\t3\n\t\t\n\n4\t5\t6\n";
+    const options: csv.ParseOptions = .{ .dialect = .{ .delimiter = '\t' } };
+    var parsed = try csv.parse([]const Three, gpa, tabs, options);
+    defer parsed.deinit();
+    const want = [_]Three{ .{ .a = 1, .b = 2, .c = 3 }, .{ .a = null, .b = null, .c = null }, .{ .a = 4, .b = 5, .c = 6 } };
+    try std.testing.expectEqualSlices(Three, &want, parsed.value);
+    var source: std.Io.Reader = .fixed(tabs);
+    var rows: csv.Reader(Three) = .init(gpa, &source, .{ .parse = options });
+    defer rows.deinit();
+    for (want) |row| try std.testing.expectEqual(row, (try rows.next()).?.value);
+    try std.testing.expectEqual(null, try rows.next());
+
+    var blank: std.Io.Reader = .fixed("note\n  \n\r\nx\n");
+    var notes: csv.Reader(One) = .init(gpa, &blank, .{});
+    defer notes.deinit();
+    try std.testing.expectEqualStrings("  ", (try notes.next()).?.value.note);
+    try std.testing.expectEqualStrings("x", (try notes.next()).?.value.note);
+    try std.testing.expectEqual(null, try notes.next());
+}
+
 test "rows written one at a time, the header first" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();

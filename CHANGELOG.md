@@ -25,6 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - XML written indented reads back as the value it was written from where an element holds text after a child: such an element keeps all its children on its line, not only those after its text.
 - `yaml.Edit` leaves the value of a block scalar beside an edit as it is: a key or an entry added after `|+` or `>+` goes past the empty lines it keeps, and where a removal would leave empty lines or a deeper comment right after a block scalar, as its text, the empty lines go with the member and the comment moves to the members' column.
 - A URL-encoded form's work limit counts every pair a record or a sequence passes over, one another member took among them.
+- `csv.Reader` reads a line of only tabs or spaces as the row it is, as `csv.parse` does: a tab-separated row of empty fields, or a field of spaces. Empty lines alone are passed over.
 
 ## [0.16.1] - 2026-12-20
 

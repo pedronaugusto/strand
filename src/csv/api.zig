@@ -156,7 +156,7 @@ pub fn Writer(comptime T: type) type {
 /// Rows of `T` read one at a time off a `*std.Io.Reader`, on JSON Lines' line
 /// framing: a row is a line, joined with the lines after it while a quoted
 /// field is open, and held to `max_row_bytes`. The header, when the dialect
-/// has one, is the first row and is read for the names; blank lines are
+/// has one, is the first row and is read for the names; empty lines are
 /// passed over. A row is parsed on an arena kept for it alone, so a value
 /// lives until the next `next` unless it is copied out.
 pub fn Reader(comptime T: type) type {
@@ -196,7 +196,9 @@ pub fn Reader(comptime T: type) type {
             return .{
                 .lines = .init(gpa, input, .{
                     .max_line_bytes = options.max_row_bytes,
-                    .skip_blank = true,
+                    // A line of tabs or spaces is a row of fields: `record`
+                    // passes over the empty ones alone.
+                    .skip_blank = false,
                     // A row keeps its `\r` and its raw bytes: a quoted field
                     // may hold either, and the row's grammar says what they are.
                     .crlf = false,
@@ -221,7 +223,7 @@ pub fn Reader(comptime T: type) type {
         fn record(self: *Self) NextError!?Record {
             while (true) {
                 const r = (try self.recordOrBlank()) orelse return null;
-                // A blank line is no row: its `\r` was all it held.
+                // An empty line is no row: its `\r` was all it held.
                 if (r.bytes.len != 0) return r;
             }
         }

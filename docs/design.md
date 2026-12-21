@@ -625,7 +625,7 @@ is a table and not a tree.
 `Reader(T)` frames rows on JSON Lines' `LineReader`, with its CRLF handling off so
 that a row keeps its `\r` and a quoted field its line breaks byte for byte: a row is
 a physical line joined with the next while its quotes are odd, a byte-order mark at
-the start is skipped, blank lines are passed over, and a row is held to
+the start is skipped, empty lines are passed over, and a row is held to
 `max_row_bytes`. The header is the first row; each row after it is parsed on an arena
 kept for it alone. `Writer(T)` writes the header before its first row. The header's
 names are the struct's, as the core writes them (`core.wireNames`), so a field the

@@ -295,7 +295,7 @@ test "the namespaces a write is given are declared on the root, whatever it is w
     const Bare = union(enum) { none, some: u8 };
     var bare = try xml.parse(Bare, gpa, "<none xmlns=\"u\" xmlns:s=\"v\"/>", .{});
     defer bare.deinit();
-    try std.testing.expectEqual(Bare.none, bare.value);
+    try std.testing.expectEqual(@as(Bare, .none), bare.value);
     for ([_][]const u8{ "<none a=\"1\"/>", "<none xmlns=\"u\" a=\"1\"/>", "<none xmlns=\"u\">x</none>" }) |held| {
         try std.testing.expectError(error.UnexpectedType, xml.parse(Bare, gpa, held, .{}));
     }

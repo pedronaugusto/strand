@@ -76,6 +76,31 @@ test "JSONC: removals take their separators and their lines" {
     try std.testing.expectEqualStrings("{\n  \"a\": 1,\n  \"c\": 3\n  // about b\n}\n", lines.bytes());
 }
 
+test "JSONC: an edit that runs out of memory leaves the text as it was" {
+    // A name with an escape in it is compared unescaped.
+    const text = "{\"\\u0061/b\": 1}";
+    // Past what the text's first allocation holds.
+    const value: [600]u8 = @splat('v');
+    const edited = "{\"\\u0061/b\": \"" ++ value ++ "\"}";
+    var fails_after: usize = 0;
+    while (true) : (fails_after += 1) {
+        var failing: std.testing.FailingAllocator = .init(gpa, .{});
+        var e = try json.jsonc.Edit.init(failing.allocator(), text, .{});
+        defer e.deinit();
+        failing.fail_index = failing.alloc_index + fails_after;
+        failing.resize_fail_index = failing.resize_index;
+        e.set("/a~1b", @as([]const u8, &value)) catch |err| {
+            try std.testing.expectEqualStrings(text, e.bytes());
+            if (err != error.OutOfMemory) return err;
+            continue;
+        };
+        try std.testing.expectEqualStrings(edited, e.bytes());
+        break;
+    }
+    // The last step to fail is keeping the text, after everything else held.
+    try std.testing.expect(fails_after != 0);
+}
+
 test "TOML: values set, keys added under their table, comments kept" {
     const text =
         \\# The service.

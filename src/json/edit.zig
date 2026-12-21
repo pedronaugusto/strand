@@ -89,7 +89,7 @@ pub const Edit = struct {
         const container = try readContainer(a, text, parent.start, self.options) orelse return error.PathNotFound;
         if (container.object) {
             var name: std.Io.Writer.Allocating = .init(a);
-            try api.write(&name.writer, split.last.unescape(try a.alloc(u8, split.last.written.len)), .{});
+            api.write(&name.writer, split.last.unescape(try a.alloc(u8, split.last.written.len)), .{}) catch |err| return inMemory(err);
             return self.add(a, container, container.children.len, name.written(), value);
         }
         if (!split.last.isEnd()) return error.PathNotFound;
@@ -160,7 +160,7 @@ pub const Edit = struct {
             const k: usize = if (container.object) blk: {
                 // The last member of a name, as a reader keeping the last does.
                 var found: ?usize = null;
-                for (container.children, 0..) |child, i| if (nameIs(a, child, token)) {
+                for (container.children, 0..) |child, i| if (try nameIs(a, child, token)) {
                     found = i;
                 };
                 break :blk found orelse return null;
@@ -231,7 +231,7 @@ pub const Edit = struct {
     /// level, each line after the first after `indent`), or on one line.
     fn spell(self: *Edit, a: std.mem.Allocator, value: anytype, indent: []const u8) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
-        try api.write(&out.writer, value, .{ .limits = self.options.limits, .whitespace = .indent_2 });
+        api.write(&out.writer, value, .{ .limits = self.options.limits, .whitespace = .indent_2 }) catch |err| return inMemory(err);
         return edit.indented(a, out.written(), indent);
     }
     /// `splice` made, if the text it makes reads as JSONC.
@@ -241,6 +241,12 @@ pub const Edit = struct {
         try self.text.replace(self.gpa, next);
     }
 };
+
+/// What writing to memory failed with: the one failure a writer over an
+/// allocator has of its own is the allocator's.
+fn inMemory(err: Error) Error {
+    return if (err == error.WriteFailed) error.OutOfMemory else err;
+}
 
 /// Whether `text` reads as JSONC.
 fn check(gpa: std.mem.Allocator, text: []const u8, options: EditOptions) Error!void {
@@ -322,10 +328,9 @@ fn readContainer(a: std.mem.Allocator, text: []const u8, start: usize, options: 
 }
 
 /// Whether a member's name, as written, is the token's.
-fn nameIs(a: std.mem.Allocator, child: Child, token: edit.Token) bool {
-    const wanted = token.unescape(a.alloc(u8, token.written.len) catch return false);
-    if (!child.escaped) return std.mem.eql(u8, child.name, wanted);
-    return strings.spells(child.name, wanted);
+fn nameIs(a: std.mem.Allocator, child: Child, token: edit.Token) error{OutOfMemory}!bool {
+    if (!child.escaped) return token.is(child.name);
+    return strings.spells(child.name, token.unescape(try a.alloc(u8, token.written.len)));
 }
 
 /// The indentation a new member of `container` takes: its members', or one

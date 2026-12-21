@@ -177,10 +177,12 @@ pub const Text = struct {
         aegis.assert.invariant(splice.start <= splice.end and splice.end <= text.len, "splice.start <= splice.end and splice.end <= text.len");
         return std.mem.concat(gpa, u8, &.{ text[0..splice.start], splice.replacement, text[splice.end..] });
     }
-    /// The text made `next`, which an edit checked.
+    /// The text made `next`, which an edit checked and which is no part of
+    /// the text. Where there is no memory for it, the text is as it was.
     pub fn replace(self: *Text, gpa: std.mem.Allocator, next: []const u8) error{OutOfMemory}!void {
+        try self.bytes.ensureTotalCapacity(gpa, next.len);
         self.bytes.clearRetainingCapacity();
-        try self.bytes.appendSlice(gpa, next);
+        self.bytes.appendSliceAssumeCapacity(next);
     }
 };
 

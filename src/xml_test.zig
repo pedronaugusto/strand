@@ -204,6 +204,45 @@ test "namespaces are checked, declarations are no members" {
     try std.testing.expectError(error.SyntaxError, xml.parse(xml.Element, gpa, "<a xmlns:p=\"u\" xmlns:q=\"u\" p:x=\"1\" q:x=\"2\"/>", .{}));
 }
 
+test "finding a prefix's binding and telling attributes apart is work, charged as it is done" {
+    const limits: core.Limits = .{ .work = 1 << 20 };
+    // Each child's prefix is the first bound of 200: the last one looked at.
+    var nested: std.Io.Writer.Allocating = .init(gpa);
+    defer nested.deinit();
+    try nested.writer.writeAll("<r");
+    for (0..200) |i| try nested.writer.print(" xmlns:p{d:0>3}='u'", .{i});
+    try nested.writer.writeAll(">");
+    for (0..2000) |_| try nested.writer.writeAll("<p000:a/>");
+    try nested.writer.writeAll("</r>");
+    try std.testing.expectError(error.WorkLimit, xml.parse(xml.Element, gpa, nested.written(), .{ .limits = limits }));
+    var whole = try xml.parse(xml.Element, gpa, nested.written(), .{});
+    whole.deinit();
+    // Namespaces that differ in their last byte alone are compared to it.
+    const uri: [3000]u8 = @splat('u');
+    var alike: std.Io.Writer.Allocating = .init(gpa);
+    defer alike.deinit();
+    try alike.writer.writeAll("<r");
+    for (0..40) |i| try alike.writer.print(" xmlns:p{d}='{s}{d:0>2}'", .{ i, &uri, i });
+    for (0..40) |i| try alike.writer.print(" p{d}:x=''", .{i});
+    try alike.writer.writeAll("/>");
+    try std.testing.expectError(error.WorkLimit, xml.parse(xml.Element, gpa, alike.written(), .{ .limits = limits }));
+    var apart = try xml.parse(xml.Element, gpa, alike.written(), .{});
+    apart.deinit();
+    // Children of 60 names grouped into sequences: each name is looked for
+    // among those after it.
+    const Grouped = struct { m: core.Pairs([]const u8, []const []const u8) };
+    const name: [800]u8 = @splat('n');
+    var groups: std.Io.Writer.Allocating = .init(gpa);
+    defer groups.deinit();
+    try groups.writer.writeAll("<r><m>");
+    for (0..60) |i| try groups.writer.print("<{s}{d:0>2}/>", .{ &name, i });
+    try groups.writer.writeAll("</m></r>");
+    try std.testing.expectError(error.WorkLimit, xml.parse(Grouped, gpa, groups.written(), .{ .limits = limits }));
+    var grouped = try xml.parse(Grouped, gpa, groups.written(), .{});
+    defer grouped.deinit();
+    try std.testing.expectEqual(@as(usize, 60), grouped.value.m.items.len);
+}
+
 test "unknown members, a second child of one name, and refusals placed in the text" {
     const One = struct { a: u8 };
     try std.testing.expectError(error.UnknownField, xml.parse(One, gpa, "<r><a>1</a><b/></r>", .{}));

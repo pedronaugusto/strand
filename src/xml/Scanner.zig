@@ -93,6 +93,9 @@ place: Place,
 context: *core.Context,
 /// The open elements' names, for each end tag to match.
 open: std.ArrayList(Span32),
+/// The names of the attributes read of the start tag being read, each
+/// given once.
+attribute_names: std.ArrayList([]const u8),
 allocator: std.mem.Allocator,
 /// An empty element's end, given after its start.
 pending_end: ?[]const u8,
@@ -122,6 +125,7 @@ pub fn start(self: *Self, c: *core.Context, allocator: std.mem.Allocator, input:
     self.place = if (mode == .document) .prolog else .inside;
     self.context = c;
     self.open = .empty;
+    self.attribute_names = .empty;
     self.allocator = allocator;
     self.pending_end = null;
     self.failed_at = 0;
@@ -129,6 +133,7 @@ pub fn start(self: *Self, c: *core.Context, allocator: std.mem.Allocator, input:
 }
 pub fn deinit(self: *Self) void {
     self.open.deinit(self.allocator);
+    self.attribute_names.deinit(self.allocator);
 }
 /// How deep in elements the scanner is.
 pub fn depth(self: *const Self) usize {
@@ -330,7 +335,7 @@ fn startTag(self: *Self) Error!Token {
     const tag_name = try self.nameAt(at + 1);
     var i = at + 1 + tag_name.len;
     const raw_start = i;
-    var count: usize = 0;
+    self.attribute_names.clearRetainingCapacity();
     while (true) {
         const before = i;
         i = self.spaces(i);
@@ -349,13 +354,12 @@ fn startTag(self: *Self) Error!Token {
         const value = input[value_start..value_end];
         try self.attributeValue(value, value_start);
         // Each attribute named once: compared with those before it.
-        var others: Attributes = .{ .raw = input[raw_start..before] };
-        while (others.next()) |other| {
-            try self.context.chargeWork(other.name.len + 1);
-            if (std.mem.eql(u8, other.name, attribute_name)) return self.fail(i - attribute_name.len);
+        for (self.attribute_names.items) |other| {
+            try self.context.chargeWork(other.len + 1);
+            if (std.mem.eql(u8, other, attribute_name)) return self.fail(i - attribute_name.len);
         }
-        count += 1;
-        if (count > self.context.limits.container_items) return error.ItemLimit;
+        if (self.attribute_names.items.len >= self.context.limits.container_items) return error.ItemLimit;
+        try self.attribute_names.append(self.allocator, attribute_name);
         i = value_end + 1;
     }
     const raw = input[raw_start..i];

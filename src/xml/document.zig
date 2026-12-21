@@ -114,6 +114,9 @@ const Piece = struct {
 const Decoded = struct { source: Source, span: Span32 };
 /// A prefix bound in the elements open.
 const Binding = struct { prefix: []const u8, uri: Decoded };
+/// An attribute's name as namespaces have it: what follows its prefix, and
+/// the namespace the prefix is bound to.
+const Expanded = struct { local: []const u8, uri: []const u8 };
 
 const Builder = struct {
     c: *core.Context,
@@ -129,6 +132,8 @@ const Builder = struct {
     bindings: std.ArrayList(Binding) = .empty,
     /// Where each open element's bindings start.
     scopes: std.ArrayList(u32) = .empty,
+    /// The prefixed attributes of the element whose names are checked.
+    expanded: std.ArrayList(Expanded) = .empty,
     standalone: bool = false,
     failed_at: *usize,
     /// Where a reference being read was written, for nodes it makes.
@@ -140,6 +145,7 @@ const Builder = struct {
         self.expanding.deinit(self.allocator);
         self.bindings.deinit(self.allocator);
         self.scopes.deinit(self.allocator);
+        self.expanded.deinit(self.allocator);
     }
     fn fail(self: *Builder, at: usize) error{SyntaxError} {
         self.failed_at.* = at;
@@ -295,12 +301,16 @@ const Builder = struct {
         if (std.mem.eql(u8, uri, xmlns_namespace)) return self.fail(at);
         self.bindings.append(self.allocator, .{ .prefix = p, .uri = decoded }) catch return self.oom();
     }
-    fn resolve(self: *Builder, p: []const u8) ?[]const u8 {
+    /// The namespace `p` is bound to, the innermost binding first, each one
+    /// looked at charged.
+    fn resolve(self: *Builder, p: []const u8) Error!?[]const u8 {
         if (std.mem.eql(u8, p, "xml")) return xml_namespace;
         var i = self.bindings.items.len;
         while (i > 0) {
             i -= 1;
-            if (std.mem.eql(u8, self.bindings.items[i].prefix, p)) return self.uriOf(self.bindings.items[i].uri);
+            const binding = self.bindings.items[i];
+            try self.c.chargeWork(@min(binding.prefix.len, p.len) + 1);
+            if (std.mem.eql(u8, binding.prefix, p)) return self.uriOf(binding.uri);
         }
         return null;
     }
@@ -314,7 +324,8 @@ const Builder = struct {
         const element_name = self.doc.name(nodes[index]);
         if (!text.isQName(element_name)) return self.fail(at);
         const element_prefix = text.prefix(element_name);
-        if (element_prefix.len != 0 and (std.mem.eql(u8, element_prefix, "xmlns") or self.resolve(element_prefix) == null)) return self.fail(at);
+        if (element_prefix.len != 0 and (std.mem.eql(u8, element_prefix, "xmlns") or try self.resolve(element_prefix) == null)) return self.fail(at);
+        self.expanded.clearRetainingCapacity();
         var k: u32 = 0;
         while (k < count) : (k += 1) {
             if (nodes[index + 1 + k].declaration) continue;
@@ -322,18 +333,16 @@ const Builder = struct {
             if (!text.isQName(a)) return self.fail(at);
             const p = text.prefix(a);
             if (p.len == 0) continue;
-            const uri = self.resolve(p) orelse return self.fail(at);
+            const uri = try self.resolve(p) orelse return self.fail(at);
             if (std.mem.eql(u8, p, "xmlns")) return self.fail(at);
             const local = a[p.len + 1 ..];
-            var j: u32 = 0;
-            while (j < k) : (j += 1) {
-                if (nodes[index + 1 + j].declaration) continue;
-                try self.c.chargeWork(local.len + 1);
-                const b = self.doc.name(nodes[index + 1 + j])[1..];
-                const q = text.prefix(b);
-                if (q.len == 0 or !std.mem.eql(u8, b[q.len + 1 ..], local)) continue;
-                if (std.mem.eql(u8, self.resolve(q).?, uri)) return self.fail(at);
+            for (self.expanded.items) |other| {
+                try self.c.chargeWork(@min(other.local.len, local.len) + 1);
+                if (!std.mem.eql(u8, other.local, local)) continue;
+                try self.c.chargeWork(@min(other.uri.len, uri.len) + 1);
+                if (std.mem.eql(u8, other.uri, uri)) return self.fail(at);
             }
+            self.expanded.append(self.allocator, .{ .local = local, .uri = uri }) catch return self.oom();
         }
     }
 

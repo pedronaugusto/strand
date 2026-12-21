@@ -297,8 +297,9 @@ fn memberValue(self: *Self, d: *const document.Document, c: *core.Context, e: an
     var count: u32 = 0;
     var k = j;
     while (k < e.end) : (k = d.nodes.items[k].end) {
-        try c.chargeWork(1);
         const other = d.nodes.items[k];
+        // The bytes compared, which later looks at the names grouped compare too.
+        try c.chargeWork(if (other.kind == .element) @min(d.name(other).len, name.len) + 1 else 1);
         if (other.kind == .element and std.mem.eql(u8, d.name(other), name)) count += 1;
     }
     self.grouped.append(self.allocator, j) catch return oom(c);

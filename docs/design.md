@@ -900,7 +900,8 @@ element is read and written by the core as every type is, mixed content and name
 declarations kept, and two elements compare by their entries.
 
 The writer (`src/xml/Encoder.zig`) streams: the root an element of the name the write is
-given (a union's root its arm's element), a record's or map's members its attributes
+given (a union's root its arm's element), its start tag holding the namespace
+declarations the write is given (one the value declares too is refused), a record's or map's members its attributes
 (before any child: a start tag is written before its content), text and children, a
 sequence repeated elements of its key's name (a sequence in a sequence has no name to
 repeat and is refused), a union an element holding its arm's. A null optional field is

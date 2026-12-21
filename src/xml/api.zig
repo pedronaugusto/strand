@@ -116,7 +116,9 @@ pub const WriteOptions = struct {
     /// `<?xml version="1.0" encoding="UTF-8"?>` before the root.
     declaration: bool = true,
     whitespace: Whitespace = .minified,
-    /// Namespace declarations on the root's start tag.
+    /// Namespace declarations on the root's start tag, whatever the root is
+    /// written from. A value that has an attribute declaring one of these
+    /// prefixes itself is refused, as an attribute given twice.
     namespaces: []const Namespace = &.{},
     /// Where what a write holds past its own storage is held: elements nested
     /// past 64 levels, and past 128 names or 4 KiB of name bytes held for the

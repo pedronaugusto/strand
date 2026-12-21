@@ -271,6 +271,45 @@ test "what XML cannot hold is refused when written" {
     try std.testing.expectEqualStrings("<&>\r", back.value.a[1]);
 }
 
+test "the namespaces a write is given are declared on the root, whatever it is written from" {
+    const uri = "http://www.w3.org/2003/05/soap-envelope";
+    const options: xml.WriteOptions = .{ .root = "s:r", .declaration = false, .namespaces = &.{ .{ .prefix = "s", .uri = uri }, .{ .uri = "u" } } };
+    const declared = " xmlns:s=\"" ++ uri ++ "\" xmlns=\"u\"";
+    const element: xml.Element = .{ .name = "s:Envelope", .content = &.{.{ .key = "s:Body", .value = .{ .text = "x" } }} };
+    const envelope = try written(element, options);
+    defer gpa.free(envelope);
+    try std.testing.expectEqualStrings("<s:Envelope" ++ declared ++ "><s:Body>x</s:Body></s:Envelope>", envelope);
+    var back = try xml.parse(xml.Element, gpa, envelope, .{});
+    defer back.deinit();
+    try std.testing.expectEqualStrings(uri, back.value.attribute("xmlns:s").?);
+    const Shape = union(enum) { @"s:circle": struct { @"@r": u8 }, @"s:none", @"s:name": []const u8 };
+    for ([_]Shape{ .{ .@"s:circle" = .{ .@"@r" = 2 } }, .@"s:none", .{ .@"s:name" = "n" } }, [_][]const u8{ "<s:circle" ++ declared ++ " r=\"2\"/>", "<s:none" ++ declared ++ "/>", "<s:name" ++ declared ++ ">n</s:name>" }) |shape, expected| {
+        const out = try written(shape, options);
+        defer gpa.free(out);
+        try std.testing.expectEqualStrings(expected, out);
+        var read = try xml.parse(Shape, gpa, out, .{});
+        defer read.deinit();
+        try std.testing.expectEqualDeep(shape, read.value);
+    }
+    const record = try written(struct { @"@a": u8 }{ .@"@a" = 1 }, options);
+    defer gpa.free(record);
+    try std.testing.expectEqualStrings("<s:r" ++ declared ++ " a=\"1\"/>", record);
+    // One the value declares too would be an attribute given twice.
+    var buffer: [256]u8 = undefined;
+    for ([_][]const u8{ "@xmlns:s", "@xmlns" }) |key| {
+        var output: std.Io.Writer = .fixed(&buffer);
+        const twice: xml.Element = .{ .name = "s:a", .content = &.{.{ .key = key, .value = .{ .text = "v" } }} };
+        try std.testing.expectError(error.DuplicateField, xml.write(&output, twice, options));
+    }
+    // A child, or another prefix, may declare its own.
+    const inner = try written(xml.Element{ .name = "a", .content = &.{
+        .{ .key = "@xmlns:t", .value = .{ .text = "v" } },
+        .{ .key = "b", .value = .{ .content = &.{.{ .key = "@xmlns:s", .value = .{ .text = "w" } }} } },
+    } }, options);
+    defer gpa.free(inner);
+    try std.testing.expectEqualStrings("<a" ++ declared ++ " xmlns:t=\"v\"><b xmlns:s=\"w\"/></a>", inner);
+}
+
 test "UTF-16 by its byte-order mark" {
     const text = "<a>\u{e9}</a>";
     var units: [64]u8 = undefined;

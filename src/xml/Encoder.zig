@@ -212,6 +212,13 @@ fn take(self: *Self) Error!Taken {
 fn release(self: *Self, taken: Taken) void {
     if (taken.held) |i| self.names.reset(i);
 }
+/// Whether an attribute of this name declares the prefix `ns` does.
+fn declares(attribute: []const u8, ns: Namespace) bool {
+    if (!std.mem.startsWith(u8, attribute, "xmlns")) return false;
+    const rest = attribute["xmlns".len..];
+    if (ns.prefix.len == 0) return rest.len == 0;
+    return rest.len > 0 and rest[0] == ':' and std.mem.eql(u8, rest[1..], ns.prefix);
+}
 fn checkName(name: []const u8) Error!void {
     if (!xml_text.isWholeName(name)) return error.UnsupportedValue;
 }
@@ -228,7 +235,8 @@ fn startTag(self: *Self, name: []const u8, c: *core.Context) Error!void {
     }
     try self.put("<", c);
     try self.put(name, c);
-    if (self.stack.items.len == 0 and depth == 0) {
+    // The root, whatever frame a union or an `xml.Element` opened around it.
+    if (depth == 0) {
         for (self.namespaces) |ns| {
             try self.put(if (ns.prefix.len == 0) " xmlns" else " xmlns:", c);
             if (ns.prefix.len != 0) {
@@ -364,6 +372,8 @@ pub fn key(self: *Self, name: []const u8, c: *core.Context) Error!void {
         try checkName(attribute);
         const f = self.element() orelse return error.UnsupportedValue;
         if (!f.open_tag) return error.UnsupportedValue;
+        // The root's start tag holds the declarations the write was given.
+        if (self.elements == 1) for (self.namespaces) |ns| if (declares(attribute, ns)) return error.DuplicateField;
         try self.names.add(c, self.allocator, f.attributes_start, {}, attribute);
         self.slot = .{ .attribute = self.names.mark() - 1 };
     } else if (std.mem.eql(u8, name, "$text")) {

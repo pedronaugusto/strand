@@ -660,8 +660,9 @@ pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
                 else => return error.ReopenFailed,
             };
             if (!held.eql(there)) {
-                // The old file has been read to its end — that is what
-                // brought us here — so the new one starts from its own.
+                if (!emptied and !held.id.eql(there.id) and try self.grownSince(io)) return;
+                // The old file has been read to its end, so the new one
+                // starts from its own.
                 adopted = true;
                 if (self.opened) |old| opener.close(io, old.get());
                 self.opened = .of(fresh);
@@ -676,6 +677,24 @@ pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
                 self.held = there;
                 self.rotations += 1;
             }
+        }
+
+        /// Whether the file held has grown past what it measured when it was
+        /// taken to have stopped; the new length is then the one it is next
+        /// held to.
+        ///
+        /// Asked once the path is seen to hold another file: what a writer
+        /// appended before it put that file there is on this one by now, and
+        /// is to be read before this file is left.
+        fn grownSince(self: *Self, io: std.Io) NextError!bool {
+            const read_to = self.size_seen orelse return false;
+            const size = self.currentSize(io) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => return error.ReadFailed,
+            };
+            if (size <= read_to) return false;
+            self.size_seen = size;
+            return true;
         }
 
         /// What the file being read was when this follower took it up.

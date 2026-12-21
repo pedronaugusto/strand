@@ -11,6 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.Raw.encode` of a `std.json.Value` returns its one allocation and nothing else: what the value is converted to while it is written is given back, on success and on failure.
 - `json.jcs.write` writes a `json.Value` with numbers in it and a `json.Raw`, as `json.jcs.canonicalize` writes the same text; both were `UnsupportedValue`. A map past 128 keys or 4 KiB of key bytes, or a `Raw` as large, is held on the allocator it is given, where it was `OutOfMemory`.
 - `json.jsonc.Edit` keeps the document as it was when an edit runs out of memory, wherever in the edit it does, and says so with `error.OutOfMemory`: a refused allocation is never a text lost, a name taken for another or a `WriteFailed`.
+- `jsonl.Follower` with `Options.reopen` measures the old file once more after the path is seen to hold another: what a writer appended just before it rotated is read, and only then the new file started.
 
 ## [0.16.1] - 2026-12-20
 

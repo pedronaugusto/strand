@@ -848,6 +848,81 @@ test "the old file is read to its end before the new one is started" {
     try testing.expectEqual(@as(u64, 1), follower.rotations);
 }
 
+/// An opener whose writer gets in one more append on `grows`, a file open for
+/// writing, before the path is opened: the last thing it does before it
+/// rotates.
+const LastAppend = struct {
+    grows: std.Io.File,
+    at: u64,
+    text: []const u8,
+    /// What the path holds; the test's to close.
+    now: std.Io.File,
+    done: bool = false,
+
+    fn opener(self: *LastAppend) Opener {
+        return .{ .context = self, .openFn = open, .closeFn = close };
+    }
+
+    fn open(io: std.Io, context: *anyopaque) Opener.OpenError!std.Io.File {
+        const self: *LastAppend = @ptrCast(@alignCast(context)); // safe: `LastAppend.opener` is the only maker of this interface, with a *LastAppend as its context
+        if (!self.done) self.grows.writePositionalAll(io, self.text, self.at) catch return error.OpenFailed;
+        self.done = true;
+        return self.now;
+    }
+
+    fn close(io: std.Io, context: *anyopaque, file: std.Io.File) void {
+        _ = io;
+        _ = context;
+        _ = file;
+    }
+};
+
+test "what the old file was given just before the rotation is read before the new one" {
+    // The last line is finished, and one more written, after the follower has
+    // seen the file stop and before it sees the path hold another.
+    const before = "{\"kind\":\"a\"}\n{\"kind\":";
+    var fixture = try Fixture.init(before, 64);
+    defer fixture.deinit();
+    try fixture.tmp.dir.writeFile(testing.io, .{ .sub_path = "next.jsonl", .data = "{\"kind\":\"d\"}\n" });
+    const replacement = try fixture.tmp.dir.openFile(testing.io, "next.jsonl", .{});
+    defer replacement.close(testing.io);
+
+    var path: LastAppend = .{ .grows = fixture.write_file, .at = before.len, .text = "\"b\"}\n{\"kind\":\"c\"}\n", .now = replacement };
+    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+        .wait = .{ .poll = .literal("100us") },
+        .reopen = path.opener(),
+    });
+    defer follower.deinit(testing.io);
+    for ([_]struct { []const u8, u64, u64 }{ .{ "a", 1, 0 }, .{ "b", 2, 0 }, .{ "c", 3, 0 }, .{ "d", 1, 1 } }) |want| {
+        const line = try follower.next(testing.io);
+        try testing.expectEqualStrings(want[0], line.value.kind);
+        try testing.expectEqual(want[1], line.number);
+        try testing.expectEqual(want[2], follower.rotations);
+    }
+}
+
+test "a file rewritten where it stands is read from its top however it has grown" {
+    const first = "{\"kind\":\"a\"}\n";
+    var fixture = try Fixture.init(first, 64);
+    defer fixture.deinit();
+    const same = try fixture.tmp.dir.openFile(testing.io, "log.jsonl", .{});
+    defer same.close(testing.io);
+
+    var path: LastAppend = .{ .grows = fixture.write_file, .at = first.len, .text = "{\"kind\":\"c\"}\n", .now = same };
+    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+        .wait = .{ .poll = .literal("100us") },
+        .reopen = path.opener(),
+        .identity = .{ .fingerprint = .{ .length = first.len } },
+    });
+    defer follower.deinit(testing.io);
+    try testing.expectEqualStrings("a", (try follower.next(testing.io)).value.kind);
+    // As long as it was, and another file by its first bytes.
+    try fixture.write_file.writePositionalAll(testing.io, "{\"kind\":\"b\"}\n", 0);
+    try testing.expectEqualStrings("b", (try follower.next(testing.io)).value.kind);
+    try testing.expectEqualStrings("c", (try follower.next(testing.io)).value.kind);
+    try testing.expectEqual(@as(u64, 1), follower.rotations);
+}
+
 test "a truncation is begun again rather than reported when there is an opener" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

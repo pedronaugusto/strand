@@ -507,9 +507,9 @@ scratch or allocator, `OutOfMemory` with none. Each open map's keys are the tree
 `core/key_index.zig`, so a key costs its own bytes and not those of the keys before it, and
 a map as large as the reader takes is written. TOML's writer is not on it, by design: it
 builds the document as a tree in its arena and writes it once the root closes, so its keys
-are the tree's own arena copies, kept to the end and checked per table. They are not a
-stack of open maps, and holding them in `Keys` as well would be a second index over the
-same tree.
+are the tree's own arena copies, kept to the end, each map's found by `key_index.Names`.
+They are not a stack of open maps, and holding them in `Keys` as well would be a second
+copy of the same keys.
 
 Hooks and field codecs consume one value through bounded access that carries
 the enclosing field's representation, borrow policy, exactness and length limit.
@@ -707,9 +707,9 @@ tree (a container's first member and count, each node's next sibling) and walks 
 The rules for defining tables are checked as it is read, and refused as syntax whatever
 the type asks: a key given twice; a table defined by a second header, or by a header
 after dotted keys made it; dotted keys reaching into a table a header defined; anything
-added to an inline table or to a static array. Every key is found through one index of
-(table, key), each lookup charged as work, so dotted keys and implicit tables cost what
-they reach. The nodes, the index and the decoded strings are working storage on the
+added to an inline table or to a static array. Every key is found from its table's first
+member by `core/key_index.zig`, each lookup charged as work, so dotted keys and implicit tables cost what
+they reach. The nodes, their links in that index and the decoded strings are working storage on the
 caller's allocator (the caller's arena in `parseLeaky`), charged to the operation's
 allocation budget through `core.Context.scratch` and given back when the parse ends: a
 decoded string is a transient span, which the core copies into the result where it

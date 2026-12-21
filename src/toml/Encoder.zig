@@ -14,6 +14,7 @@
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const Decoder = @import("Decoder.zig");
 const strings = @import("text.zig");
 const temporal = @import("temporal.zig");
@@ -33,6 +34,8 @@ const Table = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// A map's keys are checked for one given twice; a record's are the type's own.
     map: bool,
+    /// A map's keys, each found by its hash.
+    keys: key_index.Names(void) = .{},
     /// The key the next value is written under.
     key: ?[]const u8 = null,
 };
@@ -63,6 +66,8 @@ pub fn deinit(self: *Self) void {
 fn fail(err: anyerror) Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
+        error.ItemLimit => error.ItemLimit,
+        error.WorkLimit => error.WorkLimit,
         else => error.UnsupportedValue,
     };
 }
@@ -159,11 +164,14 @@ pub fn unit(self: *Self, c: *core.Context) Error!void {
 }
 pub fn key(self: *Self, value: []const u8, c: *core.Context) Error!void {
     const t = self.stack.items[self.stack.items.len - 1].table;
-    if (t.map) for (t.entries.items) |entry| {
-        try c.chargeWork(@min(entry.key.len, value.len) + 1);
-        if (std.mem.eql(u8, entry.key, value)) return error.DuplicateField;
-    };
-    t.key = self.arena.allocator().dupe(u8, value) catch |err| return fail(err);
+    const a = self.arena.allocator();
+    const name = a.dupe(u8, value) catch |err| return fail(err);
+    if (t.map) {
+        try c.chargeWork(name.len + 1);
+        const earlier = t.keys.add(a, c, name, {}) catch |err| return fail(err);
+        if (earlier != null) return error.DuplicateField;
+    }
+    t.key = name;
 }
 /// A date's or a time's kind (`temporal.Kind`); its spelling is the text written next.
 pub fn tag(self: *Self, number: u64, _: *core.Context) Error!void {

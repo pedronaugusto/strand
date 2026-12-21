@@ -101,11 +101,12 @@ pub const Chunked = struct {
     }
 };
 
-/// `count` texts of printable ASCII, all of one Wyhash of seed 0 where `lead`, at most 40
-/// bytes, is hashed before each: they differ in 8 bytes alone, which the hash multiplies by
-/// the 8 after them made zero, those being its own running state there.
+/// `count` texts of ASCII letters, digits, `-` and `_`, all of one Wyhash of
+/// seed 0 where `lead`, at most 40 bytes, is hashed before each: they differ
+/// in 8 bytes alone, which the hash multiplies by the 8 after them made zero,
+/// those being its own running state there.
 pub fn collidingTexts(arena: std.mem.Allocator, lead: []const u8, count: usize) error{OutOfMemory}![]const []const u8 {
-    // The rest of the hash's first block of 48 bytes, chosen so that its state is printable.
+    // The rest of the hash's first block of 48 bytes, chosen so that its state is of those too.
     var buffer: [48]u8 = @splat('h');
     const head = buffer[0 .. buffer.len - lead.len];
     var state: [8]u8 = undefined;
@@ -117,7 +118,7 @@ pub fn collidingTexts(arena: std.mem.Allocator, lead: []const u8, count: usize) 
         running.update(head);
         running.update("."); // past the block, which goes into the state
         std.mem.writeInt(u64, &state, running.state[0], .little);
-        for (state) |b| if (!std.ascii.isAlphanumeric(b) and b != '-' and b != '_' and b != '.') continue :search;
+        for (state) |b| if (!std.ascii.isAlphanumeric(b) and b != '-' and b != '_') continue :search;
         break;
     }
     const tail: [33]u8 = @splat('t');

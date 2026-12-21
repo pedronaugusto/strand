@@ -3,14 +3,16 @@
 //! extended by their headers), so it is read whole before the first value is
 //! handed on, into one array of nodes linked into a tree (a container's first
 //! and last member, each node's next sibling), every rule about defining a
-//! table checked as it is read, and every key found through one index. The
-//! nodes, the index and every decoded string live in working storage the
+//! table checked as it is read, and every key found from its table's first
+//! member (`core/key_index.zig`). The nodes, their links in that index and
+//! every decoded string live in working storage the
 //! operation is charged for and gives back when the parse ends; what the
 //! result keeps is copied out of it by the core.
 const std = @import("std");
 const aegis = @import("aegis");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const text = @import("text.zig");
 const number = @import("number.zig");
 const temporal = @import("temporal.zig");
@@ -117,41 +119,6 @@ pub const Document = struct {
 
 const Segment = struct { key: Ref, at: u32 };
 
-/// What the index looks at: the nodes so far, their tables and their bytes.
-pub const View = struct {
-    nodes: []const Node,
-    parents: []const u32,
-    input: []const u8,
-    decoded: []const u8,
-    fn key(self: View, n: u32) []const u8 {
-        const node = self.nodes[n];
-        const source = if (node.key_decoded) self.decoded else self.input;
-        return source[node.key.start..][0..node.key.len];
-    }
-};
-/// Each table's keys, as the positions of the nodes under them; a node's
-/// table and key are its identity.
-pub const IndexContext = struct {
-    view: View,
-    pub fn hash(self: IndexContext, n: u32) u64 {
-        return std.hash.Wyhash.hash(self.view.parents[n], self.view.key(n));
-    }
-    pub fn eql(self: IndexContext, a: u32, b: u32) bool {
-        return self.view.parents[a] == self.view.parents[b] and std.mem.eql(u8, self.view.key(a), self.view.key(b));
-    }
-};
-/// A key looked for in a table: the table's position and the key.
-pub const Lookup = struct { table: u32, key: []const u8 };
-pub const LookupContext = struct {
-    view: View,
-    pub fn hash(_: LookupContext, lookup: Lookup) u64 {
-        return std.hash.Wyhash.hash(lookup.table, lookup.key);
-    }
-    pub fn eql(self: LookupContext, lookup: Lookup, n: u32) bool {
-        return self.view.parents[n] == lookup.table and std.mem.eql(u8, self.view.key(n), lookup.key);
-    }
-};
-
 /// Where a document's parts are written, for an editor: each node's value
 /// and key, each header's section. Recorded by `readSpans` alone.
 pub const Spans = struct {
@@ -185,7 +152,8 @@ fn ReaderOf(comptime recording: bool) type {
         parents: std.ArrayList(u32) = .empty,
         /// Each container's last member, while the document is read.
         lasts: std.ArrayList(u32) = .empty,
-        index: std.HashMapUnmanaged(u32, void, IndexContext, std.hash_map.default_max_load_percentage) = .empty,
+        /// Each node by its key, found from its table's first member.
+        links: std.ArrayList(key_index.Link) = .empty,
         decoded: std.ArrayList(u8) = .empty,
         segments: std.ArrayList(Segment) = .empty,
         spans: if (recording) *Spans else void,
@@ -198,9 +166,6 @@ fn ReaderOf(comptime recording: bool) type {
             };
         }
 
-        fn view(self: *const Reader) View {
-            return .{ .nodes = self.nodes.items, .parents = self.parents.items, .input = self.input, .decoded = self.decoded.items };
-        }
         fn keyBytes(self: *const Reader, ref: Ref) []const u8 {
             const source = if (ref.decoded) self.decoded.items else self.input;
             return source[ref.start..][0..ref.len];
@@ -217,6 +182,7 @@ fn ReaderOf(comptime recording: bool) type {
             self.nodes.append(self.allocator, n) catch |err| return self.fail(err);
             self.parents.append(self.allocator, none) catch |err| return self.fail(err);
             self.lasts.append(self.allocator, none) catch |err| return self.fail(err);
+            self.links.append(self.allocator, .{}) catch |err| return self.fail(err);
             if (recording) self.spans.nodes.append(self.allocator, .{ .start = n.at, .end = n.at }) catch |err| return self.fail(err);
             return position;
         }
@@ -233,16 +199,43 @@ fn ReaderOf(comptime recording: bool) type {
         /// The node under `name` in `table`, if there is one.
         fn find(self: *Reader, table: u32, name: []const u8) Error!?u32 {
             try self.c.chargeWork(name.len + 1);
-            return self.index.getKeyAdapted(Lookup{ .table = table, .key = name }, LookupContext{ .view = self.view() });
+            const members = self.nodes.items[table].data;
+            if (members.len == 0) return null;
+            const sought: Sought = .{ .reader = self, .key = name };
+            return switch (try key_index.find(sought, members.start, std.hash.Wyhash.hash(0, name))) {
+                .found => |n| n,
+                .free => null,
+            };
         }
+        /// A key looked for in a table.
+        const Sought = struct {
+            reader: *const Reader,
+            key: []const u8,
+
+            pub fn link(sought: Sought, n: u32) key_index.Link {
+                return sought.reader.links.items[n];
+            }
+            pub fn same(sought: Sought, n: u32) error{WorkLimit}!bool {
+                const name = sought.reader.keyBytes(sought.reader.nodes.items[n].keyRef());
+                try sought.reader.c.chargeWork(@min(name.len, sought.key.len) + 1);
+                return std.mem.eql(u8, name, sought.key);
+            }
+        };
         /// Adds `child` to `table` under `segment`, whose key the table does not have.
         fn add(self: *Reader, table: u32, segment: Segment, child: u32) Error!void {
             self.nodes.items[child].key = .{ .start = segment.key.start, .len = segment.key.len };
             self.nodes.items[child].key_decoded = segment.key.decoded;
             try self.link(table, child);
-            const slot = self.index.getOrPutContextAdapted(self.allocator, Lookup{ .table = table, .key = self.keyBytes(segment.key) }, LookupContext{ .view = self.view() }, IndexContext{ .view = self.view() }) catch |err| return self.fail(err);
-            aegis.assert.invariant(!slot.found_existing, "a key given twice was refused before it is linked");
-            slot.key_ptr.* = child;
+            const name = self.keyBytes(segment.key);
+            const hash = std.hash.Wyhash.hash(0, name);
+            self.links.items[child] = .{ .hash = hash };
+            const first = self.nodes.items[table].data.start;
+            if (first == child) return;
+            const sought: Sought = .{ .reader = self, .key = name };
+            switch (try key_index.find(sought, first, hash)) {
+                .found => aegis.assert.invariant(false, "a key given twice was refused before it is linked"),
+                .free => |place| self.links.items[place.at].below[place.side] = child,
+            }
         }
         /// How many containers lie above `table`.
         fn depthOf(self: *const Reader, table: u32) usize {
@@ -572,7 +565,7 @@ fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Alloc
     defer {
         reader.parents.deinit(allocator);
         reader.lasts.deinit(allocator);
-        reader.index.deinit(allocator);
+        reader.links.deinit(allocator);
         reader.segments.deinit(allocator);
     }
     errdefer {

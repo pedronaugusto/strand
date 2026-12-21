@@ -8,6 +8,7 @@
 const std = @import("std");
 const toml = @import("toml.zig");
 const core = @import("core.zig");
+const fixtures = @import("testing/fixtures.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -523,4 +524,36 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
 
 test "fuzz: any bytes are a document or refused, and a document read is written and read back as itself" {
     try shakedown.check(gpa, {}, anyBytes, .{ .cases = 3000 });
+}
+
+test "a table's keys are told apart in work charged, whatever their hashes" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const texts = try fixtures.collidingTexts(arena.allocator(), "", 200);
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    for (texts) |text| try input.writer.print("{s} = 1\n", .{text});
+    try std.testing.expectError(error.WorkLimit, toml.parse(Value, gpa, input.written(), .{ .limits = .{ .work = 1 << 20 } }));
+    var parsed = try toml.parse(core.Pairs([]const u8, u8), gpa, input.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(200, parsed.value.items.len);
+}
+
+test "a map of thousands of keys is written, and reads back as itself" {
+    var names: [8000][16]u8 = undefined;
+    const pairs = try gpa.alloc(core.Pair([]const u8, u8), names.len);
+    defer gpa.free(pairs);
+    for (&names, pairs, 0..) |*name, *pair, i| {
+        _ = try std.mem.print(name, "key-{d:0>12}", .{i});
+        pair.* = .{ .key = name, .value = @truncate(i) };
+    }
+    const text = try written(core.Pairs([]const u8, u8){ .items = pairs }, .{});
+    defer gpa.free(text);
+    var back = try toml.parse(core.Pairs([]const u8, u8), gpa, text, .{});
+    defer back.deinit();
+    try std.testing.expectEqual(pairs.len, back.value.items.len);
+    for (pairs, back.value.items) |wrote, read| {
+        try std.testing.expectEqualStrings(wrote.key, read.key);
+        try std.testing.expectEqual(wrote.value, read.value);
+    }
 }

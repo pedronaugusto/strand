@@ -177,21 +177,24 @@ fn member(pairs: []const Pair, f: Frame, i: usize) error{UnexpectedType}!struct 
     return .{ .member = is_member, .work = r.work };
 }
 
-/// The next pair the frame takes, from its cursor, or null.
+/// The next pair the frame takes, from its cursor, or null. Every pair passed
+/// over is charged for, one another frame took among them.
 fn nextMember(self: *Self, c: *core.Context) Error!?usize {
     const pairs = self.pairs.?;
     const f = self.frame();
     while (f.cursor < pairs.len) : (f.cursor += 1) {
+        try c.chargeWork(1);
         if (pairs[f.cursor].taken) continue;
         self.current = pairs[f.cursor].at;
         const m = try member(pairs, f.*, f.cursor);
-        try c.chargeWork(m.work + 1);
+        try c.chargeWork(m.work);
         if (m.member) return f.cursor;
     }
     return null;
 }
 
-/// Whether the record or sequence being read has no more members.
+/// Whether the record or sequence being read has no more members. The pairs
+/// looked at are the ones the `next` after it passes over and charges for.
 pub fn atEnd(self: *Self) Error!bool {
     if (self.frames.items.len == 0) return false;
     const f = self.frame();

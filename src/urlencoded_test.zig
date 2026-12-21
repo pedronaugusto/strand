@@ -154,6 +154,21 @@ test "limits hold on forms" {
     try std.testing.expectError(error.DepthLimit, form.parse(Account, gpa, "id=1&user[name]=a&user[address][city]=b", .{ .limits = .{ .depth = 2 } }));
 }
 
+test "the pairs a record passes over are work, whoever took them" {
+    const Form = struct { a: []const u16, b: core.Pairs([]const u8, struct { x: u8 }) };
+    // `a` takes all its pairs first; each record of `b` then passes over them to its end.
+    var body: std.Io.Writer.Allocating = .init(gpa);
+    defer body.deinit();
+    try body.writer.writeAll("a=1");
+    for (0..100) |i| try body.writer.print("&b[k{d}][x]=1", .{i});
+    for (0..10_000) |_| try body.writer.writeAll("&a=1");
+    var parsed = try form.parse(Form, gpa, body.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(10_001, parsed.value.a.len);
+    try std.testing.expectEqual(100, parsed.value.b.items.len);
+    try std.testing.expectError(error.WorkLimit, form.parse(Form, gpa, body.written(), .{ .limits = .{ .work = 1 << 19 } }));
+}
+
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 

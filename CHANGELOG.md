@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `json.Raw.encode` of a `std.json.Value` returns its one allocation and nothing else: what the value is converted to while it is written is given back, on success and on failure.
+
 ## [0.16.1] - 2026-12-20
 
 ### Changed

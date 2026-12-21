@@ -36,9 +36,13 @@ pub const Raw = struct {
     /// `value` written by `write`, as a `Raw` on `gpa`. The bytes are one
     /// allocation of exactly their length: `gpa.free(raw.bytes)` returns it.
     pub fn encode(gpa: std.mem.Allocator, value: anytype, options: WriteOptions) (WriteError(@TypeOf(value)) || std.mem.Allocator.Error)!Raw {
+        // What writing holds beside the bytes, a `std.json.Value`'s conversion
+        // among it, is given back whole.
+        var held: std.heap.ArenaAllocator = .init(gpa);
+        defer held.deinit();
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
-        _ = emitOn(false, gpa, &out.writer, value, options, false) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+        _ = emitOn(false, held.allocator(), &out.writer, value, options, false) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
         return .{ .bytes = try out.toOwnedSlice() };
     }
 

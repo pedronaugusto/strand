@@ -122,3 +122,16 @@ test "a Raw has a null of its own, is made from a value, and is read as a type" 
     defer testing.allocator.free(kept.bytes);
     try testing.expectEqualStrings(deep.written(), kept.bytes);
 }
+
+test "a Raw made from a std.json.Value is the one allocation it says" {
+    const text = "{\"a\":[1,2.5,\"x\"],\"b\":{\"c\":null}}";
+    var tree = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+    defer tree.deinit();
+    const made = try Raw.encode(testing.allocator, tree.value, .{});
+    defer testing.allocator.free(made.bytes);
+    try testing.expectEqualStrings(text, made.bytes);
+    // Refused part way, nothing is left either.
+    var items = [_]std.json.Value{ .{ .integer = 1 }, .{ .float = std.math.inf(f64) } };
+    const refused: std.json.Value = .{ .array = .fromOwnedSlice(testing.allocator, &items) };
+    try testing.expectError(error.UnsupportedValue, Raw.encode(testing.allocator, refused, .{}));
+}

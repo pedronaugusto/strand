@@ -310,6 +310,37 @@ test "the namespaces a write is given are declared on the root, whatever it is w
     try std.testing.expectEqualStrings("<a" ++ declared ++ " xmlns:t=\"v\"><b xmlns:s=\"w\"/></a>", inner);
 }
 
+test "indented, an element that holds text keeps its children on its line, those before the text too" {
+    const options: xml.WriteOptions = .{ .root = "p", .declaration = false, .whitespace = .indent_2 };
+    const mixed = "<p><b>Note:</b> read this</p>";
+    var parsed = try xml.parse(xml.Element, gpa, mixed, .{});
+    defer parsed.deinit();
+    const again = try written(parsed.value, options);
+    defer gpa.free(again);
+    try std.testing.expectEqualStrings(mixed, again);
+    // A record says by its type whether it has text, and one left out is none.
+    const P = struct { b: []const u8, @"$text": ?[]const u8 = null };
+    const Nested = struct { p: []const P };
+    const nested = try written(Nested{ .p = &.{ .{ .b = "x", .@"$text" = "y" }, .{ .b = "z" } } }, options);
+    defer gpa.free(nested);
+    try std.testing.expectEqualStrings("<p>\n  <p><b>x</b>y</p>\n  <p>\n    <b>z</b>\n  </p>\n</p>", nested);
+    // A union tagged inside its element, its tag, its content or a member the text.
+    const Tagged = union(enum) {
+        note: struct { b: u8, @"$text": []const u8 },
+        plain: struct { b: u8 },
+        pub const strand = .{ .tag = "kind" };
+    };
+    for ([_]Tagged{ .{ .note = .{ .b = 1, .@"$text" = "t" } }, .{ .plain = .{ .b = 1 } } }, [_][]const u8{ "<p><kind>note</kind><b>1</b>t</p>", "<p>\n  <kind>plain</kind>\n  <b>1</b>\n</p>" }) |value, expected| {
+        const out = try written(value, options);
+        defer gpa.free(out);
+        try std.testing.expectEqualStrings(expected, out);
+    }
+    // A key its own type spells may be the text.
+    const spelled = try written(fixtures.stackKeyed("")[0], options);
+    defer gpa.free(spelled);
+    try std.testing.expectEqualStrings("<p><a>1</a><b>2</b></p>", spelled);
+}
+
 test "UTF-16 by its byte-order mark" {
     const text = "<a>\u{e9}</a>";
     var units: [64]u8 = undefined;
@@ -406,12 +437,14 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     }
 }
 fn rewritten(case: *shakedown.Case, element: xml.Element) !void {
-    var again: std.Io.Writer.Allocating = .init(case.gpa);
-    defer again.deinit();
-    try xml.write(&again.writer, element, .{ .root = "ignored" });
-    var back = try xml.parse(xml.Element, case.gpa, again.written(), .{});
-    defer back.deinit();
-    try std.testing.expect(back.value.eql(element));
+    for ([_]xml.Whitespace{ .minified, .indent_2 }) |whitespace| {
+        var again: std.Io.Writer.Allocating = .init(case.gpa);
+        defer again.deinit();
+        try xml.write(&again.writer, element, .{ .root = "ignored", .whitespace = whitespace });
+        var back = try xml.parse(xml.Element, case.gpa, again.written(), .{});
+        defer back.deinit();
+        try std.testing.expect(back.value.eql(element));
+    }
 }
 
 test "fuzz: generated documents read back as they were, truncated anywhere" {

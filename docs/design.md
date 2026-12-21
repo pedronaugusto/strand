@@ -905,7 +905,10 @@ declarations the write is given (one the value declares too is refused), a recor
 (before any child: a start tag is written before its content), text and children, a
 sequence repeated elements of its key's name (a sequence in a sequence has no name to
 repeat and is refused), a union an element holding its arm's. A null optional field is
-left out and a null anywhere else refused: XML has no null. Text is escaped and checked as
+left out and a null anywhere else refused: XML has no null. White space beside text is
+content, so an indented element that holds text keeps every child on its line: the core
+tells the encoder whether a record or map has the `content_key` (`$text`) among its members
+before it begins (`holdsContent`), as a stream cannot see the text after a child. Text is escaped and checked as
 UTF-8 in one pass that writes plain ASCII straight through; in attributes `"`, tab, line
 feed and carriage return are character references, so a reader's normalization gives them
 back, and a character XML cannot hold is refused. A field's name is checked when its type

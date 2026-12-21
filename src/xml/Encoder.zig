@@ -18,11 +18,16 @@ pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
 /// Text is checked as UTF-8 where it is escaped, in the same pass.
 pub const validates_text = true;
+/// The key of an element's text, which the core tells of before the element
+/// begins (`holdsContent`).
+pub const content_key = "$text";
 pub const Error = core.EncodeError || std.Io.Writer.Error;
 
 /// How written XML is laid out: on one line, or a child element to a line,
 /// indented as `json.write` indents (an element that holds text keeps its
-/// children on its line, since white space there would be content).
+/// children on its line, those before the text too, since white space there
+/// would be content; so does a map whose keys their own type spells, which
+/// may be text).
 pub const Whitespace = enum { minified, indent_1, indent_2, indent_3, indent_4, indent_8, indent_tab };
 
 /// An element's name: one the type or the write spells, or a key's, held in
@@ -51,6 +56,7 @@ const Frame = struct {
     /// The start tag is not closed: attributes may still come.
     open_tag: bool = false,
     children: bool = false,
+    /// The element holds text, written already or to come.
     text: bool = false,
     /// A map's keys come as text.
     map: bool = false,
@@ -74,6 +80,8 @@ done: bool,
 elements: usize,
 /// The name the next element takes was checked when its type was compiled.
 name_checked: bool,
+/// The record or map that begins next has text among its members.
+text_ahead: bool,
 const Self = @This();
 
 pub const Namespace = struct {
@@ -93,6 +101,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, root: []const u8, whitespace: W
     self.done = false;
     self.elements = 0;
     self.name_checked = false;
+    self.text_ahead = false;
 }
 pub fn deinit(self: *Self) void {
     if (self.stack.items.ptr != &self.frames) self.stack.deinit(self.allocator.?);
@@ -359,7 +368,7 @@ pub fn unit(self: *Self, c: *core.Context) Error!void {
 /// A member's key: where its value goes.
 /// A record's field: a name the type spells, so checked when it compiles.
 pub fn field(self: *Self, comptime name: []const u8, c: *core.Context) Error!void {
-    const plain = comptime name.len > 0 and name[0] != '@' and !std.mem.eql(u8, name, "$text") and xml_text.isWholeName(name);
+    const plain = comptime name.len > 0 and name[0] != '@' and !std.mem.eql(u8, name, content_key) and xml_text.isWholeName(name);
     if (!plain) return self.key(name, c);
     if (self.slot != .none) return error.UnsupportedValue;
     self.slot = .{ .child = .{ .static = name } };
@@ -376,7 +385,7 @@ pub fn key(self: *Self, name: []const u8, c: *core.Context) Error!void {
         if (self.elements == 1) for (self.namespaces) |ns| if (declares(attribute, ns)) return error.DuplicateField;
         try self.names.add(c, self.allocator, f.attributes_start, {}, attribute);
         self.slot = .{ .attribute = self.names.mark() - 1 };
-    } else if (std.mem.eql(u8, name, "$text")) {
+    } else if (std.mem.eql(u8, name, content_key)) {
         self.slot = .text;
     } else {
         try checkName(name);
@@ -385,6 +394,10 @@ pub fn key(self: *Self, name: []const u8, c: *core.Context) Error!void {
     }
 }
 
+/// Whether the record or map that begins next has text among its members.
+pub fn holdsContent(self: *Self, held: bool) void {
+    self.text_ahead = held;
+}
 pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *core.Context) Error!void {
     _ = len;
     if (self.top()) |f| if (f.map and self.slot == .none) return error.UnsupportedValue;
@@ -399,7 +412,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
                 else => return error.UnsupportedValue,
             };
             try self.startTag(self.spell(element_name), c);
-            try self.pushFrame(.{ .kind = .element, .name = element_name, .names_start = names_start, .open_tag = true, .map = kind == .map, .attributes_start = self.names.mark() });
+            try self.pushFrame(.{ .kind = .element, .name = element_name, .names_start = names_start, .open_tag = true, .text = self.text_ahead, .map = kind == .map, .attributes_start = self.names.mark() });
             self.elements += 1;
         },
         .sequence, .tuple => switch (taken.slot) {

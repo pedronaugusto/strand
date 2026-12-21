@@ -162,6 +162,7 @@ fn emitStruct(comptime T: type, value: T, out: anytype, c: *ctx.Context, active:
     inline for (i.field_names) |name| {
         if (!(try omit(T, name, value, c))) count += 1;
     }
+    if (comptime separatesContent(@TypeOf(out.*))) out.holdsContent(try recordContent(@TypeOf(out.*), T, value, c));
     try begin(out, c, if (i.is_tuple) .tuple else .record, @typeName(T), count);
     defer c.leave();
     inline for (i.field_names) |name| {
@@ -182,6 +183,30 @@ fn emitStruct(comptime T: type, value: T, out: anytype, c: *ctx.Context, active:
 /// can spell it then takes it as a constant.
 fn keyed(comptime name: []const u8, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
     if (comptime @hasDecl(@TypeOf(out.*), "field")) try out.field(name, c) else try out.key(name, c);
+}
+/// Whether a format keeps the text in a record or map apart from its other
+/// members, under the key `content_key`: it is told by `holdsContent`, before
+/// each one begins, whether it has any, since text later on bears on how the
+/// members before it are laid out.
+fn separatesContent(comptime Out: type) bool {
+    return @hasDecl(Out, "content_key");
+}
+/// Whether a record's members, as they are written, have a format's text.
+fn recordContent(comptime Out: type, comptime T: type, value: T, c: *ctx.Context) ctx.EncodeError!bool {
+    if (comptime @typeInfo(T).@"struct".is_tuple) return false;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, descriptor.field(T, name).name, Out.content_key)) return !try omit(T, name, value, c);
+    }
+    return false;
+}
+/// Whether a map's keys have a format's text, taken as so where a key is
+/// spelled by its own type and is not known before it is written.
+fn pairsContent(comptime Out: type, values: anytype) bool {
+    const K = @TypeOf(values[0].key);
+    if (comptime !(@typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice and @typeInfo(K).pointer.child == u8)) return true;
+    return for (values) |v| {
+        if (std.mem.eql(u8, v.key, Out.content_key)) break true;
+    } else false;
 }
 fn begin(out: anytype, c: *ctx.Context, kind: model.Kind, name: []const u8, n: usize) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
     try c.enter();
@@ -320,6 +345,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (self.used) return error.CustomRejected;
             self.used = true;
             if (values.len > policy.max_len) return error.LengthLimit;
+            if (comptime separatesContent(Backend)) self.out.holdsContent(pairsContent(Backend, values));
             try begin(self.out, self.context, .map, "", values.len);
             defer self.context.leave();
             for (values) |v| {
@@ -431,6 +457,12 @@ fn tagged(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*c
                 };
                 break :blk n;
             };
+            if (comptime separatesContent(@TypeOf(out.*))) {
+                const key = @TypeOf(out.*).content_key;
+                const has_content = @hasField(@TypeOf(opt), "content");
+                const named = comptime std.mem.eql(u8, opt.tag, key) or (has_content and std.mem.eql(u8, opt.content, key));
+                out.holdsContent(named or (!has_content and F != void and try recordContent(@TypeOf(out.*), F, v, c)));
+            }
             try begin(out, c, .record, @typeName(T), count);
             defer c.leave();
             try c.node();

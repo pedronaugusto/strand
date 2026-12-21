@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A TOML table's keys, a YAML mapping's keys, a document's anchors, an XML document's entities, and an INI or .env document's keys and sections are told apart in work that grows with their number, whatever they are: a key is found among those before it in at most 64 steps of its hash, and where two keys have one hash the comparison is charged as work.
 - A map of any number of keys the reader takes can be written to JSON, ZON, YAML, TOML, INI, .env and XML's attributes: checking that a key is given once costs its own bytes, where each key was compared with every one before it and a map of a few thousand was refused with `WorkLimit`.
 - `xml.WriteOptions.namespaces` are declared on the root whatever it is written from: an `xml.Element` and a union as a struct is. A value whose root has an attribute declaring one of those prefixes itself is refused with `DuplicateField`.
+- XML written indented reads back as the value it was written from where an element holds text after a child: such an element keeps all its children on its line, not only those after its text.
 
 ## [0.16.1] - 2026-12-20
 

@@ -503,7 +503,9 @@ caller's for that call alone, such as a character spelled on the stack or a cust
 codec's temporary. The streaming writers (JSON, ZON, INI, .env, YAML, XML) hold the keys
 of their open maps, kept to refuse one given twice, and a key whose value comes next, in
 `core/keys.zig`: 128 keys and 4 KiB of key bytes inline, past either in the write's
-scratch or allocator, `OutOfMemory` with none. TOML's writer is not on it, by design: it
+scratch or allocator, `OutOfMemory` with none. Each open map's keys are the tree of
+`core/key_index.zig`, so a key costs its own bytes and not those of the keys before it, and
+a map as large as the reader takes is written. TOML's writer is not on it, by design: it
 builds the document as a tree in its arena and writes it once the root closes, so its keys
 are the tree's own arena copies, kept to the end and checked per table. They are not a
 stack of open maps, and holding them in `Keys` as well would be a second index over the

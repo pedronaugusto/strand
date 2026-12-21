@@ -3,9 +3,12 @@
 //! caller's for that one call only, such as a character spelled into a buffer on the stack.
 //! The first `held` keys and `held_bytes` of their bytes are held inline; past either, in
 //! memory from the allocator a write was given, and with none the write is `OutOfMemory`.
+//! A map's keys are found by their hashes (`key_index.zig`), so a key's cost does not grow
+//! with those before it.
 const std = @import("std");
 const Context = @import("context.zig").Context;
 const EncodeError = @import("context.zig").EncodeError;
+const key_index = @import("key_index.zig");
 
 /// How many keys are held inline.
 pub const held = 128;
@@ -17,7 +20,8 @@ pub const held_bytes = 4096;
 pub fn Keys(comptime Tag: type) type {
     return struct {
         const Self = @This();
-        const Entry = struct { end: usize, tag: Tag };
+        /// `link` is set once the key is checked.
+        const Entry = struct { end: usize, tag: Tag, link: key_index.Link = .{} };
 
         entries: [held]Entry,
         more_entries: std.ArrayList(Entry),
@@ -53,8 +57,9 @@ pub fn Keys(comptime Tag: type) type {
         /// Holds `key` for the map whose keys start at `from`: `error.DuplicateField` when that
         /// map holds it already.
         pub fn add(keys: *Self, c: *Context, gpa: ?std.mem.Allocator, from: usize, tag: Tag, key: []const u8) EncodeError!void {
-            try keys.check(c, from, keys.count, tag, key);
             try keys.keep(gpa, tag, key);
+            errdefer keys.reset(keys.count - 1);
+            try keys.checkLast(c, from);
         }
 
         /// Holds `key` unchecked: one whose value comes next, checked by `checkLast` once it
@@ -78,10 +83,22 @@ pub fn Keys(comptime Tag: type) type {
             keys.len = end;
         }
 
-        /// `error.DuplicateField` when the last key held is among those from `from` before it.
-        pub fn checkLast(keys: *const Self, c: *Context, from: usize) EncodeError!void {
-            const i = keys.count - 1;
-            return keys.check(c, from, i, keys.entry(i).tag, keys.at(i));
+        /// `error.DuplicateField` when the last key held is among those from `from` before it,
+        /// each of them checked itself for the same map.
+        pub fn checkLast(keys: *Self, c: *Context, from: usize) EncodeError!void {
+            const i = std.math.cast(u32, keys.count - 1) orelse return error.ItemLimit;
+            if (i == key_index.none) return error.ItemLimit;
+            const key = keys.at(i);
+            try c.chargeWork(key.len + 1);
+            const checked = keys.entryOf(i);
+            checked.link = .{ .hash = hashOf(checked.tag, key) };
+            if (i == from) return;
+            const root: u32 = @intCast(from); // safe: below `i`
+            const sought: Sought = .{ .keys = keys, .c = c, .tag = checked.tag, .key = key };
+            switch (try key_index.find(sought, root, checked.link.hash)) {
+                .found => return error.DuplicateField,
+                .free => |place| keys.entryOf(place.at).link.below[place.side] = i,
+            }
         }
 
         /// The bytes of key `i`, until a key is next held.
@@ -96,7 +113,8 @@ pub fn Keys(comptime Tag: type) type {
             return keys.at(keys.count - 1);
         }
 
-        /// Forgets the keys from `to` on: the mark a map took when it opened.
+        /// Forgets the keys from `to` on: the mark a map took when it opened, or a last key
+        /// kept and not checked.
         pub fn reset(keys: *Self, to: usize) void {
             keys.count = to;
             keys.len = if (to == 0) 0 else keys.entry(to - 1).end;
@@ -104,16 +122,35 @@ pub fn Keys(comptime Tag: type) type {
             if (keys.more.capacity != 0) keys.more.shrinkRetainingCapacity(keys.len);
         }
 
-        fn check(keys: *const Self, c: *Context, from: usize, to: usize, tag: Tag, key: []const u8) EncodeError!void {
-            for (from..to) |i| {
-                const prior = keys.at(i);
-                try c.chargeWork(@min(key.len, prior.len) + 1);
-                if (std.meta.eql(keys.entry(i).tag, tag) and std.mem.eql(u8, key, prior)) return error.DuplicateField;
-            }
+        fn hashOf(tag: Tag, key: []const u8) u64 {
+            var h: std.hash.Wyhash = .init(0);
+            if (Tag != void) std.hash.autoHash(&h, tag);
+            h.update(key);
+            return h.final();
         }
+
+        /// A key looked for among those held.
+        const Sought = struct {
+            keys: *const Self,
+            c: *Context,
+            tag: Tag,
+            key: []const u8,
+
+            pub fn link(sought: Sought, i: u32) key_index.Link {
+                return sought.keys.entry(i).link;
+            }
+            pub fn same(sought: Sought, i: u32) error{WorkLimit}!bool {
+                const prior = sought.keys.at(i);
+                try sought.c.chargeWork(@min(sought.key.len, prior.len) + 1);
+                return std.meta.eql(sought.keys.entry(i).tag, sought.tag) and std.mem.eql(u8, sought.key, prior);
+            }
+        };
 
         fn entry(keys: *const Self, i: usize) Entry {
             return if (i < held) keys.entries[i] else keys.more_entries.items[i - held];
+        }
+        fn entryOf(keys: *Self, i: usize) *Entry {
+            return if (i < held) &keys.entries[i] else &keys.more_entries.items[i - held];
         }
     };
 }
@@ -176,4 +213,17 @@ test "keys of one spelling and different tags are different keys" {
     try std.testing.expectError(error.DuplicateField, keys.add(&c, null, 0, 1, "1"));
     try keys.keep(null, 2, "1");
     try std.testing.expectError(error.DuplicateField, keys.checkLast(&c, 0));
+}
+
+test "a map's keys cost their bytes, however many are held before them" {
+    const gpa = std.testing.allocator;
+    var c: Context = .init(gpa, .{}, .borrowed);
+    var keys: Keys(void) = undefined;
+    keys.init();
+    defer keys.deinit(gpa);
+    var name: [16]u8 = undefined;
+    try keys.keep(gpa, {}, "outer");
+    const from = keys.mark();
+    for (0..20_000) |i| try keys.add(&c, gpa, from, {}, try std.mem.print(&name, "{d:0>16}", .{i}));
+    try std.testing.expectEqual(20_000 * 17, c.workUsed());
 }

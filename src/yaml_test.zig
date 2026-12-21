@@ -595,6 +595,25 @@ const TextKeyed = struct {
         try access.writePairs(self.pairs);
     }
 };
+test "a mapping of thousands of keys is written, and reads back as itself" {
+    var names: [8000][16]u8 = undefined;
+    const pairs = try gpa.alloc(core.Pair([]const u8, u8), names.len);
+    defer gpa.free(pairs);
+    for (&names, pairs, 0..) |*name, *pair, i| {
+        _ = try std.mem.print(name, "key-{d:0>12}", .{i});
+        pair.* = .{ .key = name, .value = @truncate(i) };
+    }
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try yaml.write(&out.writer, TextKeyed{ .pairs = pairs }, .{ .allocator = gpa });
+    var back = try yaml.parse(core.Pairs([]const u8, u8), gpa, out.written(), .{});
+    defer back.deinit();
+    try std.testing.expectEqual(pairs.len, back.value.items.len);
+    for (pairs, back.value.items) |wrote, read| {
+        try std.testing.expectEqualStrings(wrote.key, read.key);
+        try std.testing.expectEqual(wrote.value, read.value);
+    }
+}
 test "a map's keys are held inline to 4 KiB of their bytes, past which a write needs an allocator" {
     const a: [2048]u8 = @splat('a');
     const b: [2049]u8 = @splat('b');

@@ -571,7 +571,7 @@ test "a Raw that ends in a comment or a multiline string is written apart from w
     }
 }
 
-test "a Raw is checked with no scratch, whatever its values are, and only its escaped names need some" {
+test "a Raw is checked with no allocator, whatever its values are, and only its escaped names need one" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     // Longer than what is checked at a time, each character its own escape.
@@ -595,9 +595,8 @@ test "a Raw is checked with no scratch, whatever its values are, and only its es
     try testing.expectError(error.LengthLimit, zon.write(&out, zon.Raw{ .bytes = "\"a\\nb\"" }, .{ .limits = .{ .string_bytes = .fromRaw(2) } }));
     const named: zon.Raw = .{ .bytes = ".{ .@\"a\\nb\" = 1 }" };
     try testing.expectError(error.OutOfMemory, zon.write(&out, named, .{}));
-    var scratch: [64]u8 = undefined;
     out = .fixed(&buffer);
-    try zon.write(&out, named, .{ .scratch = &scratch });
+    try zon.write(&out, named, .{ .gpa = testing.allocator });
     try testing.expectEqualStrings(named.bytes, out.buffered());
 }
 
@@ -771,13 +770,10 @@ fn writeSweep(gpa: std.mem.Allocator) !void {
     var no_resize: shakedown.alloc.NoResize = .init(gpa);
     var buffer: [4096]u8 = undefined;
     var out = std.Io.Writer.fixed(&buffer);
-    // Scratch: the frames past 128 levels live in it, so they allocate from it.
-    const scratch = try gpa.alloc(u8, 8192);
-    defer gpa.free(scratch);
-    _ = &no_resize;
-    try zon.write(&out, Settings{ .name = "a\nb", .tags = &.{ "x", "y" } }, .{ .scratch = scratch });
+    // A field name a `Raw` spells with an escape is held to refuse one given twice.
+    try zon.write(&out, zon.Raw{ .bytes = ".{ .@\"a\\nb\" = 1 }" }, .{ .gpa = no_resize.allocator() });
 }
-test "every allocation of a parse rolls back" {
+test "every allocation of a parse and of a write rolls back" {
     try testing.checkAllAllocationFailures(testing.allocator, parseSweep, .{});
     try testing.checkAllAllocationFailures(testing.allocator, writeSweep, .{});
     var generated: [1]u8 = .{0};

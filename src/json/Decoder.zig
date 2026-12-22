@@ -222,6 +222,8 @@ pub fn Dialect(comptime grammar: Grammar) type {
         /// Refuses `name` where the object on top has it already, and else keeps
         /// it. `written`: whether its names are as written, escapes and all, as
         /// a value passed over or checked has them, and not unescaped.
+        /// One object's are all one or the other: `key` reads each of them, under a
+        /// `checking` set before the first, or `passContainer` passes it over whole.
         fn remember(self: *Self, c: *core.Context, name: []const u8, written: bool) Error!void {
             const kept = if (written)
                 self.names.add(self.allocator, c, self.frame().key_start, name, Written{ .unicode = self.accepting.unicode })

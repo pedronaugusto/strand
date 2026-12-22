@@ -377,3 +377,24 @@ test "a member given twice is refused among any number, however it is spelled" {
         try testing.expectEqualStrings("1", (try json.parseLeaky(json.Value, a, again, .{ .duplicates = .first }, .{})).object[0].value.number);
     }
 }
+
+test "a wide object inside a wide object leaves the outer one's names told apart" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const inner = try wide(a, 200, "");
+    // The outer goes past 128 names before the inner opens, and on after it closes.
+    const more = ",\"l1\":1,\"l2\":2";
+    const good = try wide(a, 200, try std.mem.concat(a, u8, &.{ ",\"x\":", inner, more }));
+    inline for (.{ .stream, .tape }) |backend| {
+        const read = try api.parseLeakyWith(json.Value, .json, backend, a, good, .{}, .{});
+        try testing.expectEqual(203, read.object.len);
+        try testing.expectEqual(200, read.object[200].value.object.len);
+        for ([_][]const u8{ ",\"k0000000\":2", ",\"k0000150\":2", ",\"\\u006b0000003\":2", ",\"x\":2", ",\"l1\":2" }) |again| {
+            const text = try wide(a, 200, try std.mem.concat(a, u8, &.{ ",\"x\":", inner, more, again }));
+            try testing.expectError(error.DuplicateField, api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{}));
+            const inside = try std.mem.concat(a, u8, &.{ "{\"y\":", text, "}" });
+            try testing.expectError(error.DuplicateField, api.parseLeakyWith(struct { a: u8 = 0 }, .json, backend, a, inside, .{ .ignore_unknown_fields = true }, .{}));
+        }
+    }
+}

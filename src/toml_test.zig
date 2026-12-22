@@ -547,7 +547,7 @@ test "a map of thousands of keys is written, and reads back as itself" {
         _ = try std.mem.print(name, "key-{d:0>12}", .{i});
         pair.* = .{ .key = name, .value = @truncate(i) };
     }
-    const text = try written(core.Pairs([]const u8, u8){ .items = pairs }, .{});
+    const text = try written(core.Pairs([]const u8, u8){ .items = pairs }, .{ .allocator = gpa });
     defer gpa.free(text);
     var back = try toml.parse(core.Pairs([]const u8, u8), gpa, text, .{});
     defer back.deinit();

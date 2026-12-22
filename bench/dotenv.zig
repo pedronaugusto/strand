@@ -20,7 +20,6 @@ const Context = struct {
     document: []const u8,
     value: Env,
     buffer: []u8,
-    scratch: []u8,
 };
 
 /// A service's environment of `groups` groups of settings.
@@ -65,8 +64,9 @@ fn typed(c: *Context, units: u64) WorkError!void {
 fn write(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
     for (0..units) |_| {
+        _ = c.arena.reset(.retain_capacity);
         var writer = std.Io.Writer.fixed(c.buffer);
-        try dotenv.write(&writer, c.value, .{ .scratch = c.scratch });
+        try dotenv.write(&writer, c.value, .{ .gpa = c.arena.allocator() });
         sum +%= writer.buffered().len;
         std.mem.doNotOptimizeAway(writer.buffered());
     }
@@ -84,15 +84,13 @@ pub fn main(init: std.process.Init) !void {
     const value = try dotenv.parseLeaky(Env, fixture.allocator(), text, .{});
     const buffer = try gpa.alloc(u8, text.len * 2);
     defer gpa.free(buffer);
-    const scratch = try gpa.alloc(u8, 64 * 1024);
-    defer gpa.free(scratch);
     // What is written reads back as the same keys and values.
     var again = std.Io.Writer.fixed(buffer);
-    try dotenv.write(&again, value, .{ .scratch = scratch });
+    try dotenv.write(&again, value, .{ .gpa = gpa });
     const back = try dotenv.parseLeaky(Env, fixture.allocator(), again.buffered(), .{});
     if (back.items.len != value.items.len) return error.PolicyMismatch;
     for (back.items, value.items) |b, v| if (!std.mem.eql(u8, b.key, v.key) or !std.mem.eql(u8, b.value.?, v.value.?)) return error.PolicyMismatch;
-    var c: Context = .{ .arena = .init(gpa), .document = text, .value = value, .buffer = buffer, .scratch = scratch };
+    var c: Context = .{ .arena = .init(gpa), .document = text, .value = value, .buffer = buffer };
     defer c.arena.deinit();
     const rows = [_]shakedown.bench.Row(Context, WorkError){
         .{ .name = "dotenv.pairs.16k", .unit = "document", .initial = 1, .run = pairs },

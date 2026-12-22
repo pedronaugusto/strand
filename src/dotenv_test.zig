@@ -203,6 +203,27 @@ test "a map's keys spelled on their serializer's stack are held past the call th
     try std.testing.expectError(error.DuplicateField, dotenv.write(&output, maps[1], .{}));
 }
 
+fn mapSweep(a: std.mem.Allocator, items: @FieldType(Env, "items")) !void {
+    var buffer: [4096]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buffer);
+    try dotenv.write(&output, Env{ .items = items }, .{ .gpa = a });
+}
+test "a map's first 128 keys are held inline, past which a write needs an allocator, which is given it all back" {
+    var names: [129][4]u8 = undefined;
+    var items: [129]core.Pair([]const u8, ?[]const u8) = undefined;
+    for (&names, &items, 0..) |*name, *item, i| {
+        _ = try std.mem.print(name, "K{d:0>3}", .{i});
+        item.* = .{ .key = name, .value = "v" };
+    }
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    try dotenv.write(&sink.writer, Env{ .items = items[0..128] }, .{});
+    try std.testing.expectError(error.OutOfMemory, dotenv.write(&sink.writer, Env{ .items = &items }, .{}));
+    try std.testing.checkAllAllocationFailures(gpa, mapSweep, .{@as(@FieldType(Env, "items"), &items)});
+    // The names held are compared, wherever they are held.
+    items[128].key = "K000";
+    try std.testing.expectError(error.DuplicateField, dotenv.write(&sink.writer, Env{ .items = &items }, .{ .gpa = gpa }));
+}
+
 test "keys are told apart in work charged, whatever their hashes" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

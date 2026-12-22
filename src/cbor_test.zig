@@ -144,12 +144,12 @@ test "the deterministic profiles order a map's keys as RFC 8949 4.2.1 and 4.2.3 
     var entries: [keys.len]cbor.Entry = undefined;
     for (&entries, 0..) |*e, i| e.* = .{ .key = keys[keys.len - 1 - i], .value = .{ .unsigned = i } };
     const map: Value = .{ .map = &entries };
-    const core_order = try written(map, .{ .profile = .deterministic, .allocator = gpa });
+    const core_order = try written(map, .{ .profile = .{ .deterministic = gpa } });
     defer gpa.free(core_order);
     var parsed = try cbor.parse(Value, gpa, core_order, .{});
     defer parsed.deinit();
     for (parsed.value.map, keys) |e, k| try std.testing.expect(e.key.eql(k));
-    const length_first = try written(map, .{ .profile = .length_first, .allocator = gpa });
+    const length_first = try written(map, .{ .profile = .{ .length_first = gpa } });
     defer gpa.free(length_first);
     var again = try cbor.parse(Value, gpa, length_first, .{});
     defer again.deinit();
@@ -159,7 +159,7 @@ test "the deterministic profiles order a map's keys as RFC 8949 4.2.1 and 4.2.3 
     const twice: Value = .{ .map = &.{ .{ .key = .{ .unsigned = 1 }, .value = .null_value }, .{ .key = .{ .unsigned = 1 }, .value = .null_value } } };
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    try std.testing.expectError(error.DuplicateField, cbor.write(&out.writer, twice, .{ .profile = .deterministic, .allocator = gpa }));
+    try std.testing.expectError(error.DuplicateField, cbor.write(&out.writer, twice, .{ .profile = .{ .deterministic = gpa } }));
     // Nested maps and tagged keys are ordered inside out.
     const tag_key: Value = .{ .text = "t" };
     const nested: Value = .{ .map = &.{
@@ -167,7 +167,7 @@ test "the deterministic profiles order a map's keys as RFC 8949 4.2.1 and 4.2.3 
         .{ .key = .{ .tag = .{ .number = 1, .value = &tag_key } }, .value = .{ .boolean = true } },
         .{ .key = .{ .text = "a" }, .value = .null_value },
     } };
-    const nested_bytes = try written(nested, .{ .profile = .deterministic, .allocator = gpa });
+    const nested_bytes = try written(nested, .{ .profile = .{ .deterministic = gpa } });
     defer gpa.free(nested_bytes);
     try std.testing.expectEqualSlices(u8, &bytesOf("a36161f66162a201f602f6c16174f5"), nested_bytes);
 }
@@ -329,11 +329,11 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     }
     // In a deterministic profile, written again it is the same bytes.
     var det: std.Io.Writer.Allocating = .init(case.gpa);
-    if (cbor.write(&det.writer, value, .{ .profile = .deterministic, .allocator = case.gpa })) {
+    if (cbor.write(&det.writer, value, .{ .profile = .{ .deterministic = case.gpa } })) {
         var again = try cbor.parse(Value, case.gpa, det.written(), .{});
         defer again.deinit();
         var twice: std.Io.Writer.Allocating = .init(case.gpa);
-        try cbor.write(&twice.writer, again.value, .{ .profile = .deterministic, .allocator = case.gpa });
+        try cbor.write(&twice.writer, again.value, .{ .profile = .{ .deterministic = case.gpa } });
         try std.testing.expectEqualSlices(u8, det.written(), twice.written());
     } else |err| try std.testing.expectEqual(error.DuplicateField, err);
 }

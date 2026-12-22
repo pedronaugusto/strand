@@ -3,7 +3,7 @@
 //! lengths. In a deterministic profile a map's entries are also sorted, by
 //! their encoded keys bytewise (4.2.1, core deterministic encoding) or shorter
 //! keys first (4.2.3, length-first), which needs each map held until it
-//! closes: those profiles write through a buffer on the allocator given, and a
+//! closes: those profiles write through a buffer on the allocator they carry, and a
 //! key given twice is refused.
 const std = @import("std");
 const core = @import("../core.zig");
@@ -15,14 +15,15 @@ pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
 pub const Error = core.EncodeError || std.Io.Writer.Error;
 
-/// How maps are ordered.
-pub const Profile = enum {
+/// How maps are ordered, and for an order that holds maps, what each
+/// map is held on until it closes.
+pub const Profile = union(enum) {
     /// In the order the value gives: streamed, nothing held.
     preferred,
     /// RFC 8949 4.2.1: keys sorted bytewise by their encodings.
-    deterministic,
+    deterministic: std.mem.Allocator,
     /// RFC 8949 4.2.3: shorter encoded keys first, then bytewise.
-    length_first,
+    length_first: std.mem.Allocator,
 };
 
 writer: *std.Io.Writer,
@@ -31,8 +32,11 @@ profile: Profile,
 held: ?sorted.Stack,
 const Self = @This();
 
-pub fn init(self: *Self, writer: *std.Io.Writer, profile: Profile, allocator: ?std.mem.Allocator) void {
-    self.* = .{ .writer = writer, .profile = profile, .held = if (profile == .preferred) null else .{ .allocator = allocator.? } };
+pub fn init(self: *Self, writer: *std.Io.Writer, profile: Profile) void {
+    self.* = .{ .writer = writer, .profile = profile, .held = switch (profile) {
+        .preferred => null,
+        .deterministic, .length_first => |gpa| .{ .allocator = gpa },
+    } };
 }
 pub fn deinit(self: *Self) void {
     if (self.held) |*h| h.deinit();

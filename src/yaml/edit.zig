@@ -397,7 +397,7 @@ fn flowAdd(a: std.mem.Allocator, r: *const Read, parent: u32, members: []const M
     const s = r.span(parent);
     if (r.node(parent).kind == .mapping and !braced(r, parent)) {
         // A pair in a flow sequence: braces make it a mapping of two.
-        return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "{", text[s.start..s.end], ", ", spelled, "}" }) };
+        return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "{", text[s.start..s.end], markGap(text, s.end), ", ", spelled, "}" }) };
     }
     if (members.len == 0) {
         // `{}`, `[ ]`: the member between the brackets.
@@ -413,8 +413,14 @@ fn flowAdd(a: std.mem.Allocator, r: *const Read, parent: u32, members: []const M
         return .{ .start = before, .end = before, .replacement = replacement };
     }
     const last_end = r.end(members[members.len - 1]);
-    const replacement = if (lines) try std.mem.concat(a, u8, &.{ ",\n", indent, spelled }) else try std.mem.concat(a, u8, &.{ ", ", spelled });
+    const gap = markGap(text, last_end);
+    const replacement = if (lines) try std.mem.concat(a, u8, &.{ gap, ",\n", indent, spelled }) else try std.mem.concat(a, u8, &.{ gap, ", ", spelled });
     return .{ .start = last_end, .end = last_end, .replacement = replacement };
+}
+/// What goes between text ending at `at` and a comma: a space after a `?`,
+/// which marks a key only where white space follows it (`{a: 1, ?}`).
+fn markGap(text: []const u8, at: usize) []const u8 {
+    return if (at > 0 and text[at - 1] == '?') " " else "";
 }
 /// Member `i` of a flow collection cut with its comma, and its line where
 /// it stands alone on one; a comment between it and its comma stays.

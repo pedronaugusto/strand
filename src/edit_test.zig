@@ -537,6 +537,23 @@ test "YAML: a byte added to a block sequence is an entry, a number as any intege
     try std.testing.expectEqualStrings("b:\n  - 97\n  - 98\n  - 1\n  - 2\n  - 7\n", e.bytes());
 }
 
+test "YAML: a member added after a `?` with no key keeps it the mark of one" {
+    // yaml-test-suite's DFF7: a comma right after the `?` is no text YAML reads.
+    const cases = [_][3][]const u8{
+        .{ "{\n? a: 1,\n?\n}\n", "/b", "{\n? a: 1,\n? ,\nb: 1\n}\n" },
+        .{ "{a: 1, ?}\n", "/b", "{a: 1, ? , b: 1}\n" },
+        .{ "[a, ?]\n", "/-", "[a, ? , 1]\n" },
+        .{ "[a, ?]\n", "/1/b", "[a, {? , b: 1}]\n" },
+    };
+    for (cases) |case| {
+        var e = try yaml.Edit.init(gpa, case[0], .{});
+        defer e.deinit();
+        errdefer std.debug.print("{s} on:\n{s}\n", .{ case[1], case[0] });
+        try e.set(case[1], @as(u8, 1));
+        try std.testing.expectEqualStrings(case[2], e.bytes());
+    }
+}
+
 test "YAML: a carriage return alone ends a line, as the reader reads it" {
     // Found by the fuzzer: the comment after `a` ends at the carriage return,
     // and `b` is the next key, not part of `a`'s line.

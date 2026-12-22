@@ -317,7 +317,7 @@ and values point into the bytes given, or into the arena where an escape was und
 `decodeBatch` reads an array's elements each on its own.
 
 A message that is refused is `error.Malformed` where the bytes are not JSON and
-`error.Invalid` where they are and are no message, and `Diagnostics` holds what to answer
+`error.Invalid` where what was read of them is no message, and `Diagnostics` holds what to answer
 it with: the code, the id when one could be read, and a reason. An id is a string or an
 integer; a null or fractional one is refused. `.version = .optional` also reads a message
 with no `jsonrpc` member, as some peers send, and still refuses one that says `"1.0"`.

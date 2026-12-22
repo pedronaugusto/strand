@@ -358,20 +358,20 @@ is capped independently of payload; zero is a zero-byte budget. Records expire
 at the next advancing call. `keep` acquires an independent owner. `finish`
 accepts, requires, or drops an unterminated final record according to policy.
 
+Checkpoints keep airlock's file identity, `{volume:u64,file:u128}`, with those
+field names and widths: a follower's checkpoint is a wire format.
+
 ## JSON-RPC's messages
 
 `src/jsonrpc.zig` is the envelope of JSON-RPC 2.0 and nothing past it: no transport, no
 framing, and no client that matches answers to requests, since each peer needs its own. A
 message is read with `json.Members`, so what is not looked at is checked with the parser's
-grammar and limits and handed on as the bytes it was written as. The id is read before
-anything that can refuse the message, so a refusal names the request it answers. A null or
+grammar and limits and handed on as the bytes it was written as. Once every
+member is read the id is taken first, so a refusal of any other names the request it answers. A null or
 fractional id is refused on purpose. A version that is there must be `"2.0"` whatever the
 options say; `.optional` only lets it be absent. The writers take the structs `decode`
 gives, and a fuzzed property holds that a message in any spelling, written and read again,
 is the same message.
-
-Checkpoints keep airlock's file identity, `{volume:u64,file:u128}`, with those
-field names and widths: a follower's checkpoint is a wire format.
 
 ## Evidence
 

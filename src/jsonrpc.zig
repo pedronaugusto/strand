@@ -117,8 +117,9 @@ pub const DecodeOptions = struct {
 };
 
 /// `Malformed`: the bytes are not one JSON value (answered `parse_error`).
-/// `Invalid`: JSON, but not a message, or past a limit (answered
-/// `invalid_request`).
+/// `Invalid`: not a message, or past a limit (answered `invalid_request`). A
+/// value that is no object, a member given twice and a limit are refused where
+/// they are found, and the bytes after them are not looked at.
 pub const DecodeError = error{ Malformed, Invalid, OutOfMemory };
 
 /// The message `bytes` holds. Its text and values point into `bytes`, or into

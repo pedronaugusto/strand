@@ -1,6 +1,7 @@
 const shakedown = @import("shakedown");
 const std = @import("std");
 pub const core = @import("core.zig");
+const fixtures = @import("testing/fixtures.zig");
 
 test "S1 admission sees rejected inactive branches and recursive data" {
     const Node = struct {

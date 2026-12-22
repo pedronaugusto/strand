@@ -95,7 +95,7 @@ context: *core.Context,
 open: std.ArrayList(Span32),
 /// The names of the attributes read of the start tag being read, each
 /// given once.
-attribute_names: std.ArrayList([]const u8),
+attribute_names: std.ArrayList([]const u8) = .empty,
 allocator: std.mem.Allocator,
 /// An empty element's end, given after its start.
 pending_end: ?[]const u8,

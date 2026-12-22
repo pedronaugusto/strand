@@ -538,12 +538,12 @@ test "YAML: a byte added to a block sequence is an entry, a number as any intege
 }
 
 test "YAML: a member added after a `?` with no key keeps it the mark of one" {
-    // yaml-test-suite's DFF7: a comma right after the `?` is no text YAML reads.
+    // yaml-test-suite's DFF7: a comma, like a bracket, right after the `?` is no text YAML reads.
     const cases = [_][3][]const u8{
         .{ "{\n? a: 1,\n?\n}\n", "/b", "{\n? a: 1,\n? ,\nb: 1\n}\n" },
-        .{ "{a: 1, ?}\n", "/b", "{a: 1, ? , b: 1}\n" },
-        .{ "[a, ?]\n", "/-", "[a, ? , 1]\n" },
-        .{ "[a, ?]\n", "/1/b", "[a, {? , b: 1}]\n" },
+        .{ "{a: 1, ? }\n", "/b", "{a: 1, ? , b: 1 }\n" },
+        .{ "[a, ? ]\n", "/-", "[a, ? , 1 ]\n" },
+        .{ "[a, ? ]\n", "/1/b", "[a, {? , b: 1} ]\n" },
     };
     for (cases) |case| {
         var e = try yaml.Edit.init(gpa, case[0], .{});

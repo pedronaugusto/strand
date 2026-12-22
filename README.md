@@ -1,7 +1,8 @@
 # strand
 
 strand reads and writes Zig values as JSON (with JSONC and JSON5), JSON Lines, ZON, URL-encoded forms,
-CSV, CBOR, MessagePack, TOML, YAML, XML, INI and .env, through one mapping core that every format shares. Zig 0.17.1 is required.
+CSV, CBOR, MessagePack, TOML, YAML, XML, INI and .env, through one mapping core that every format shares,
+and reads and writes JSON-RPC 2.0's messages. Zig 0.17.1 is required.
 
 A value of any plain Zig type is parsed straight into that type, borrowed from
 the input, copied into an owner of its own, or put on an arena the caller holds,
@@ -25,7 +26,7 @@ git+https://github.com/pedronaugusto/strand`, then obtain the `strand` module th
 settings.
 
 The build exposes one module, `strand`, whose namespaces are `strand.core`,
-`strand.json`, `strand.jsonl`, `strand.zon`, `strand.urlencoded`, `strand.csv`,
+`strand.json`, `strand.jsonl`, `strand.jsonrpc`, `strand.zon`, `strand.urlencoded`, `strand.csv`,
 `strand.cbor`, `strand.msgpack`, `strand.toml`, `strand.yaml`, `strand.xml`, `strand.ini` and
 `strand.dotenv`. Zig analyses only what a program
 names, so a program that names only `strand.json` compiles no JSON Lines or
@@ -90,18 +91,31 @@ migrated as they are read, the last lines of a file read off its end, a follower
 over a file being appended to and one resumed from a checkpoint, a union that
 gained an arm, separated records, and a line protocol.
 
+Every format, JSON and its dialects among them, declares the same calls: `parse`, `parseOwned`,
+`parseLeaky` and `parseLeakySeeded`, each ending in a `ParseOptions` whose fields all have
+defaults, and `write` with its `WriteOptions` (JSONC has no writer: what is written is JSON).
+`ParseError(T)` and `WriteError(T)` name what reading and writing a `T` can fail with, for a
+function that passes them on.
+
+A write keeps what it needs in storage of its own, and a value that needs more, one of many
+map keys or deep nesting, takes it from `WriteOptions.gpa` and gives all of it back before the
+call returns; with none given, such a value is refused. TOML holds the whole document until it
+is written, so its `gpa` has no default, and the sorted profiles of CBOR and MessagePack carry
+the allocator they hold maps on.
+
 ## JSON
 
-`strand.json.parse(T, gpa, bytes, accept, options)` returns a `Parsed(T)` whose strings
+`strand.json.parse(T, gpa, bytes, options)` returns a `Parsed(T)` whose strings
 borrow from `bytes` where they need no unescaping: keep `bytes` alive and
 unchanged while the value is used. `parseOwned` copies everything and is
 independent of the input. `parseLeaky` puts the value on an arena the caller
 owns and resets. `deinit` an owner exactly once.
 
-What a parse accepts (`json.Accept`) is given at compile time, and what bounds it
-and where it reports (`json.ParseOptions`: `limits`, `diagnostics`) at run time;
-`.{}` is the default of each. Parsing is strict: an unknown field and a key given
-twice are refused unless `accept` says otherwise, every string must be UTF-8, and an integer is converted
+`json.ParseOptions` says what a parse accepts, what bounds it (`limits`) and where it
+reports (`diagnostics`), all at run time, and `.{}` is the default of each. Parsing is
+strict: an unknown field is refused unless `.ignore_unknown_fields = true`, a key given
+twice unless `.duplicates` keeps the `.first` or the `.last`, every string must be UTF-8,
+and an integer is converted
 from its decimal digits with no float in between, so a number that does not fit
 its type is refused rather than rounded. Ignored fields and `Raw` values are
 checked like the rest. The default limits are 16 MiB of input or output, 128
@@ -148,16 +162,30 @@ admit anything; a type that contains itself is written once, under `$defs`. A ty
 codec of its own declares `strand_json_schema`, since strand cannot know what the codec
 writes, and one that does not is refused when it is compiled.
 
-A reading can accept more than the strict default, each choice a field of
-`json.Accept` honoured by the one decode path: `.duplicates = .merge` reads a
-member given again into what the first left (`.first` and `.last` keep one;
-`null` leaves it to each type), `.names = .fold_case` matches a name exactly and then
-by case folding, `.nulls = .keep` lets `null` keep a value that has no null (a
-sequence or map emptied, a fresh value its type's zero), `.integers = .digits` takes
-an integer only as written as one, and `.invalid_unicode = .replace` reads a byte
-that is not UTF-8 and a lone surrogate escape as U+FFFD. Together, with unknown
-fields ignored, they read as Go's `encoding/json` reads into the matching Go type,
-held to Go 1.27 over 120 000 random documents. `json.parsePrefixLeaky` reads one
+A parse can accept more than the strict default. Three more fields of `ParseOptions` say
+so: `.names = .fold_case` matches a name exactly and then by case folding,
+`.integers = .digits` takes an integer only as written as one, and
+`.invalid_unicode = .replace` reads a byte that is not UTF-8 and a lone surrogate
+escape as U+FFFD. Two choices change which code is compiled, so they are given at
+compile time: `json.Reading(shape)` is the same namespace for another `json.Shape`.
+`.duplicates = .merge` reads a member given again into what the first left, and
+`.by_type` leaves it to each record's `strand.duplicates`, which no other JSON parse reads;
+such a reading's `ParseOptions` has no `duplicates`. `.nulls = .keep` lets `null` keep a
+value that has no null (a sequence or map emptied, a fresh value its type's zero).
+
+```zig
+// As Go's encoding/json reads into the matching Go type.
+const GoJson = strand.json.Reading(.{ .duplicates = .merge, .nulls = .keep });
+const go: GoJson.ParseOptions = .{
+    .ignore_unknown_fields = true,
+    .names = .fold_case,
+    .integers = .digits,
+    .invalid_unicode = .replace,
+};
+const value = try GoJson.parseLeaky(T, arena, bytes, go);
+```
+
+That reading is held to Go 1.27 over 120 000 random documents. `json.parsePrefixLeaky` reads one
 value off the front of its input and says where it ended, leaving the rest.
 
 A few fields can be read out of a large JSON value without parsing the rest.
@@ -247,32 +275,80 @@ std.debug.assert(std.mem.eql(u8, out.written(),
 
 ## JSON Lines
 
-`strand.jsonl.Reader(T, accept)` reads records off a `*std.Io.Reader`, each parsed
-as `json.parseLeaky` parses under `accept`. A record and its
+`strand.jsonl.Reader(T)` reads records off a `*std.Io.Reader`, each parsed
+as `json.parseLeaky` parses under `Options.parse`. A record and its
 value last until the next read: `keep` copies one into an owner of its own.
 Lines are numbered from 1 and placed by byte offset, `max_line_bytes` bounds each
 one (a longer line is consumed whole and refused, and reading carries on), a raw
 control byte marks a line as damaged, and `on_malformed = .skip` passes over bad
 lines while counting them. `lines.fault` says which line was refused last, why
 and where. `LineReader` is the same framing with nothing parsed, for a caller
-with its own reading of a line; `Decoder(T, accept)` is the same framing over chunks the
+with its own reading of a line; `Decoder(T)` is the same framing over chunks the
 caller pushes.
 
 `Writer(T)` writes one record a line and asks the destination to drain, and the
 file to sync, as often as its policies say: never, per record, per batch or every
-`n` records. A sync is [airlock](https://github.com/pedronaugusto/airlock)'s
+`n` records. `init` takes any `*std.Io.Writer`; `initFile` takes a file's writer and, in its
+`FileOptions`, the `sync` policy, which a writer with no file has no field for. A sync is
+[airlock](https://github.com/pedronaugusto/airlock)'s
 `syncFile` at level `.data`, and `Writer.reached` says what the last one reached;
-a failed sync stops the writer. A bounded writer refuses a record past its bound
-before any of it is written. Pretty records span lines, and an ASCII record
+a failed sync stops the writer. With `.bound = .{ .gpa = gpa, .max_line_bytes = n }` a
+writer refuses a record past `n` bytes before any of it is written, encoding each on memory
+it keeps until `deinit`. Pretty records span lines, and an ASCII record
 separator in front of every record (RFC 7464) makes a torn write visible to the
 reader.
 
-`Tail(T, accept)` reads a seekable file backwards, and `last(gpa, n)` hands back the last
-`n` records in one owner. `Follower(T, accept)` reads a file to its end and then as it
+`Tail(T)` reads a seekable file backwards, and `last(gpa, n)` hands back the last
+`n` records in one owner. `Follower(T)` reads a file to its end and then as it
 grows, on the `std.Io` each blocking call is given, follows a path across
 rotations through an `Opener`, and takes a checkpoint to resume from: the file's
 identity, the offset and the line number. `Versioned(T)` wraps a record as
 `{"v":2,"data":{...}}` and hands an older one to the type's `jsonlMigrate`.
+`jsonl.Reading(shape)` has the four readers over `json.Reading(shape)`.
+
+## JSON-RPC
+
+`strand.jsonrpc` reads and writes the messages of JSON-RPC 2.0, without I/O and without
+framing: a line, an HTTP body or an event is the transport's. `decode` tells a message
+apart as a request, a notification, a result or a failure and hands on `params`, `result`
+and an error's `data` as the bytes they were written as, checked as JSON, for a parse into
+the type they are. Nothing is allocated for a message with no escape in its strings; text
+and values point into the bytes given, or into the arena where an escape was undone.
+`decodeBatch` reads an array's elements each on its own.
+
+A message that is refused is `error.Malformed` where the bytes are not JSON and
+`error.Invalid` where they are and are no message, and `Diagnostics` holds what to answer
+it with: the code, the id when one could be read, and a reason. An id is a string or an
+integer; a null or fractional one is refused. `.version = .optional` also reads a message
+with no `jsonrpc` member, as some peers send, and still refuses one that says `"1.0"`.
+
+The writers take the structs `decode` gives, so what is read can be written back.
+`params`, `result` and `data` are written as given, and each must be one JSON value;
+`beginResult` and `endResult` go around a result written in place.
+
+```zig
+const jsonrpc = strand.jsonrpc;
+
+var why: jsonrpc.Diagnostics = .{};
+const message = jsonrpc.decode(arena, line, .{ .diagnostics = &why }) catch |err| switch (err) {
+    error.OutOfMemory => return err,
+    error.Malformed, error.Invalid => return jsonrpc.writeFailure(output, .{
+        .id = why.id,
+        .code = why.code,
+        .message = why.reason,
+        .data = null,
+    }, .{}),
+};
+switch (message) {
+    .request => |request| {
+        const sum = try add(arena, request.params);
+        try jsonrpc.beginResult(output, request.id, .{});
+        try strand.json.write(output, sum, .{});
+        try jsonrpc.endResult(output);
+    },
+    .notification, .result, .failure => {},
+}
+```
 
 ## ZON
 
@@ -428,9 +504,9 @@ takes what it asked for: a tag it did not ask for, `undefined` and a simple valu
 refused. `cbor.Value` holds any item with its distinctions (tags, simple values,
 `undefined`, keys of any kind); `cbor.Tagged(T, n)`, `cbor.Bignum` (tags 2 and 3),
 `cbor.DateTime` (tag 0) and `cbor.Epoch` (tag 1) ask for their tags by name.
-`.profile = .deterministic` writes RFC 8949's core deterministic encoding (map keys
-sorted by their encodings) and `.length_first` its length-first ordering, each on an
-allocator, refusing a key given twice.
+`.profile = .{ .deterministic = gpa }` writes RFC 8949's core deterministic encoding (map keys
+sorted by their encodings) and `.{ .length_first = gpa }` its length-first ordering, each
+holding a map on the allocator it carries until the map closes, and refusing a key given twice.
 
 ## MessagePack
 
@@ -445,8 +521,8 @@ reserved byte 0xc1 is refused, and a length past the input is refused before any
 is counted for it. `msgpack.Value` holds any value with its distinctions;
 `msgpack.Ext` any extension with its type and data, and `msgpack.Timestamp` the
 timestamp extension (type -1) in all three forms, nanoseconds checked.
-`.profile = .deterministic` sorts each map's entries by their encoded keys, on an
-allocator, and refuses a key given twice: strand's own profile, as MessagePack defines
+`.profile = .{ .deterministic = gpa }` sorts each map's entries by their encoded keys, on the
+allocator it carries, and refuses a key given twice: strand's own profile, as MessagePack defines
 none. A tuple of scalars is read and written with no allocation at all.
 
 ## TOML
@@ -854,6 +930,7 @@ and nonzero checks included.
 - It does not lock or own the supplied stream.
 - It does not open files except through a supplied `Opener`.
 - It does not index a log or seek to a line by number.
+- It sends no JSON-RPC message, frames none, and does not match an answer to its request.
 - It does not read pretty records backwards or decompress a stream.
 - It does not watch the filesystem or flush on a timer.
 - It reads no application type from a YAML tag, and does not merge YAML 1.1's `<<` keys.

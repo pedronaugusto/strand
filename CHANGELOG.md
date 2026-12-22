@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `json.parse`, `parseOwned`, `parseLeaky`, `parseLeakySeeded`, `parsePrefixLeaky`, `parseStdValue` and `json.Raw.parse` lose their `accept` argument; its fields are in `json.ParseOptions`, given at run time. `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true }, .{ .limits = l })` is `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true, .limits = l })`.
+- `json.Accept` is gone: `json.ParseOptions`, and `json.Reading` for what changes the code compiled. `.duplicates = .merge` is `json.Reading(.{ .duplicates = .merge })`, `.duplicates = null` is `json.Reading(.{ .duplicates = .by_type })` and `.nulls = .keep` is `json.Reading(.{ .nulls = .keep })`.
+- `json.ParseError(T, accept)` is `json.ParseError(T)`.
+- `json.jsonc` and `json.json5` parse functions lose `accept`; both now declare what every format does.
+- `jsonl.Reader`, `Tail`, `Follower` and `Decoder` take `T` alone; another shape is `jsonl.Reading(shape).Reader(T)`.
+- `jsonl.Writer.initBounded` is `init` with `.bound = .{ .gpa = gpa, .max_line_bytes = n }`.
+- `jsonl.Writer.initFileBounded` is `initFile` with `.writer.bound`; `initFile` takes `FileOptions`, whose `writer` is the `Options`.
+- `jsonl.Writer.Options.sync` is `FileOptions.sync`: only a writer over a file can be asked to sync.
+- `WriteOptions.scratch: []u8` (json, json5, zon, urlencoded, ini, dotenv, `jsonl.Writer`) is `gpa: ?Allocator`. A caller with a fixed buffer passes a `std.heap.FixedBufferAllocator`'s.
+- `WriteOptions.allocator` (toml, yaml, xml) is `gpa`; toml's has no default.
+- `cbor` and `msgpack` `WriteOptions.allocator` is gone: the sorted profiles carry it, `.profile = .{ .deterministic = gpa }`.
+- `core.acquireLeaky` takes `AcquisitionOptions` in place of `Limits`: `.{ .limits = limits }`.
+- `urlencoded.write` reports `error.OutOfMemory` where it has no memory for a value that needs some, and `error.AllocationLimit` only past `limits.allocation_bytes`; it was `AllocationLimit` for both.
+
+### Added
+
+- `strand.jsonrpc`: JSON-RPC 2.0's messages, read off their bytes and written, without I/O. `decode` tells a request, a notification, a result and a failure apart and hands on `params`, `result` and `data` as they were written; `decodeBatch` reads a batch's elements each on its own; `Diagnostics` holds the code and the id to answer a refused message with; the writers take the structs `decode` gives.
+- `json.Reading(shape)`, `json.jsonc.Reading(shape)`, `json.json5.Reading(shape)` and `jsonl.Reading(shape)`: the same namespace with members merged or left to each type's `strand.duplicates`, or with nulls kept.
+- Every format names what a parse and a write of a type can fail with, `ParseError(T)` and `WriteError(T)`; `csv.Writer(Row)` names `Error`.
+
+### Changed
+
+- A parse's options no longer select code: a program that reads one type under two sets of options compiles one parse of it.
+- `core.acquireLeaky` reads under the acceptance it is given and fills its diagnostics, as `core.acquire` does.
+- A write that needs memory past its own storage gives all of it back before it returns.
+
 ## [0.17.1] - 2026-12-22
 
 ### Changed

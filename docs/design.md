@@ -1,12 +1,12 @@
 # Serialization core and its formats
 
 Strand is one build module, `strand`, whose namespaces are `strand.core`,
-`strand.json` (JSONC, JSON5 and the JCS profile within it), `strand.jsonl`, `strand.zon`,
+`strand.json` (JSONC, JSON5 and the JCS profile within it), `strand.jsonl`, `strand.jsonrpc`, `strand.zon`,
 `strand.urlencoded`, `strand.csv`, `strand.cbor`, `strand.msgpack`, `strand.toml`,
 `strand.yaml`, `strand.xml`, `strand.ini` and `strand.dotenv`; the root names only those
-thirteen.
+fourteen.
 There is one API per thing: JSON is parsed and written by `strand.json` alone,
-and JSON Lines is framing around it, not a codec of its own. A separate build
+and JSON Lines is framing around it and JSON-RPC an envelope in it, not codecs of their own. A separate build
 module buys something only where it keeps dependencies from users who do not need
 that part, or keeps a part from linking something. Here it bought neither: the
 parts need the same two packages, aegis for the core's checked work and airlock
@@ -111,7 +111,8 @@ A missed target is fixed, or returned to the owner with workloads, numbers and a
 
 Bounds → semantic vocabulary/schema → mapping → ownership → core facade → JSON
 text primitives → JSON wire → JSON API/facade → JSONL schema and records →
-framing → streams → tail/follow → JSONL API/facade → root. ZON sits beside JSON
+framing → streams → tail/follow → JSONL API/facade → root. JSON-RPC's messages
+are one file on JSON's facade, beside JSONL. ZON sits beside JSON
 on the core, wire/syntax → ZON API/facade, and imports neither JSON nor JSONL.
 URL-encoded forms sit beside them too, text → wire → API/facade; they import
 JSON's number grammar alone, since a form's number is spelled as JSON spells one.
@@ -127,6 +128,23 @@ JSON's exact number kernels alone.
 Mapping consumes immediate events, including JSON number lexemes; it requires no
 DOM or token tape. JSONL framing shares its line/drain boundary decision between
 the pull reader and the push decoder, and both parse a record with `json`.
+
+## What every format declares
+
+Each format, JSONC, JSON5 and every `json.Reading` among them, declares `Format`,
+`capabilities`, `Parsed`, `ParseOptions`, `ParseError(T)` and the four parses (`parse`,
+`parseOwned`, `parseLeaky`, `parseLeakySeeded`), and either all three of `WriteOptions`,
+`WriteError(T)` and `write` or none: JSONC and a reading of JSON have none, since what is
+written for them is JSON. Every field of a `ParseOptions` has a default, and each has
+`limits`, `ignore_unknown_fields` and `diagnostics`. So code generic over a format needs no
+case for one: `format.parse(T, gpa, bytes, .{})` is a call of every one, and its errors are
+`format.ParseError(T)`. `src/format_contract_test.zig` holds every format of the root to it.
+
+A write's memory has one name, `gpa`. A streaming writer keeps its nesting and its open
+maps' keys inline and goes to `gpa` past that, giving all of it back before the call
+returns; null refuses a value that needs it. Where a write always needs memory the option
+says so by its type: TOML's `gpa` is no optional, and CBOR's and MessagePack's sorted
+profiles carry their allocator, so one cannot be asked for without it.
 
 ## JSON APIs and guarantees
 
@@ -147,11 +165,21 @@ integers. A type with `std.json`'s `jsonParse` or `jsonStringify` is refused whe
 it is compiled: its meaning belongs in a strand data codec, which every format
 then honours.
 
-`json.parseStdValue(gpa, bytes, accept, options)` is the explicit bounded standard
+A JSON parse takes one struct at run time, `ParseOptions`. What selects code is not in
+it: `core.Reading`, two values, says whether a record's members may merge and whether a
+null may keep a value, and a decoder is compiled for a type, a grammar and a reading.
+`json.Shape` is the choice of those two, given at compile time to `json.Reading(shape)`,
+which is the same namespace over another reading; no `ParseOptions` can ask for a path its
+decoder was compiled without, because no value of its fields says so. A shape that decides
+duplicates itself has a `ParseOptions` with no `duplicates` field. So all parses of one `T`
+in one shape share one decoder, the strict one by default, and the options are the
+context's, read where each is checked.
+
+`json.parseStdValue(gpa, bytes, options)` is the explicit bounded standard
 Value adapter. It keeps std's integer/float/number_string precision policies and
 moves the core arena into a stable `std.json.Parsed(std.json.Value)` owner.
 Use its `deinit`; managed arrays retain a valid arena allocator. `json.write`
-accepts standard Value with caller-supplied scratch. Automatic core derivation
+accepts standard Value, converted first on `WriteOptions.gpa`. Automatic core derivation
 continues to exclude allocator-bearing standard containers.
 
 `write` writes checked JSON, minified or indented, and can publish a prefix
@@ -159,7 +187,7 @@ before a sink, value or limit failure: output is staged in the writer's own
 unused buffer and published a stage at a time, so a value that fits there and
 fails leaves nothing, and a caller-owned output buffer provides transactional
 publication whatever the size. Output, escapes and Raw validation are charged.
-Scratch is caller-supplied; no global allocator is chosen.
+Memory past the writer's own storage is `WriteOptions.gpa`'s; no global allocator is chosen.
 `writeObjectOpen` leaves a struct's closing brace unwritten, for members the
 caller computes over the bytes so far.
 
@@ -300,8 +328,8 @@ into `Value` and typed shapes under drawn options and limits:
 ## JSON Lines on the core
 
 `jsonl.Reader` frames a line with `LineReader` and parses it with
-`json.parseLeaky` on its per-line arena, under the reader's `Accept` and
-`Options.parse`. A refused parse is
+`json.parseLeaky` on its per-line arena, under
+`Options.parse`; `jsonl.Reading(shape)` has the readers over `json.Reading(shape)`. A refused parse is
 `MalformedLine`, with the parse's error in `lines.fault.err` and its place found
 by parsing the line again with diagnostics on, so a good line pays nothing for
 them. A pretty record is parsed where it lies in the input's buffer when it can be
@@ -312,8 +340,10 @@ one owner and parses them there. `keep` on every reader is `core.clone`: checked
 bounded and owned.
 
 `jsonl.Writer` writes each record with `json.write` into the destination's unused
-buffer and publishes it whole; a bounded writer encodes into owned scratch and
-measures before publishing. `Versioned(T)` is a type with a data codec of its
+buffer and publishes it whole; one with a `bound` encodes on the bound's allocator and
+measures before publishing, and the bound carries that allocator, so a length cannot be
+asked for without memory to measure it in. A sync policy is `FileOptions`', which only
+`initFile` takes: a writer over any other destination has no sync to ask for. `Versioned(T)` is a type with a data codec of its
 own: `{"v":N,"data":...}`, the payload parsed straight into `T` when `v` comes
 first and is current, and otherwise held where it lies and read once `v` is known,
 by `T` or by the type's `jsonlMigrate` as an older shape.
@@ -327,6 +357,18 @@ cannot reinterpret a suffix as another record, including across calls. Recovery
 is capped independently of payload; zero is a zero-byte budget. Records expire
 at the next advancing call. `keep` acquires an independent owner. `finish`
 accepts, requires, or drops an unterminated final record according to policy.
+
+## JSON-RPC's messages
+
+`src/jsonrpc.zig` is the envelope of JSON-RPC 2.0 and nothing past it: no transport, no
+framing, and no client that matches answers to requests, since each peer needs its own. A
+message is read with `json.Members`, so what is not looked at is checked with the parser's
+grammar and limits and handed on as the bytes it was written as. The id is read before
+anything that can refuse the message, so a refusal names the request it answers. A null or
+fractional id is refused on purpose. A version that is there must be `"2.0"` whatever the
+options say; `.optional` only lets it be absent. The writers take the structs `decode`
+gives, and a fuzzed property holds that a message in any spelling, written and read again,
+is the same message.
 
 Checkpoints keep airlock's file identity, `{volume:u64,file:u128}`, with those
 field names and widths: a follower's checkpoint is a wire format.
@@ -409,11 +451,11 @@ JSON adds two of its text: `integers = .digits` takes an integer only as written
 (no fraction or exponent, a minus only for a signed type), and `invalid_unicode =
 .replace` reads a byte that begins no UTF-8 sequence and a surrogate escape without its
 pair as U+FFFD, in values, keys and passed-over values alike, a byte at a time as Go's
-decoder does; a `Raw` keeps its bytes as written. The choices are fixed when a parse is compiled (JSON's `Accept` is a comptime
-argument; the other formats read with the default): a record is compiled with only the
+decoder does; a `Raw` keeps its bytes as written. Two of the choices are fixed when a parse is compiled (JSON's `Shape`; the other formats
+read with the default): a record is compiled with only the
 paths its reading can take (`core.Reading`: members merged never, by each record's own
 policy, or always; nulls kept or not), so a strict reader carries no lenient copy, and
-readings that differ in no more share one decoder. Every choice costs a strict reading
+readings that differ in no more share one decoder. The rest are read at run time. Every choice costs a strict reading
 one predictable branch where it is checked; a string is rewritten only on the slow path
 an escape already takes. `json.parsePrefixLeaky` reads one value off the front of its
 input and says where it ended, as a stream decoder leaves the rest.
@@ -509,8 +551,8 @@ A writer holds a key past the call that gives it only as a copy: a key's bytes a
 caller's for that call alone, such as a character spelled on the stack or a custom
 codec's temporary. The streaming writers (JSON, ZON, INI, .env, YAML, XML) hold the keys
 of their open maps, kept to refuse one given twice, and a key whose value comes next, in
-`core/keys.zig`: 128 keys and 4 KiB of key bytes inline, past either in the write's
-scratch or allocator, `OutOfMemory` with none. Each open map's keys are the tree of
+`core/keys.zig`: 128 keys and 4 KiB of key bytes inline, past either on the write's
+`gpa`, `OutOfMemory` with none. Each open map's keys are the tree of
 `core/key_index.zig`, so a key costs its own bytes and not those of the keys before it, and
 a map as large as the reader takes is written. TOML's writer is not on it, by design: it
 builds the document as a tree in its arena and writes it once the root closes, so its keys
@@ -601,7 +643,7 @@ kernels), a boolean (`true` or `false`) or a unit (an empty value). A union tagg
 inside its record would need a value read twice, which flat pairs cannot be: such a
 type does not compile for this format.
 
-The encoder keeps the current path, percent-encoded, in a buffer of its own (scratch
+The encoder keeps the current path, percent-encoded, in a buffer of its own (on `gpa`
 past 4 KiB), and writes a pair for each value: `name=value`, members as
 `outer%5Binner%5D`, a sequence by repeating its name. A null, an empty sequence and a
 record of nothing write no pair and read back through their defaults; a sequence of
@@ -662,7 +704,7 @@ well-formed.
 The encoder writes preferred serialization: the shortest head for every argument, the
 shortest float that holds the value exactly, a NaN as half precision, definite lengths
 (the core always knows them). The deterministic profiles (4.2.1 bytewise, 4.2.3
-length-first) hold each map's encoded entries on an allocator until it closes, sort
+length-first) hold each map's encoded entries on the allocator the profile carries until it closes, sort
 them by their encoded keys (a tag's head is part of its key), refuse a key given twice,
 and write them out; nested maps are sorted inside out.
 
@@ -686,7 +728,7 @@ the shortest length header, fixext for 1, 2, 4, 8 and 16 bytes of extension data
 float is compared by its bits, so a negative zero, an infinity and a NaN's payload
 survive; a typed `f32` is float 32. A tag given to the encoder sets the extension type
 of the bytes written next; anything else after it is refused. The deterministic
-profile is strand's own: MessagePack defines none. It holds each map until it closes
+profile is strand's own: MessagePack defines none. It holds each map on the allocator it carries until it closes
 and writes its entries sorted by their encoded keys, bytewise, refusing a key given
 twice, with the shared map-sorting kernel CBOR's deterministic profiles use
 (`src/binary/sorted.zig`). That kernel is the only code the two binary formats share:
@@ -740,7 +782,7 @@ reader with four differences turned off: inline tables across lines and with a
 trailing comma, `\e` and `\xHH`, times without seconds; and it lets a lone carriage
 return stand in a multiline string, which 1.1 refuses.
 
-The encoder holds the document as a tree on the allocator the write is given, since a
+The encoder holds the document as a tree on `WriteOptions.gpa`, which has no default, since a
 table's values must come before the tables under it and a type's members come in
 declaration order, and writes it when the root closes: values as `key = value` lines,
 then each table under its header (one with no values of its own but tables under it is
@@ -829,7 +871,7 @@ shortest spelling that reads back as the same binary64, with a fraction or an
 exponent, or `.inf`, `-.inf`, `.nan`. A map's keys are checked for one given twice as
 the reader compares them. The writer allocates nothing unless a value nests past 64
 levels or its open maps hold past 128 keys or 4 KiB of key bytes; then it needs
-`WriteOptions.allocator`.
+`WriteOptions.gpa`.
 
 The evidence is yaml-test-suite (the data-2022-01-17 release, vendored at
 `testdata/corpus/yaml` with its MIT license): all 402 cases, each valid one read as its

@@ -457,7 +457,7 @@ test "TOML editing over toml-test: each member set to a table, each refused edit
     var tally: Tally = .{};
     for (toml_suite.v1_1) |case| if (case.json != null) try tableSet(case.name, case.toml, &tally);
     try expectNone(Toml, tally);
-    try std.testing.expect(tally.documents > 200 and tally.sets > 1000);
+    try std.testing.expect(tally.documents > 200 and tally.sets > 1300);
 }
 test "TOML editing over toml-test: each leaf set, each member removed" {
     var tally: Tally = .{};
@@ -475,7 +475,7 @@ test "YAML editing over yaml-test-suite: a member added to each collection" {
     var tally: Tally = .{};
     for (yaml_suite.cases) |case| if (!case.invalid) try additions(case.path, case.yaml, &tally);
     try expectNone(Yaml, tally);
-    try std.testing.expect(tally.adds > 200);
+    try std.testing.expect(tally.adds > 450);
 }
 test "JSONC editing over JSONTestSuite and yaml-test-suite's JSON: each leaf set, each member removed" {
     var tally: Tally = .{};

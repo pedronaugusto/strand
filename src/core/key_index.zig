@@ -116,7 +116,7 @@ test "names held, found again and told apart, however many" {
     defer arena.deinit();
     try std.testing.expectEqual(null, try names.get(&c, "0"));
     for (0..2000) |i| {
-        const name = try std.fmt.allocPrint(arena.allocator(), "{d}", .{i});
+        const name = try arena.allocator().print("{d}", .{i});
         try std.testing.expectEqual(null, try names.add(gpa, &c, name, i));
     }
     try std.testing.expectEqual(2000, names.count());

@@ -187,7 +187,7 @@ test "a map's key or section given twice is not written, as it would not read ba
     var back = try ini.parse(ini.Value, gpa, out.written(), .{});
     defer back.deinit();
     try std.testing.expectEqual(3, back.value.members.len);
-    // Past the 128th, a map's names are remembered in the scratch it is given.
+    // Past the 128th, a map's names are held on the allocator it is given.
     var many: [200]ini.Member = undefined;
     var names: [200][4]u8 = undefined;
     for (&many, &names, 0..) |*m, *name, i| {
@@ -196,11 +196,10 @@ test "a map's key or section given twice is not written, as it would not read ba
     }
     out.clearRetainingCapacity();
     try std.testing.expectError(error.OutOfMemory, ini.write(&out.writer, ini.Value{ .members = &many }, .{}));
-    var scratch: [4096]u8 = undefined;
     out.clearRetainingCapacity();
-    try ini.write(&out.writer, ini.Value{ .members = &many }, .{ .scratch = &scratch });
+    try ini.write(&out.writer, ini.Value{ .members = &many }, .{ .gpa = gpa });
     many[199].key = "k000";
-    try std.testing.expectError(error.DuplicateField, ini.write(&out.writer, ini.Value{ .members = &many }, .{ .scratch = &scratch }));
+    try std.testing.expectError(error.DuplicateField, ini.write(&out.writer, ini.Value{ .members = &many }, .{ .gpa = gpa }));
 }
 
 test "ini.Value written and read back, keys with no value where the dialect takes them" {

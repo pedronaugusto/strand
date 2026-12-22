@@ -54,10 +54,14 @@ fn Decode(comptime T: type) type {
         };
     };
 }
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T).Error || core.DecodeError;
+}
 fn acceptance(options: ParseOptions) core.Acceptance {
     return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T).Runner{ .dialect = .{} }))).error_union.error_set!Parsed(T) {
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "ini";
@@ -72,15 +76,15 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// section are its members, and each section a member that is a struct or a
 /// map of its keys. A value on one line is borrowed from `input`, which
 /// outlives the result; the result's `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T).Error!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "ini";
@@ -93,7 +97,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed))).Error!Decode(core.Seeded(@TypeOf(seed))).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "ini";
@@ -108,19 +112,25 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     dialect: Dialect = .{},
-    /// Scratch for a map's keys, or its sections, past 128 or 4 KiB of their
-    /// bytes, held to refuse one given twice (`OutOfMemory` where it runs
-    /// out).
-    scratch: []u8 = &.{},
+    /// What a write holds past its own storage; all of it is given back before
+    /// the call returns. With none, a value that needs it is refused
+    /// (`error.OutOfMemory`): a map of more than 128 keys or sections, or
+    /// 4 KiB of their bytes, held to refuse one given twice.
+    gpa: ?std.mem.Allocator = null,
 };
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
+    return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+}
 /// Streams `value`, a struct or a map, as an INI document: its members that
 /// hold a value first, then each struct or map member as a section. A sink
 /// failure may publish a prefix; write into a fixed or allocating writer
 /// first where nothing must reach the sink unless all of it does.
-pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(value, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
+pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     aegis.assert.invariant(options.dialect.valid(), valid_dialect);
-    var fixed: std.heap.FixedBufferAllocator = .init(options.scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
+    defer held.deinit();
+    var c = core.Context.init(held.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.dialect);

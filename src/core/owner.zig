@@ -76,10 +76,13 @@ fn CallbackError(comptime D: type) type {
 
 /// Caller-arena acquisition has no individual owner. Requests are charged per
 /// operation; failed scratch/result allocations remain until the caller resets.
-pub fn acquireLeaky(comptime T: type, arena: std.mem.Allocator, bytes: []const u8, limits: context.Limits, comptime decode: anytype) (context.DecodeError || CallbackError(@TypeOf(decode)))!T {
+/// `options` are `acquire`'s: the diagnostics are written during the call only.
+pub fn acquireLeaky(comptime T: type, arena: std.mem.Allocator, bytes: []const u8, options: AcquisitionOptions, comptime decode: anytype) (context.DecodeError || CallbackError(@TypeOf(decode)))!T {
     comptime descriptor.check(T, descriptor.schema_capabilities, true, .borrowed);
-    if (limit.exceeds(bytes.len, limits.input_bytes)) return error.InputLimit;
-    var c: context.Context = .init(arena, limits, .borrowed);
+    if (limit.exceeds(bytes.len, options.limits.input_bytes)) return error.InputLimit;
+    var c: context.Context = .init(arena, options.limits, .borrowed);
+    c.acceptance = options.acceptance;
+    c.diagnostics = options.diagnostics;
     return decode(&c, bytes);
 }
 /// An owner for `value`, which was built on `arena`: the owner takes the

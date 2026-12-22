@@ -658,7 +658,21 @@ test "S1 caller arena accounting failures publish no result and reset cleans ret
     try std.testing.checkAllAllocationFailures(std.testing.allocator, leakySweep, .{});
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectError(error.AllocationLimit, core.acquireLeaky(FactoryRecord, arena.allocator(), &.{ 6, 0, 0 }, .{ .allocation_bytes = .fromRaw(1) }, factoryDecode));
+    try std.testing.expectError(error.AllocationLimit, core.acquireLeaky(FactoryRecord, arena.allocator(), &.{ 6, 0, 0 }, .{ .limits = .{ .allocation_bytes = .fromRaw(1) } }, factoryDecode));
+}
+test "S1 a caller arena acquisition reads under its acceptance and fills its diagnostics" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // The record's own id, then a member no field names.
+    const input = [_]u8{ 6, 2, 3, 1, 'i', 2, 1, 3, 1, 'x', 2, 3, 0 };
+    try std.testing.expectEqual(@as(u8, 1), (try core.acquireLeaky(Record, arena.allocator(), &input, .{}, decodeRecord)).id);
+    var diagnostics: core.Diagnostics = .{};
+    try std.testing.expectError(error.UnknownField, core.acquireLeaky(Record, arena.allocator(), &input, .{
+        .acceptance = .{ .reject_unknown_fields = true },
+        .diagnostics = &diagnostics,
+    }, decodeRecord));
+    try std.testing.expectEqual(@as(usize, 1), diagnostics.path.len);
+    try std.testing.expect(diagnostics.offset != 0);
 }
 
 test "S1 nominal semantic wrappers retain unit newtype and fixed tuple distinctions" {

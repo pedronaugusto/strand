@@ -4,6 +4,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const airlock = @import("airlock");
 const core = @import("../core.zig");
+const limit = @import("../core/limit.zig");
 const json = @import("../json/api.zig");
 const json_buffer = @import("Buffer.zig");
 
@@ -44,6 +45,31 @@ const shared = struct {
         /// stream that is neither: one drain per `n` records, however
         /// they arrive.
         flush: Flush = .never,
+        /// Refuse a record past a length before any of it is written; null
+        /// streams.
+        ///
+        /// A bounded writer encodes each record once into memory of its own,
+        /// then hands those same bytes on if the JSON fits
+        /// `Bound.max_line_bytes`. An oversized record or a failed encoding
+        /// writes nothing to the destination and does not advance `count`.
+        /// The memory is reused from record to record until `deinit`.
+        bound: ?Bound = null,
+    };
+
+    /// See `Options.bound`.
+    pub const Bound = struct {
+        /// What a record is encoded on, asked for as records need it and
+        /// kept alive by the caller until the writer's `deinit`.
+        gpa: std.mem.Allocator,
+        /// The longest record accepted, its separator and terminator not
+        /// counted. The default is the readers' own.
+        max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
+    };
+
+    /// What a writer over a file is given: `initFile`'s.
+    pub const FileOptions = struct {
+        /// How records are encoded, bounded and drained, as `init` takes it.
+        writer: Options = .{},
         /// When the file is asked to put what it has been given onto the
         /// disk under it.
         ///
@@ -63,7 +89,7 @@ const shared = struct {
         /// | `.per_batch` | yes | yes, to the last batch | one sync per `writeAll`, so a batch of a thousand records pays once and risks losing the batch |
         /// | `.per_records` | yes | yes, to the last `n` | one sync per `n` records, whether they came one at a time or in batches: the cost divided by `n`, against losing up to `n` |
         ///
-        /// A sync drains first, whatever `flush` says: bytes still in
+        /// A sync drains first, whatever `Options.flush` says: bytes still in
         /// this program's buffer have not reached the file at all, so
         /// there would be nothing on it to sync.
         ///
@@ -94,10 +120,8 @@ const shared = struct {
         /// task of its own, and this package does not own one — a caller
         /// that has a task has `flush` and `sync` to call from it.
         ///
-        /// Only `initFile` and `initFileBounded` have a file to sync.
-        /// `init` and `initBounded` require `.never`, and a writer built by
-        /// hand without a file reports `error.SyncFailed` rather than
-        /// pretending.
+        /// A writer made with `init` has no file and so no such setting, and
+        /// its `sync` reports `error.SyncFailed` rather than pretending.
         ///
         /// What this does not cover is the directory entry: a file that
         /// is synced but whose directory is not may not be there under
@@ -123,7 +147,7 @@ const shared = struct {
         per_records: u64,
     };
 
-    /// How often the file is asked to sync. See `Options.sync`.
+    /// How often the file is asked to sync. See `FileOptions.sync`.
     pub const Sync = union(enum) {
         /// Nothing is synced. A crash of the machine may lose records a
         /// reader of the file had already seen.
@@ -152,14 +176,13 @@ const shared = struct {
 pub fn Writer(comptime T: type) type {
     return struct {
         /// The destination. Not owned: this writer never closes it, and
-        /// drains it only when `Options.flush` or `Options.sync` says to.
+        /// drains it only when `Options.flush` or `FileOptions.sync` says to.
         output: *std.Io.Writer,
-        /// The file under `output`, when made with `initFile` or
-        /// `initFileBounded`.
-        /// `null` otherwise, and a `sync` policy needs it: there is no way to
-        /// ask a `*std.Io.Writer` to put its bytes on a disk, because not
-        /// every one of them has a disk.
-        file: ?*std.Io.File.Writer = null,
+        /// The file under `output` and when it is synced, when made with
+        /// `initFile`. `null` otherwise: there is no way to ask a
+        /// `*std.Io.Writer` to put its bytes on a disk, because not every one
+        /// of them has a disk.
+        file: ?File = null,
         /// Read-only after `init`.
         options: Options,
         /// Owned record storage for a bounded writer; null for streaming.
@@ -167,7 +190,7 @@ pub fn Writer(comptime T: type) type {
         /// Records written so far.
         count: u64 = 0,
         /// Set once a sync has failed, after which this writer refuses every
-        /// record: see `Options.sync`. A failed sync is not a thing to try
+        /// record: see `FileOptions.sync`. A failed sync is not a thing to try
         /// again — the kernel may have dropped the error with the data, so a
         /// second call can come back clean over a log that lost a record —
         /// and it is not a thing to write past either, since what follows
@@ -192,6 +215,10 @@ pub fn Writer(comptime T: type) type {
         const Self = @This();
 
         pub const Options = shared.Options;
+
+        pub const Bound = shared.Bound;
+
+        pub const FileOptions = shared.FileOptions;
 
         pub const Flush = shared.Flush;
 
@@ -220,13 +247,9 @@ pub fn Writer(comptime T: type) type {
         /// A count of zero would fall due on every record and on none,
         /// depending on how the remainder is read; it is a mistake rather
         /// than a setting.
-        fn checkPolicies(options: Options) void {
-            switch (options.flush) {
-                .per_records => |n| aegis.assert.invariant(n > 0, "a flush every zero records is a mistake"),
-                else => {},
-            }
-            switch (options.sync) {
-                .per_records => |n| aegis.assert.invariant(n > 0, "a sync every zero records is a mistake"),
+        fn checkPolicy(policy: anytype, comptime mistake: []const u8) void {
+            switch (policy) {
+                .per_records => |n| aegis.assert.invariant(n > 0, mistake),
                 else => {},
             }
         }
@@ -235,46 +258,29 @@ pub fn Writer(comptime T: type) type {
         /// is the destination refusing the bytes), and `shared.Failure`.
         pub const Error = json.WriteError(T) || shared.Failure;
 
-        /// A writer over `output`. Writes nothing.
+        /// A writer over `output`, borrowed until this writer's last call.
+        /// Writes nothing and allocates nothing.
         ///
-        /// A writer made this way has no file, so `options.sync` must be
-        /// `.never`; `initFile` is the constructor that can sync.
+        /// A writer made this way has no file to sync; `initFile` is the
+        /// constructor that takes a `sync` policy.
         pub fn init(output: *std.Io.Writer, options: Options) Self {
-            aegis.assert.invariant(options.sync == .never, "a writer with no file cannot sync");
-            checkPolicies(options);
-            return .{ .output = output, .options = options };
+            checkPolicy(options.flush, "a flush every zero records is a mistake");
+            return .{
+                .output = output,
+                .options = options,
+                .scratch = if (options.bound) |bound| .init(bound) else null,
+            };
         }
 
         /// A writer over a file, which is what a `sync` policy needs. Writes
-        /// nothing.
+        /// nothing and allocates nothing.
         ///
         /// The file is still not owned: this writer never closes it, and
-        /// drains it only when `Options.flush` or `Options.sync` says to.
-        pub fn initFile(dest: *std.Io.File.Writer, options: Options) Self {
-            checkPolicies(options);
-            return .{ .output = &dest.interface, .file = dest, .options = options };
-        }
-
-        /// A bounded writer over `output`. Encodes each record once into
-        /// storage owned by this writer, then emits those same bytes if the
-        /// JSON payload fits `max_line_bytes`. The separator and terminator
-        /// do not count. An oversized record or failed encoding writes
-        /// nothing to the destination and does not advance `count`.
-        ///
-        /// Scratch grows as needed and is reused until `deinit`. The caller
-        /// keeps `gpa` alive until then. Construction allocates nothing.
-        /// Like `init`, this requires `options.sync = .never`.
-        pub fn initBounded(gpa: std.mem.Allocator, output: *std.Io.Writer, max_line_bytes: usize, options: Options) Self {
-            var self = init(output, options);
-            self.scratch = .init(gpa, max_line_bytes);
-            return self;
-        }
-
-        /// A bounded writer over a file, with the same record storage and
-        /// lifetime as `initBounded`, and the sync policies of `initFile`.
-        pub fn initFileBounded(gpa: std.mem.Allocator, dest: *std.Io.File.Writer, max_line_bytes: usize, options: Options) Self {
-            var self = initFile(dest, options);
-            self.scratch = .init(gpa, max_line_bytes);
+        /// drains it only when `Options.flush` or `FileOptions.sync` says to.
+        pub fn initFile(dest: *std.Io.File.Writer, options: FileOptions) Self {
+            checkPolicy(options.sync, "a sync every zero records is a mistake");
+            var self: Self = .init(&dest.interface, options.writer);
+            self.file = .{ .writer = dest, .sync = options.sync };
             return self;
         }
 
@@ -295,7 +301,7 @@ pub fn Writer(comptime T: type) type {
         /// suite is the proof. In `.pretty` the record spans lines by design.
         ///
         /// Nothing is flushed or synced unless `Options.flush` or
-        /// `Options.sync` says so; otherwise draining is the caller's to do,
+        /// `FileOptions.sync` says so; otherwise draining is the caller's to do,
         /// on the writer it owns.
         ///
         /// A record is built in the destination's unused buffer and published
@@ -317,7 +323,7 @@ pub fn Writer(comptime T: type) type {
                 json.write(&scratch.buffer.writer, value, self.encoding()) catch |err|
                     return if (err == error.WriteFailed) scratch.buffer.diagnose(error.WriteFailed) else err;
                 const bytes = scratch.buffer.writer.buffered();
-                if (bytes.len > scratch.max_line_bytes) return error.LineTooLong;
+                if (limit.exceeds(bytes.len, scratch.max_line_bytes)) return error.LineTooLong;
                 self.stage(&staged, bytes) catch |err| return self.failed(&staged, err);
             } else {
                 if (self.torn) out.writeByte('\n') catch |err| return self.failed(&staged, err);
@@ -329,7 +335,7 @@ pub fn Writer(comptime T: type) type {
             staged.commit();
             self.torn = false;
             self.count += 1;
-            if (self.due(self.options.sync)) return self.drainAndSync();
+            if (self.due(self.syncPolicy())) return self.drainAndSync();
             if (self.due(self.options.flush)) try self.flushOutput();
         }
 
@@ -362,8 +368,13 @@ pub fn Writer(comptime T: type) type {
         /// have been written and `count` says how many.
         pub fn writeAll(self: *Self, values: []const T) Error!void {
             for (values) |value| try self.write(value);
-            if (dueForBatch(self.options.sync)) return self.drainAndSync();
+            if (dueForBatch(self.syncPolicy())) return self.drainAndSync();
             if (dueForBatch(self.options.flush)) try self.flushOutput();
+        }
+
+        /// When the file is synced: never, where there is none.
+        fn syncPolicy(self: *const Self) Sync {
+            return if (self.file) |file| file.sync else .never;
         }
 
         /// How the value is asked to be written.
@@ -401,10 +412,10 @@ pub fn Writer(comptime T: type) type {
         }
 
         /// Drains the destination and puts what the file then holds onto the
-        /// disk under it, whatever `Options.sync` says.
+        /// disk under it, whatever `FileOptions.sync` says.
         ///
         /// The same one-off as `flush`, one level down, and it needs a file
-        /// for the same reason `Options.sync` does: `error.SyncFailed` when
+        /// for the same reason `FileOptions.sync` does: `error.SyncFailed` when
         /// this writer has none, and the writer takes no more records after
         /// a sync that failed.
         pub fn sync(self: *Self) Error!void {
@@ -417,14 +428,13 @@ pub fn Writer(comptime T: type) type {
         /// file that has not been given the bytes syncs nothing.
         fn drainAndSync(self: *Self) Error!void {
             try self.flushOutput();
-            const dest = self.file orelse return self.syncFault();
+            const dest = (self.file orelse return self.syncFault()).writer;
             self.reached = airlock.syncFile(dest.io, dest.file, .{ .level = .data }) catch return self.syncFault();
         }
 
-        /// The file constructors know the concrete writer behind `output`.
-        /// Calling its drain directly avoids two indirect calls on a
-        /// per-record flush; stream constructors retain the supplied writer's
-        /// own flush semantics.
+        /// `initFile` knows the concrete writer behind `output`. Calling its
+        /// drain directly avoids two indirect calls on a per-record flush;
+        /// `init` retains the supplied writer's own flush semantics.
         fn flushOutput(self: *Self) std.Io.Writer.Error!void {
             if (self.file != null) {
                 while (self.output.end != 0)
@@ -492,13 +502,19 @@ const Staged = struct {
     }
 };
 
+/// The file under a writer, borrowed, and when it is synced.
+const File = struct {
+    writer: *std.Io.File.Writer,
+    sync: shared.Sync,
+};
+
 // A bounded record keeps its bound beside the storage used to measure it.
 const RecordScratch = struct {
     buffer: json_buffer,
-    max_line_bytes: usize,
+    max_line_bytes: limit.Bytes,
 
-    fn init(gpa: std.mem.Allocator, max_line_bytes: usize) RecordScratch {
-        return .{ .buffer = .init(gpa), .max_line_bytes = max_line_bytes };
+    fn init(bound: shared.Bound) RecordScratch {
+        return .{ .buffer = .init(bound.gpa), .max_line_bytes = bound.max_line_bytes };
     }
 
     fn deinit(self: *RecordScratch) void {

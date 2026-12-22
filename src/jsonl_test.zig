@@ -1880,7 +1880,9 @@ test "a writer can be held to the bound its readers are held to" {
     // is written: the log is left where the record before it left it.
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    var log: jsonl.Writer(Event) = .initBounded(testing.allocator, &out.writer, bound, .{});
+    var log: jsonl.Writer(Event) = .init(&out.writer, .{
+        .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(bound) },
+    });
     defer log.deinit();
 
     try log.write(small);
@@ -1911,13 +1913,14 @@ test "the bound is on the record, whatever shape it is written in" {
 
     var minified: std.Io.Writer.Allocating = .init(testing.allocator);
     defer minified.deinit();
-    var lean: jsonl.Writer(Event) = .initBounded(testing.allocator, &minified.writer, 1 << 20, .{});
+    var lean: jsonl.Writer(Event) = .init(&minified.writer, .{ .bound = .{ .gpa = testing.allocator } });
     defer lean.deinit();
     try lean.write(event);
 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    var wide: jsonl.Writer(Event) = .initBounded(testing.allocator, &out.writer, minified.written().len, .{
+    var wide: jsonl.Writer(Event) = .init(&out.writer, .{
+        .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(minified.written().len) },
         .format = .pretty,
     });
     defer wide.deinit();
@@ -2328,33 +2331,24 @@ test "a sync that fails stops the writer, and nothing is synced after it" {
     try testing.expectEqual(@as(u32, 2), hooked.syncs());
 }
 
-test "a sync policy with no file to sync says so rather than pretending" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-
-    // `init` refuses this combination outright; a writer assembled by hand
-    // reports it on the first record rather than silently writing a log
-    // that is not as durable as it was asked to be.
-    var log: jsonl.Writer(Event) = .{
-        .output = &out.writer,
-        .file = null,
-        .options = .{ .sync = .per_record },
-    };
-    try testing.expectError(error.SyncFailed, log.write(.{ .kind = "one", .at = 1 }));
-    // The record itself was written; it is the durability that failed.
-    try testing.expectEqualStrings("{\"kind\":\"one\",\"at\":1,\"level\":\"info\",\"tags\":[],\"span\":{\"id\":0}}\n", out.written());
+test "only a file writer takes a sync policy" {
+    const Log = jsonl.Writer(Event);
+    // Asking a writer with no file for syncs does not compile: the setting
+    // is `initFile`'s alone.
+    try testing.expect(!@hasField(Log.Options, "sync"));
+    try testing.expect(@hasField(Log.FileOptions, "sync"));
+    try testing.expect(@typeInfo(@TypeOf(Log.init)).@"fn".param_types[1] == Log.Options);
+    try testing.expect(@typeInfo(@TypeOf(Log.initFile)).@"fn".param_types[1] == Log.FileOptions);
 }
 
 test "a writer whose sync has failed is not written to again" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
 
-    var log: jsonl.Writer(Event) = .{
-        .output = &out.writer,
-        .file = null,
-        .options = .{ .sync = .per_record },
-    };
-    try testing.expectError(error.SyncFailed, log.write(.{ .kind = "one", .at = 1 }));
+    // A sync asked for by hand fails where there is no file.
+    var log: jsonl.Writer(Event) = .init(&out.writer, .{});
+    try log.write(.{ .kind = "one", .at = 1 });
+    try testing.expectError(error.SyncFailed, log.sync());
     try testing.expect(log.sync_failed);
 
     // A log whose sync has failed is a log that is not what it was asked to
@@ -3049,14 +3043,16 @@ test "a separated writer bounds only its JSON payload" {
     for ([_]jsonl.Format{ .minified, .pretty }) |format| {
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
-        var writer: jsonl.Writer(struct {}) = .initBounded(testing.allocator, &out.writer, 2, .{
+        var writer: jsonl.Writer(struct {}) = .init(&out.writer, .{
+            .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(2) },
             .format = format,
             .record_separator = true,
         });
         defer writer.deinit();
         try writer.write(.{});
         try testing.expectEqualStrings("\x1e{}\n", out.written());
-        var tighter: jsonl.Writer(struct {}) = .initBounded(testing.allocator, &out.writer, 1, .{
+        var tighter: jsonl.Writer(struct {}) = .init(&out.writer, .{
+            .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(1) },
             .format = format,
             .record_separator = true,
         });
@@ -3105,7 +3101,8 @@ test "a bounded writer emits the encoding it measured once" {
             var output: std.Io.Writer.Allocating = .init(testing.allocator);
             defer output.deinit();
             var calls: usize = 0;
-            var writer: jsonl.Writer(Changing) = .initBounded(testing.allocator, &output.writer, 3, .{
+            var writer: jsonl.Writer(Changing) = .init(&output.writer, .{
+                .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(3) },
                 .format = format,
                 .record_separator = separated,
             });
@@ -3127,7 +3124,10 @@ test "bounded writer scratch survives allocation failures and reuses capacity" {
         fn run(allocator: std.mem.Allocator) !void {
             var output: std.Io.Writer.Allocating = .init(testing.allocator);
             defer output.deinit();
-            var writer: jsonl.Writer([]const u8) = .initBounded(allocator, &output.writer, 4096, .{ .record_separator = true });
+            var writer: jsonl.Writer([]const u8) = .init(&output.writer, .{
+                .bound = .{ .gpa = allocator, .max_line_bytes = .fromRaw(4096) },
+                .record_separator = true,
+            });
             defer writer.deinit();
             writer.write("x") catch |err| {
                 try testing.expectEqual(@as(usize, 0), output.written().len);
@@ -3151,7 +3151,9 @@ test "bounded writer scratch survives allocation failures and reuses capacity" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    var writer: jsonl.Writer([]const u8) = .initBounded(failing.allocator(), &output.writer, 64, .{});
+    var writer: jsonl.Writer([]const u8) = .init(&output.writer, .{
+        .bound = .{ .gpa = failing.allocator(), .max_line_bytes = .fromRaw(64) },
+    });
     defer writer.deinit();
     try testing.expectError(error.OutOfMemory, writer.write("first"));
     try testing.expectEqual(@as(usize, 0), output.written().len);
@@ -3174,13 +3176,18 @@ test "bounded writer keeps a codec's refusal distinct from allocation failure" {
     };
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    var writer: jsonl.Writer(Refusing) = .initBounded(testing.allocator, &output.writer, 64, .{ .record_separator = true });
+    var writer: jsonl.Writer(Refusing) = .init(&output.writer, .{
+        .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(64) },
+        .record_separator = true,
+    });
     defer writer.deinit();
     try testing.expectError(error.CustomRejected, writer.write(.{}));
     try testing.expectEqual(@as(usize, 0), output.written().len);
     try testing.expectEqual(@as(u64, 0), writer.count);
     var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
-    var starved: jsonl.Writer([]const u8) = .initBounded(failing.allocator(), &output.writer, 64, .{});
+    var starved: jsonl.Writer([]const u8) = .init(&output.writer, .{
+        .bound = .{ .gpa = failing.allocator(), .max_line_bytes = .fromRaw(64) },
+    });
     defer starved.deinit();
     try testing.expectError(error.OutOfMemory, starved.write("x"));
     try testing.expectEqual(@as(usize, 0), output.written().len);
@@ -3194,7 +3201,10 @@ test "bounded writer on a file preserves batch and sync policies" {
     defer file.close(io);
     var buffer: [128]u8 = undefined;
     var dest = file.writer(io, &buffer);
-    var writer: jsonl.Writer([]const u8) = .initFileBounded(testing.allocator, &dest, 3, .{ .sync = .per_batch });
+    var writer: jsonl.Writer([]const u8) = .initFile(&dest, .{
+        .writer = .{ .bound = .{ .gpa = testing.allocator, .max_line_bytes = .fromRaw(3) } },
+        .sync = .per_batch,
+    });
     defer writer.deinit();
     try testing.expectError(error.LineTooLong, writer.writeAll(&.{ "x", "too long", "y" }));
     try testing.expectEqual(@as(u64, 1), writer.count);
@@ -3351,6 +3361,7 @@ test "policy types are the same for every record type" {
         aegis.assert.invariant(jsonl.Reader(A) == jsonl.Reading(.{}).Reader(A), "The default shape's reader");
         aegis.assert.invariant(jsonl.Reader(A).NextError == jsonl.Reader(B).NextError, "Reader's errors");
         aegis.assert.invariant(jsonl.Writer(A).Options == jsonl.Writer(B).Options, "Writer's options");
+        aegis.assert.invariant(jsonl.Writer(A).FileOptions == jsonl.Writer(B).FileOptions, "Writer's options over a file");
         aegis.assert.invariant(jsonl.Tail(A).Options == jsonl.Tail(B).Options, "Tail's options");
         aegis.assert.invariant(jsonl.Follower(A).Options == jsonl.Follower(B).Options, "Follower's options");
         aegis.assert.invariant(jsonl.Follower(A).Checkpoint == jsonl.Follower(B).Checkpoint, "Follower's checkpoint");

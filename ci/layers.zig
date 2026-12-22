@@ -41,6 +41,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "JSON schema", .patterns = &.{"src/json/schema.zig"} },
     .{ .name = "JSON editing", .patterns = &.{"src/json/edit.zig"} },
     .{ .name = "JSON facade", .patterns = &.{"src/json.zig"} },
+    .{ .name = "JSON-RPC messages", .patterns = &.{"src/jsonrpc.zig"} },
     .{ .name = "JSONL schema", .patterns = &.{"src/jsonl/versioned.zig"} },
     .{ .name = "records", .patterns = &.{
         "src/jsonl/line.zig",

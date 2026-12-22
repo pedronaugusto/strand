@@ -1,8 +1,10 @@
 //! Strand serialization: the format-independent core, and JSON, JSON Lines,
-//! ZON, URL-encoded forms, CSV, CBOR, MessagePack, TOML, YAML, XML and INI on it.
+//! JSON-RPC messages, ZON, URL-encoded forms, CSV, CBOR, MessagePack, TOML,
+//! YAML, XML, INI and .env on it.
 pub const core = @import("core.zig");
 pub const json = @import("json.zig");
 pub const jsonl = @import("jsonl.zig");
+pub const jsonrpc = @import("jsonrpc.zig");
 pub const zon = @import("zon.zig");
 pub const urlencoded = @import("urlencoded.zig");
 pub const csv = @import("csv.zig");

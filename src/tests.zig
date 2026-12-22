@@ -31,7 +31,7 @@ test {
         _ = @import("core/key_index.zig");
         _ = @import("core/keys.zig");
     }
-    // JSON and its dialects.
+    // JSON and its dialects, and JSON-RPC's messages.
     if (comptime holds("json")) {
         _ = @import("json_test.zig");
         _ = @import("jsonc_test.zig");
@@ -39,6 +39,7 @@ test {
         _ = @import("testing/json_suite.zig");
         _ = @import("testing/json5_suite.zig");
         _ = @import("json/api.zig");
+        _ = @import("jsonrpc_test.zig");
     }
     // JSON read into shapes, with its options, off the tape and streamed alike.
     if (comptime holds("json-shapes")) {

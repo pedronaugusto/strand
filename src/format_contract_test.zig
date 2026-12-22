@@ -79,6 +79,7 @@ fn optional(comptime Options: type) bool {
 }
 
 test "every format declares the same shape" {
+    @setEvalBranchQuota(100_000);
     inline for (entries) |entry| {
         errdefer std.debug.print("in {s}\n", .{entry.name});
         const format = entry.format;
@@ -113,6 +114,7 @@ test "every format declares the same shape" {
 }
 
 test "every format of strand is held to the shape" {
+    @setEvalBranchQuota(100_000);
     inline for (@typeInfo(strand).@"struct".decl_names) |name| {
         errdefer std.debug.print("{s} is in neither list\n", .{name});
         try testing.expect(among(name, &others) or among(name, &entry_names));

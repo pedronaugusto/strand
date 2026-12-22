@@ -5,6 +5,7 @@ const limit = @import("limit.zig");
 const descriptor = @import("descriptor.zig");
 const ctx = @import("context.zig");
 const model = @import("model.zig");
+const key_index = @import("key_index.zig");
 const scalars = @import("scalars.zig");
 const xenoglyph = @import("xenoglyph");
 
@@ -222,31 +223,41 @@ fn MemberNames(comptime T: type) type {
     };
 }
 
-/// The keys of a record that matched no field, kept to refuse one given twice.
+/// The keys of a record that matched no field, kept to refuse one given twice: the first few
+/// compared one by one, and past them found by their hashes.
 const Ignored = struct {
-    inline_names: [8][]const u8 = undefined,
-    extra: [][]const u8 = &.{},
+    first: [8][]const u8 = undefined,
     len: usize = 0,
+    /// All of them, once there are more than `first` holds.
+    all: key_index.Names(void) = .{},
+
+    fn deinit(self: *Ignored, c: *ctx.Context) void {
+        self.all.deinit(c.allocator());
+    }
     fn add(self: *Ignored, c: *ctx.Context, name: []const u8) ctx.DecodeError!void {
-        for (0..self.len) |k| {
-            const prior = if (k < self.inline_names.len) self.inline_names[k] else self.extra[k - self.inline_names.len];
-            try c.chargeWork(@min(name.len, prior.len));
-            if (std.mem.eql(u8, name, prior)) return error.DuplicateField;
-        }
-        if (self.len < self.inline_names.len) {
-            self.inline_names[self.len] = name;
-        } else {
-            const k = self.len - self.inline_names.len;
-            if (k == self.extra.len) {
-                const grown = try c.alloc([]const u8, try ctx.Context.grownCapacity(self.extra.len, c.limits.container_items));
-                @memcpy(grown[0..k], self.extra);
-                self.extra = grown;
+        if (self.len < self.first.len) {
+            for (self.first[0..self.len]) |prior| {
+                try c.chargeWork(@min(name.len, prior.len));
+                if (std.mem.eql(u8, name, prior)) return error.DuplicateField;
             }
-            self.extra[k] = name;
+            self.first[self.len] = name;
+            self.len += 1;
+            return;
         }
-        self.len += 1;
+        if (self.all.count() == 0) for (self.first) |prior| {
+            _ = try indexed(void, &self.all, c, prior, {});
+        };
+        if (try indexed(void, &self.all, c, name, {}) != null) return error.DuplicateField;
     }
 };
+/// `name` held in `names` with `value`, its hash charged; what it has where it is there already.
+fn indexed(comptime V: type, names: *key_index.Names(V), c: *ctx.Context, name: []const u8, value: V) ctx.DecodeError!?*V {
+    try c.chargeWork(name.len + 1);
+    return names.add(c.allocator(), c, name, value) catch |err| switch (err) {
+        error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
+        else => |e| e,
+    };
+}
 
 /// Where a value lies in the input, to be replayed.
 const Region = struct { start: usize, end: usize };
@@ -1112,6 +1123,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             // A record's keys are checked here, not by the format: the known
             // ones by `given`, the ignored ones by name.
             var ignored: Ignored = .{};
+            defer ignored.deinit(self.context);
             var pairs: usize = 0;
             var hint: usize = 0;
             // The diagnostics an operation keeps are fixed for its length.
@@ -1450,6 +1462,8 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             const hint = if (prior.len == 0) self.cursor.opened() else null;
             var storage: []model.Pair(K, V) = &.{};
             var n: usize = 0;
+            var index: EntryIndex = .{};
+            defer index.names.deinit(self.cursor.context.allocator());
             if (prior.len != 0) {
                 storage = try self.alloc(model.Pair(K, V), prior.len);
                 try self.chargeWork(prior.len);
@@ -1460,7 +1474,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                 if (n >= policy.max_len) return error.LengthLimit;
                 if (n >= self.cursor.context.limits.container_items) return error.ItemLimit;
                 const key = try map.key(K);
-                if (unique) if (try self.entryOf(K, V, storage[0..n], key)) |entry| {
+                if (unique) if (try self.entryOf(K, V, storage[0..n], key, &index)) |entry| {
                     if (duplicates.? == .first) {
                         _ = try map.hold();
                     } else {
@@ -1481,8 +1495,20 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             try map.finish();
             return storage[0..n];
         }
-        /// The entry of `entries` whose key is `key`, each comparison charged.
-        fn entryOf(self: *Self, comptime K: type, comptime V: type, entries: []model.Pair(K, V), key: K) ctx.DecodeError!?*model.Pair(K, V) {
+        /// Where the first entry of each text key is, for the first `count` entries.
+        const EntryIndex = struct { names: key_index.Names(usize) = .{}, count: usize = 0 };
+        /// The entry of `entries` whose key is `key`, each comparison charged: text keys past
+        /// the first few are found by their hashes, in `index`.
+        fn entryOf(self: *Self, comptime K: type, comptime V: type, entries: []model.Pair(K, V), key: K, index: *EntryIndex) ctx.DecodeError!?*model.Pair(K, V) {
+            if (comptime K == []const u8) if (entries.len > key_index.few) {
+                const c = self.cursor.context;
+                while (index.count < entries.len) : (index.count += 1) {
+                    // Of entries read with one key, the first is the one found.
+                    _ = try indexed(usize, &index.names, c, entries[index.count].key, index.count);
+                }
+                try c.chargeWork(key.len + 1);
+                return if (try index.names.get(c, key)) |i| &entries[i] else null;
+            };
             for (entries) |*entry| {
                 try self.chargeWork(if (comptime @typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice) @min(key.len, entry.key.len) + 1 else 1);
                 if (descriptor.same(K, entry.key, key)) return entry;

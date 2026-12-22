@@ -278,14 +278,14 @@ pub fn unescapedLength(body: []const u8, unicode: Unicode) usize {
 
 /// The text a checked body spells, a byte at a time, with nothing unescaped
 /// anywhere but the escape being read.
-const Unescaped = struct {
+pub const Unescaped = struct {
     rest: []const u8,
     unicode: Unicode,
     pending: [4]u8 = undefined,
     len: usize = 0,
     at: usize = 0,
 
-    fn next(self: *Unescaped) ?u8 {
+    pub fn next(self: *Unescaped) ?u8 {
         while (self.at == self.len) {
             if (self.rest.len == 0) return null;
             self.at = 0;

@@ -956,3 +956,24 @@ test "a map's keys spelled on their serializer's stack are held past the call th
     output = std.Io.Writer.fixed(&buffer);
     try std.testing.expectError(error.DuplicateField, zon.write(&output, maps[1], .{}));
 }
+
+test "a map as wide as the item limit takes is read, in work that grows as it does" {
+    var texts: [2]std.Io.Writer.Allocating = @splat(.init(testing.allocator));
+    defer for (&texts) |*text| text.deinit();
+    for (&texts, [_]usize{ 1000, 10_000 }) |*text, n| {
+        try text.writer.writeAll(".{");
+        for (0..n) |i| try text.writer.print(" .k{d:0>7} = 1,", .{i});
+    }
+    const Map = core.Pairs([]const u8, u8);
+    for (&texts) |*text| try text.writer.writeAll(" }");
+    var few = try zon.parse(Map, testing.allocator, texts[0].written(), .{});
+    defer few.deinit();
+    var many = try zon.parse(Map, testing.allocator, texts[1].written(), .{});
+    defer many.deinit();
+    try testing.expectEqual(10_000, many.value.items.len);
+    try testing.expect(many.work_used < 15 * few.work_used);
+    // One given twice, by its other spelling, is refused among them all.
+    texts[1].shrinkRetainingCapacity(texts[1].written().len - 2);
+    try texts[1].writer.writeAll(" .@\"k0000000\" = 2 }");
+    try testing.expectError(error.DuplicateField, zon.parse(Map, testing.allocator, texts[1].written(), .{}));
+}

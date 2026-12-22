@@ -11,6 +11,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const limit = @import("../core/limit.zig");
 const decoding = @import("Decoder.zig");
 const strings = @import("text.zig");
@@ -269,9 +270,8 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
         frames: [128]Frame,
         extra: std.ArrayList(Frame),
         depth: usize,
-        keys: [128][]const u8,
-        extra_keys: std.ArrayList([]const u8),
-        key_count: usize,
+        /// The names of the objects open, to refuse one given twice.
+        names: key_index.OpenNames,
         accepting: Accepting,
         root_done: bool,
 
@@ -294,14 +294,13 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
             self.allocator = allocator;
             self.extra = .empty;
             self.depth = 0;
-            self.extra_keys = .empty;
-            self.key_count = 0;
+            self.names.init();
             self.accepting = accepting;
             self.root_done = false;
         }
         pub fn deinit(self: *Self) void {
             self.extra.deinit(self.allocator);
-            self.extra_keys.deinit(self.allocator);
+            self.names.deinit(self.allocator);
             self.* = undefined;
         }
 
@@ -415,7 +414,7 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
         }
         inline fn push(self: *Self, c: *core.Context, object: bool, check_keys: bool) Error!void {
             if (self.depth >= c.limits.depth) return error.DepthLimit;
-            const entry: Frame = .{ .object = object, .check_keys = check_keys, .state = .first, .key_start = self.key_count };
+            const entry: Frame = .{ .object = object, .check_keys = check_keys, .state = .first, .key_start = self.names.mark() };
             if (self.depth < self.frames.len) self.frames[self.depth] = entry else self.extra.append(self.allocator, entry) catch |err| return failed(c, err);
             self.depth += 1;
         }
@@ -423,8 +422,7 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
             const entry = self.frame().*;
             if (self.depth > self.frames.len) _ = self.extra.pop();
             self.depth -= 1;
-            self.key_count = entry.key_start;
-            self.extra_keys.shrinkRetainingCapacity(entry.key_start - @min(entry.key_start, self.keys.len));
+            self.names.reset(entry.key_start);
             if (self.depth == 0) self.root_done = true;
             self.took();
             return .end;
@@ -432,14 +430,10 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
         /// Refuses `name` where the object on top has it already, and else keeps
         /// it. Every name on a tape is unescaped, so the same text is the same bytes.
         fn remember(self: *Self, c: *core.Context, name: []const u8) Error!void {
-            const from = self.frame().key_start;
-            for (from..self.key_count) |i| {
-                const prior = if (i < self.keys.len) self.keys[i] else self.extra_keys.items[i - self.keys.len];
-                try c.chargeWork(@max(name.len, prior.len));
-                if (std.mem.eql(u8, name, prior)) return error.DuplicateField;
-            }
-            if (self.key_count < self.keys.len) self.keys[self.key_count] = name else self.extra_keys.append(self.allocator, name) catch |err| return failed(c, err);
-            self.key_count += 1;
+            self.names.add(self.allocator, c, self.frame().key_start, name, key_index.Bytes{}) catch |err| return switch (err) {
+                error.OutOfMemory => failed(c, err),
+                else => |e| e,
+            };
         }
         /// Whether a closing word follows a comma, as a JSONC or JSON5
         /// container's last comma does.

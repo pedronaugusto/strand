@@ -8,6 +8,7 @@
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const number = @import("number.zig");
 const text = @import("text.zig");
 pub const Format = enum { zon };
@@ -37,9 +38,8 @@ allocator: std.mem.Allocator,
 frames: [128]Frame,
 extra: std.ArrayList(Frame),
 depth: usize,
-keys: [128][]const u8,
-extra_keys: std.ArrayList([]const u8),
-key_count: usize,
+/// The names of the objects open, to refuse one given twice.
+names: key_index.OpenNames,
 // an event read ahead and owed to the next call (a unit or an end), not a state the decoder moves through
 pending: Pending,
 /// Where the last token ended, before the trivia after it.
@@ -62,15 +62,14 @@ fn begin(self: *Self, bytes: []const u8, at: usize, allocator: std.mem.Allocator
     self.allocator = allocator;
     self.extra = .empty;
     self.depth = 0;
-    self.extra_keys = .empty;
-    self.key_count = 0;
+    self.names.init();
     self.pending = .none;
     self.last_end = 0;
     self.root_done = false;
 }
 pub fn deinit(self: *Self) void {
     self.extra.deinit(self.allocator);
-    self.extra_keys.deinit(self.allocator);
+    self.names.deinit(self.allocator);
     self.* = undefined;
 }
 /// Where the next token begins, past the whitespace and comments before it.
@@ -102,7 +101,7 @@ fn frame(self: *Self) *Frame {
 }
 fn push(self: *Self, c: *core.Context, kind: Kind, state: State) Error!void {
     if (self.depth >= c.limits.depth) return error.DepthLimit;
-    const entry: Frame = .{ .kind = kind, .state = state, .key_start = self.key_count };
+    const entry: Frame = .{ .kind = kind, .state = state, .key_start = self.names.mark() };
     if (self.depth < self.frames.len) self.frames[self.depth] = entry else self.extra.append(self.allocator, entry) catch |err| return failure(c, err);
     self.depth += 1;
 }
@@ -110,20 +109,15 @@ fn pop(self: *Self) void {
     const entry = self.frame().*;
     if (self.depth > self.frames.len) _ = self.extra.pop();
     self.depth -= 1;
-    self.key_count = entry.key_start;
-    self.extra_keys.shrinkRetainingCapacity(entry.key_start - @min(entry.key_start, self.keys.len));
+    self.names.reset(entry.key_start);
     if (self.depth == 0) self.root_done = true;
 }
 /// A field name may be given once in a struct, whether or not anyone asks for it.
 fn remember(self: *Self, c: *core.Context, name: []const u8) Error!void {
-    const from = self.frame().key_start;
-    for (from..self.key_count) |i| {
-        const prior = if (i < self.keys.len) self.keys[i] else self.extra_keys.items[i - self.keys.len];
-        try c.chargeWork(@min(name.len, prior.len));
-        if (std.mem.eql(u8, name, prior)) return error.DuplicateField;
-    }
-    if (self.key_count < self.keys.len) self.keys[self.key_count] = name else self.extra_keys.append(self.allocator, name) catch |err| return failure(c, err);
-    self.key_count += 1;
+    self.names.add(self.allocator, c, self.frame().key_start, name, key_index.Bytes{}) catch |err| return switch (err) {
+        error.OutOfMemory => failure(c, err),
+        else => |e| e,
+    };
 }
 
 /// The byte at the cursor, after whitespace and comments.

@@ -496,7 +496,10 @@ Keys looked for among those before are found by `core/key_index.zig`, a digital 
 tree on their hashes: keys of different hashes part within 64 steps however the hashes
 fall, and keys of one hash are compared, each comparison charged by its bytes. A hash
 table would let input choose keys that probe each other's slots, uncharged, since strand
-has no random seed to hash with.
+has no random seed to hash with. The readers of JSON and ZON hold the names of their open
+objects in its `OpenNames`, 128 of them inline: an object's first 16 are compared one by one,
+which costs less than hashing them, and past those they are found by the tree. A name with an
+escape in it is hashed as the text it spells.
 
 A writer holds a key past the call that gives it only as a copy: a key's bytes are its
 caller's for that call alone, such as a character spelled on the stack or a custom

@@ -107,6 +107,147 @@ pub fn Names(comptime Value: type) type {
     };
 }
 
+/// How many names a map has before they are found by their hashes: fewer are compared one by
+/// one, which costs less than hashing them.
+pub const few = 16;
+
+/// The names of the maps a reader has open, one map's after another's, each map's told apart.
+/// The slices are the caller's, and outlive the map. The first `held` are held inline.
+pub const OpenNames = struct {
+    names: [held][]const u8,
+    /// Set for a map's names once it has more than `few`, all of them at once.
+    links: [held]Link,
+    more: std.ArrayList(Entry),
+    count: usize,
+
+    const held = 128;
+    const Entry = struct { name: []const u8, link: Link };
+
+    /// Starts `open` where it lies: its arrays are kilobytes a struct literal would build
+    /// elsewhere and copy.
+    pub fn init(open: *OpenNames) void {
+        open.more = .empty;
+        open.count = 0;
+    }
+    pub fn deinit(open: *OpenNames, allocator: std.mem.Allocator) void {
+        open.more.deinit(allocator);
+        open.* = undefined;
+    }
+    /// How many names are held: what a map opened now passes to `add` as `from`, and to
+    /// `reset` when it ends.
+    pub fn mark(open: *const OpenNames) usize {
+        return open.count;
+    }
+    /// Forgets the names from `to` on: the mark a map took when it opened.
+    pub fn reset(open: *OpenNames, to: usize) void {
+        open.count = to;
+        open.more.shrinkRetainingCapacity(to - @min(to, held));
+    }
+
+    /// Holds `name` for the map whose names start at `from`: `error.DuplicateField` when that
+    /// map holds it already. `spelling.same(a, b)` is whether two names are one, and
+    /// `spelling.hash(name)` a hash that names which are one share.
+    pub fn add(open: *OpenNames, allocator: std.mem.Allocator, c: *Context, from: usize, name: []const u8, spelling: anytype) error{ WorkLimit, ItemLimit, DuplicateField, OutOfMemory }!void {
+        const before = open.count - from;
+        if (before < few) {
+            for (from..open.count) |i| {
+                const prior = open.at(i);
+                try c.chargeWork(@max(name.len, prior.len));
+                if (spelling.same(name, prior)) return error.DuplicateField;
+            }
+            return open.keep(allocator, name, undefined);
+        }
+        if (open.count >= none) return error.ItemLimit;
+        const root: u32 = @intCast(from); // safe: at most `count`, which is below `none`
+        if (before == few) for (from..open.count) |i| {
+            const prior = open.at(i);
+            try c.chargeWork(prior.len + 1);
+            open.linkOf(i).* = .{ .hash = spelling.hash(prior) };
+            if (i != from) try open.place(c, root, i, prior, open.linkOf(i).hash, spelling);
+        };
+        try c.chargeWork(name.len + 1);
+        const hash = spelling.hash(name);
+        // Its place names it by its position, so there is room for it before it has one.
+        if (open.count >= held) try open.more.ensureUnusedCapacity(allocator, 1);
+        try open.place(c, root, open.count, name, hash, spelling);
+        try open.keep(allocator, name, .{ .hash = hash });
+    }
+
+    /// Puts name `i` below the one it goes under, among those of the map from `root`.
+    fn place(open: *OpenNames, c: *Context, root: u32, i: usize, name: []const u8, hash: u64, spelling: anytype) error{ WorkLimit, DuplicateField }!void {
+        const sought: Sought(@TypeOf(spelling)) = .{ .open = open, .c = c, .name = name, .spelling = spelling };
+        switch (try find(sought, root, hash)) {
+            .found => return error.DuplicateField,
+            .free => |free| open.linkOf(free.at).below[free.side] = @intCast(i), // safe: at most `count`, which is below `none`
+        }
+    }
+    fn keep(open: *OpenNames, allocator: std.mem.Allocator, name: []const u8, link: Link) error{OutOfMemory}!void {
+        if (open.count < held) {
+            open.names[open.count] = name;
+            open.links[open.count] = link;
+        } else try open.more.append(allocator, .{ .name = name, .link = link });
+        open.count += 1;
+    }
+    fn at(open: *const OpenNames, i: usize) []const u8 {
+        return if (i < held) open.names[i] else open.more.items[i - held].name;
+    }
+    fn linkOf(open: *OpenNames, i: usize) *Link {
+        return if (i < held) &open.links[i] else &open.more.items[i - held].link;
+    }
+    fn Sought(comptime Spelling: type) type {
+        return struct {
+            open: *OpenNames,
+            c: *Context,
+            name: []const u8,
+            spelling: Spelling,
+
+            pub fn link(sought: @This(), i: u32) Link {
+                return sought.open.linkOf(i).*;
+            }
+            pub fn same(sought: @This(), i: u32) error{WorkLimit}!bool {
+                const prior = sought.open.at(i);
+                try sought.c.chargeWork(@max(prior.len, sought.name.len) + 1);
+                return sought.spelling.same(sought.name, prior);
+            }
+        };
+    }
+};
+/// Names that are one where their bytes are the same.
+pub const Bytes = struct {
+    pub fn hash(_: Bytes, name: []const u8) u64 {
+        return std.hash.Wyhash.hash(0, name);
+    }
+    pub fn same(_: Bytes, a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+};
+
+test "the names of open maps are told apart, each map's its own, across few and many" {
+    const gpa = std.testing.allocator;
+    var c: Context = .init(gpa, .{}, .borrowed);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var names: [300][]const u8 = undefined;
+    for (&names, 0..) |*name, i| name.* = try arena.allocator().print("{d}", .{i});
+    var open: OpenNames = undefined;
+    open.init();
+    defer open.deinit(gpa);
+    // A map of each size inside one of each size: past `few`, and past what is held inline.
+    for ([_]usize{ 0, 1, few - 1, few, few + 1, 120, 140 }) |outer| {
+        const from = open.mark();
+        for (names[0..outer]) |name| try open.add(gpa, &c, from, name, Bytes{});
+        for ([_]usize{ 1, few, few + 1, 200 }) |inner| {
+            const start = open.mark();
+            for (names[0..inner]) |name| try open.add(gpa, &c, start, name, Bytes{});
+            for (names[0..inner]) |name| try std.testing.expectError(error.DuplicateField, open.add(gpa, &c, start, name, Bytes{}));
+            open.reset(start);
+        }
+        for (names[outer..]) |name| try open.add(gpa, &c, from, name, Bytes{});
+        for (names) |name| try std.testing.expectError(error.DuplicateField, open.add(gpa, &c, from, name, Bytes{}));
+        open.reset(from);
+    }
+}
+
 test "names held, found again and told apart, however many" {
     const gpa = std.testing.allocator;
     var c: Context = .init(gpa, .{}, .borrowed);

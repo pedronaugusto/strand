@@ -6,6 +6,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
+const key_index = @import("../core/key_index.zig");
 const numbers = @import("number.zig");
 const strings = @import("text.zig");
 const json5_tokens = @import("json5.zig");
@@ -64,9 +65,8 @@ pub fn Dialect(comptime grammar: Grammar) type {
         frames: [128]Frame,
         extra: std.ArrayList(Frame),
         depth: usize,
-        keys: [128][]const u8,
-        extra_keys: std.ArrayList([]const u8),
-        key_count: usize,
+        /// The names of the objects open, to refuse one given twice.
+        names: key_index.OpenNames,
         /// What the reading accepts of the text: whether an object's keys are
         /// checked for one given twice, and what text that is not Unicode is.
         accepting: Accepting,
@@ -106,8 +106,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
             self.allocator = allocator;
             self.extra = .empty;
             self.depth = 0;
-            self.extra_keys = .empty;
-            self.key_count = 0;
+            self.names.init();
             self.accepting = accepting;
             self.root_done = false;
             self.checking = false;
@@ -115,7 +114,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
         }
         pub fn deinit(self: *Self) void {
             self.extra.deinit(self.allocator);
-            self.extra_keys.deinit(self.allocator);
+            self.names.deinit(self.allocator);
             self.* = undefined;
         }
         /// Where the next token begins, or the comma before it.
@@ -202,7 +201,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
         }
         inline fn push(self: *Self, c: *core.Context, object: bool, check_keys: bool) Error!void {
             if (self.depth >= c.limits.depth) return error.DepthLimit;
-            const entry: Frame = .{ .object = object, .check_keys = check_keys, .state = .first, .key_start = self.key_count };
+            const entry: Frame = .{ .object = object, .check_keys = check_keys, .state = .first, .key_start = self.names.mark() };
             if (self.depth < self.frames.len) self.frames[self.depth] = entry else self.extra.append(self.allocator, entry) catch |err| return failure(c, err);
             self.depth += 1;
         }
@@ -215,8 +214,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
             const entry = self.frame().*;
             if (self.depth > self.frames.len) _ = self.extra.pop();
             self.depth -= 1;
-            self.key_count = entry.key_start;
-            self.extra_keys.shrinkRetainingCapacity(entry.key_start - @min(entry.key_start, self.keys.len));
+            self.names.reset(entry.key_start);
             if (self.depth == 0) self.root_done = true;
             self.finish(self.at + 1);
             return .end;
@@ -225,25 +223,49 @@ pub fn Dialect(comptime grammar: Grammar) type {
         /// it. `written`: whether its names are as written, escapes and all, as
         /// a value passed over or checked has them, and not unescaped.
         fn remember(self: *Self, c: *core.Context, name: []const u8, written: bool) Error!void {
-            const from = self.frame().key_start;
-            for (from..self.key_count) |i| {
-                const prior = if (i < self.keys.len) self.keys[i] else self.extra_keys.items[i - self.keys.len];
-                try c.chargeWork(@max(name.len, prior.len));
-                const same = if (written) self.sameName(name, prior) else std.mem.eql(u8, name, prior);
-                if (same) return error.DuplicateField;
+            const kept = if (written)
+                self.names.add(self.allocator, c, self.frame().key_start, name, Written{ .unicode = self.accepting.unicode })
+            else
+                self.names.add(self.allocator, c, self.frame().key_start, name, key_index.Bytes{});
+            kept catch |err| return switch (err) {
+                error.OutOfMemory => failure(c, err),
+                else => |e| e,
+            };
+        }
+        /// Names as written, which are one where they spell the same text.
+        const Written = struct {
+            unicode: strings.Unicode,
+
+            /// Different bytes spell different text unless an escape is in one, or
+            /// under `.replace` a byte that is not UTF-8.
+            pub fn same(w: Written, a: []const u8, b: []const u8) bool {
+                if (std.mem.eql(u8, a, b)) return true;
+                if (w.plain(a) and w.plain(b)) return false;
+                return if (json5) json5_tokens.sameText(a, b, w.unicode) else strings.sameText(a, b, w.unicode);
             }
-            if (self.key_count < self.keys.len) self.keys[self.key_count] = name else self.extra_keys.append(self.allocator, name) catch |err| return failure(c, err);
-            self.key_count += 1;
-        }
-        /// Whether two names as written spell the same text: different bytes
-        /// spell different text unless an escape is in one, or under `.replace`
-        /// a byte that is not UTF-8.
-        fn sameName(self: *const Self, a: []const u8, b: []const u8) bool {
-            if (std.mem.eql(u8, a, b)) return true;
-            const unicode = self.accepting.unicode;
-            if (unicode == .refuse and std.mem.findScalar(u8, a, '\\') == null and std.mem.findScalar(u8, b, '\\') == null) return false;
-            return if (json5) json5_tokens.sameText(a, b, unicode) else strings.sameText(a, b, unicode);
-        }
+            /// The hash of the text a name spells.
+            pub fn hash(w: Written, name: []const u8) u64 {
+                if (w.plain(name)) return std.hash.Wyhash.hash(0, name);
+                const Unescaped = if (json5) json5_tokens.Unescaped else strings.Unescaped;
+                var spelled: Unescaped = .{ .rest = name, .unicode = w.unicode };
+                var h: std.hash.Wyhash = .init(0);
+                var buffer: [64]u8 = undefined;
+                var n: usize = 0;
+                while (spelled.next()) |b| {
+                    buffer[n] = b;
+                    n += 1;
+                    if (n < buffer.len) continue;
+                    h.update(&buffer);
+                    n = 0;
+                }
+                h.update(buffer[0..n]);
+                return h.final();
+            }
+            /// Whether a name is certain to spell its own bytes.
+            fn plain(w: Written, name: []const u8) bool {
+                return w.unicode == .refuse and std.mem.findScalar(u8, name, '\\') == null;
+            }
+        };
         inline fn byte(self: *const Self) Error!u8 {
             return if (self.at < self.input.len) self.input[self.at] else error.SyntaxError;
         }

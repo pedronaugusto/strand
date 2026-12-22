@@ -7,6 +7,7 @@ const std = @import("std");
 const shakedown = @import("shakedown");
 const core = @import("core.zig");
 const json = @import("json.zig");
+const api = @import("json/api.zig");
 
 const testing = std.testing;
 
@@ -293,4 +294,86 @@ test "fuzz: any bytes are read or refused under every reading choice" {
     };
     for (examples) |example| try property.holds(example);
     try shakedown.check(testing.allocator, {}, property.body, .{});
+}
+
+/// An object of `n` members, and `again` after them.
+fn wide(a: std.mem.Allocator, n: usize, again: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    try out.writer.writeAll("{");
+    for (0..n) |i| try out.writer.print("{s}\"k{d:0>7}\":1", .{ if (i == 0) "" else ",", i });
+    try out.writer.print("{s}}}", .{again});
+    return out.written();
+}
+
+test "an object as wide as the item limit takes is read, in work that grows as it does" {
+    const Known = struct { a: u8 = 0 };
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const narrow = try wide(a, 1000, "");
+    const text = try wide(a, 10_000, "");
+    inline for ([_]json.Accept{ .{}, .{ .duplicates = .first }, .{ .duplicates = .last }, .{ .duplicates = .merge } }) |accept| {
+        var few = try json.parse(json.Value, testing.allocator, narrow, accept, .{});
+        defer few.deinit();
+        var many = try json.parse(json.Value, testing.allocator, text, accept, .{});
+        defer many.deinit();
+        try testing.expectEqual(10_000, many.value.object.len);
+        try testing.expectEqualStrings("k0009999", many.value.object[9999].key);
+        // Ten times the members: about ten times the work, where it was a hundred.
+        try testing.expect(many.work_used < 15 * few.work_used);
+    }
+    // Members of a record that no field names, read past.
+    var few = try json.parse(Known, testing.allocator, narrow, .{ .ignore_unknown_fields = true }, .{});
+    defer few.deinit();
+    var many = try json.parse(Known, testing.allocator, text, .{ .ignore_unknown_fields = true }, .{});
+    defer many.deinit();
+    try testing.expect(many.work_used < 15 * few.work_used);
+    // An object passed over whole, and one checked as it is written.
+    const inside = try std.mem.concat(a, u8, &.{ "{\"x\":", text, "}" });
+    inline for (.{ .stream, .tape }) |backend| {
+        _ = try api.parseLeakyWith(Known, .json, backend, a, inside, .{ .ignore_unknown_fields = true }, .{});
+        _ = try api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{});
+        _ = try api.parseLeakyWith(struct { x: json.Raw }, .json, backend, a, inside, .{}, .{});
+    }
+}
+
+test "a member given twice is refused among any number, however it is spelled" {
+    const Known = struct { a: u8 = 0 };
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const passed: json.Accept = .{ .ignore_unknown_fields = true };
+    const replacing: json.Accept = .{ .ignore_unknown_fields = true, .invalid_unicode = .replace };
+    // Each side of where names are found by their hashes, and of what is held inline.
+    for ([_]usize{ 1, 8, 9, 15, 16, 17, 18, 128, 129, 300 }) |n| {
+        const last = try a.print("k{d:0>7}", .{n - 1});
+        for ([_][]const u8{
+            ",\"k0000000\":2",
+            ",\"\\u006b0000000\":2",
+            try a.print(",\"{s}\":2", .{last}),
+            try a.print(",\"\\u006b{s}\":2", .{last[1..]}),
+            // Two that come after them all.
+            ",\"\\u0061\":1,\"a\":2",
+        }) |again| {
+            const text = try wide(a, n, again);
+            const inside = try std.mem.concat(a, u8, &.{ "{\"x\":", text, "}" });
+            inline for (.{ .stream, .tape }) |backend| {
+                try testing.expectError(error.DuplicateField, api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{}));
+                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, inside, passed, .{}));
+                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, inside, replacing, .{}));
+                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json5, backend, a, inside, passed, .{}));
+            }
+        }
+        const replaced = try std.mem.concat(a, u8, &.{ "{\"x\":", try wide(a, n, ",\"\xff\":1,\"\\ufffd\":2"), "}" });
+        inline for (.{ .stream, .tape }) |backend| {
+            try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, replaced, replacing, .{}));
+            _ = try api.parseLeakyWith(Known, .json, backend, a, try wide(a, n, ",\"\\u006c\":2"), passed, .{});
+        }
+        // The last given, and the first kept, among as many.
+        const again = try wide(a, n, ",\"k0000000\":2");
+        const kept = try json.parseLeaky(json.Value, a, again, .{ .duplicates = .last }, .{});
+        try testing.expectEqual(n, kept.object.len);
+        try testing.expectEqualStrings("2", kept.object[0].value.number);
+        try testing.expectEqualStrings("1", (try json.parseLeaky(json.Value, a, again, .{ .duplicates = .first }, .{})).object[0].value.number);
+    }
 }

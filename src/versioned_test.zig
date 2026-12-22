@@ -66,9 +66,9 @@ test "a number past its integer's range is refused, never a panic" {
     const a = arena.allocator();
 
     // Parsed straight into `T`, `v` first: read here, as the number it is.
-    const straight = try json.parseLeaky(Versioned(Wide), a, "{\"v\":2,\"data\":{\"id\":1.8e38}}", .{}, .{});
+    const straight = try json.parseLeaky(Versioned(Wide), a, "{\"v\":2,\"data\":{\"id\":1.8e38}}", .{});
     try testing.expectEqual(@as(u128, 180_000_000_000_000_000_000_000_000_000_000_000_000), straight.value.id);
-    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Versioned(Wide), a, "{\"v\":2,\"data\":{\"id\":3.402823669209384634633746074317682114555e38}}", .{}, .{}));
+    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Versioned(Wide), a, "{\"v\":2,\"data\":{\"id\":3.402823669209384634633746074317682114555e38}}", .{}));
 
     // Held until `v` is known and read where it lies, and migrated through
     // the hook: 2^64 is a `u64`'s largest value rounded up.
@@ -76,11 +76,11 @@ test "a number past its integer's range is refused, never a panic" {
         "{\"data\":{\"id\":1,\"count\":1.8446744073709552e19},\"v\":2}",
         "{\"v\":1,\"data\":{\"id\":1,\"count\":1.8446744073709552e19}}",
     }) |line| {
-        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Versioned(Wide), a, line, .{}, .{}));
+        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Versioned(Wide), a, line, .{}));
     }
     // A number written as a string is a string.
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(Versioned(Wide), a, "{\"v\":1,\"data\":{\"id\":\"2e38\"}}", .{}, .{}));
-    const migrated = try json.parseLeaky(Versioned(Wide), a, "{\"v\":1,\"data\":{\"id\":7,\"count\":1.5e3}}", .{}, .{});
+    try testing.expectError(error.UnexpectedType, json.parseLeaky(Versioned(Wide), a, "{\"v\":1,\"data\":{\"id\":\"2e38\"}}", .{}));
+    const migrated = try json.parseLeaky(Versioned(Wide), a, "{\"v\":1,\"data\":{\"id\":7,\"count\":1.5e3}}", .{});
     try testing.expectEqual(Wide{ .id = 7, .count = 1500 }, migrated.value);
 }
 
@@ -89,7 +89,7 @@ test "a line of the current version is parsed straight into T" {
     defer arena.deinit();
 
     const line = "{\"v\":2,\"data\":{\"scope\":\"net\",\"kind\":\"open\",\"count\":3}}";
-    const record = try json.parseLeaky(Versioned(Event), arena.allocator(), line, .{}, .{});
+    const record = try json.parseLeaky(Versioned(Event), arena.allocator(), line, .{});
 
     try testing.expectEqual(@as(u32, 2), record.from);
     try testing.expect(!record.migrated());
@@ -109,7 +109,6 @@ test "an older line goes through the migrate hook" {
         arena.allocator(),
         "{\"v\":1,\"data\":{\"kind\":\"open\",\"count\":\"7\"}}",
         .{},
-        .{},
     );
     try testing.expectEqual(@as(u32, 1), record.from);
     try testing.expect(record.migrated());
@@ -126,7 +125,6 @@ test "a line with no version at all is the unstamped one" {
         Versioned(Event),
         arena.allocator(),
         "{\"data\":{\"kind\":\"open\",\"count\":\"2\"}}",
-        .{},
         .{},
     );
     try testing.expectEqual(@as(u32, 0), record.from);
@@ -148,7 +146,6 @@ test "a line with no version at all is the unstamped one" {
         arena.allocator(),
         "{\"data\":{\"kind\":\"open\"}}",
         .{},
-        .{},
     );
     try testing.expectEqual(@as(u32, 1), stamped.from);
     try testing.expectEqualStrings("migrated", stamped.value.kind);
@@ -162,7 +159,7 @@ test "the envelope's keys may arrive in either order" {
         "{\"v\":1,\"data\":{\"kind\":\"open\",\"count\":\"5\"}}",
         "{\"data\":{\"kind\":\"open\",\"count\":\"5\"},\"v\":1}",
     }) |line| {
-        const record = try json.parseLeaky(Versioned(Event), arena.allocator(), line, .{}, .{});
+        const record = try json.parseLeaky(Versioned(Event), arena.allocator(), line, .{});
         try testing.expectEqual(@as(u32, 5), record.value.count);
         try testing.expectEqualStrings("open", record.value.kind);
     }
@@ -176,9 +173,9 @@ test "a repeated envelope key and a key of no envelope are refused" {
         "{\"v\":2,\"data\":{\"kind\":\"first\",\"count\":1},\"data\":{\"kind\":\"last\",\"count\":2}}",
         "{\"data\":{\"kind\":\"first\",\"count\":1},\"data\":{\"kind\":\"last\",\"count\":2},\"v\":2}",
     }) |line| {
-        try testing.expectError(error.DuplicateField, json.parseLeaky(Versioned(Event), arena.allocator(), line, .{}, .{}));
+        try testing.expectError(error.DuplicateField, json.parseLeaky(Versioned(Event), arena.allocator(), line, .{}));
     }
-    try testing.expectError(error.UnknownField, json.parseLeaky(Versioned(Event), arena.allocator(), "{\"v\":2,\"at\":1,\"data\":{\"kind\":\"x\"}}", .{}, .{}));
+    try testing.expectError(error.UnknownField, json.parseLeaky(Versioned(Event), arena.allocator(), "{\"v\":2,\"at\":1,\"data\":{\"kind\":\"x\"}}", .{}));
 }
 
 test "a version from the future is a malformed line, by number" {
@@ -189,7 +186,7 @@ test "a version from the future is a malformed line, by number" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Versioned(Event), .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Versioned(Event)) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     try testing.expectEqualStrings("known", (try reader.next()).?.value.value.kind);
@@ -207,7 +204,6 @@ test "a hook refuses a payload with a code of its own" {
         Versioned(Event),
         arena.allocator(),
         "{\"v\":1,\"data\":{\"kind\":\"open\",\"count\":\"seven\"}}",
-        .{},
         .{ .diagnostics = &diagnostics },
     ));
     try testing.expectEqual(@as(?u32, 1), diagnostics.custom_code);
@@ -220,7 +216,6 @@ test "a missing data member is a missing field" {
         Versioned(Event),
         arena.allocator(),
         "{\"v\":2}",
-        .{},
         .{},
     ));
 }
@@ -244,7 +239,7 @@ test "round trip: what is written under the envelope is read back under it" {
     , out.written());
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Versioned(Event), .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Versioned(Event)) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     try testing.expectEqual(@as(u32, 1), (try reader.next()).?.value.value.count);
     try testing.expectEqualStrings("net", (try reader.next()).?.value.value.scope);
@@ -268,7 +263,7 @@ test "payload fields v and data belong to the payload, not the envelope" {
         "{\"v\":2,\"data\":{\"v\":12,\"data\":\"kept\"}}",
         "{\"data\":{\"v\":12,\"data\":\"kept\"},\"v\":2}",
     }) |line| {
-        const record = try json.parseLeaky(Versioned(Payload), arena.allocator(), line, .{}, .{});
+        const record = try json.parseLeaky(Versioned(Payload), arena.allocator(), line, .{});
         try testing.expectEqual(@as(u32, 2), record.from);
         try testing.expectEqual(@as(u32, 12), record.value.v);
         try testing.expectEqualStrings("kept", record.value.data);
@@ -284,7 +279,6 @@ test "a migrated record is written back in today's shape" {
         Versioned(Event),
         arena.allocator(),
         "{\"v\":1,\"data\":{\"kind\":\"open\",\"count\":\"9\"}}",
-        .{},
         .{},
     );
 
@@ -317,7 +311,7 @@ test "a versioned log read backwards is migrated the same way" {
 
     // One line per block, so that the backwards read really does go back to
     // the file for each of them.
-    var tail: jsonl.Tail(Versioned(Event), .{}) = try .init(testing.allocator, &fixture.reader, .{
+    var tail: jsonl.Tail(Versioned(Event)) = try .init(testing.allocator, &fixture.reader, .{
         .block_bytes = .fromRaw(16),
     });
     defer tail.deinit();
@@ -344,7 +338,7 @@ test "a versioned log followed as it grows is migrated the same way" {
     var fixture = try fixtures.Fixture.init(mixed_log, 512);
     defer fixture.deinit();
 
-    var follower: jsonl.Follower(Versioned(Event), .{}) = .init(
+    var follower: jsonl.Follower(Versioned(Event)) = .init(
         testing.allocator,
         &fixture.reader,
         .{ .wait = .{ .poll = .literal("100us") } },
@@ -389,7 +383,7 @@ test "a payload holding a 48-byte vector comes back whole from the envelope" {
         "{\"v\":1,\"data\":" ++ data ++ "}",
         "{\"data\":" ++ data ++ ",\"v\":1}",
     }) |line| {
-        const result = try json.parseLeaky(Versioned(Wide48), a, line, .{}, .{});
+        const result = try json.parseLeaky(Versioned(Wide48), a, line, .{});
         try testing.expectEqual(note, @as([3]u128, result.value.item.note orelse return error.TestUnexpectedResult));
     }
 }

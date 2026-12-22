@@ -36,7 +36,8 @@ const Fault = line_mod.Fault;
 const Line = strand.Line;
 
 /// The policy types of every `Tail`, whatever its record type: shared,
-/// so that options and errors mean the same thing across instantiations.
+/// so that options and errors mean the same thing across instantiations. The
+/// options are one type for every record type read in one shape.
 const shared = struct {
     /// Reading and parsing policy, fixed at `init`.
     ///
@@ -73,45 +74,47 @@ const shared = struct {
     /// closes one — a fact about everything to the left of it. Which is
     /// to say: finding where a multi-line record begins means parsing
     /// forwards.
-    pub const Options = struct {
-        /// See `Reader.Options.parse`.
-        parse: json.ParseOptions = .{},
-        /// The longest line accepted, in bytes. A longer one is
-        /// `error.LineTooLong`, and is discarded whole: `prev` continues
-        /// with the line before it. The terminator and a leading
-        /// byte-order mark are excluded. In separator mode only the JSON
-        /// payload counts: the separator and discarded torn prefix do not.
-        max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
-        /// When true, a line that is empty or all spaces and tabs is
-        /// passed over. Its number is still counted.
-        skip_blank: bool = true,
-        /// See `Reader.Options.reject_control_bytes`.
-        reject_control_bytes: bool = true,
-        /// See `Reader.Options.record_separator`. A backwards read
-        /// treats a line the same way a forwards one does: the record is
-        /// what follows the first separator on it, and a line with none
-        /// is `error.MissingSeparator`. The discarded prefix can be any
-        /// length without growing the retained payload buffer.
-        record_separator: bool = false,
-        /// When true, a UTF-8 byte-order mark at the very start of the
-        /// file is not part of the first line — which a backwards read
-        /// only ever meets last.
-        skip_bom: bool = true,
-        /// See `Reader.Options.on_malformed`.
-        on_malformed: enum { fail, skip } = .fail,
-        /// See `LineReader.Options.crlf`.
-        crlf: bool = true,
-        /// Where the file ends for this reader: its length when `null`.
-        /// A log that reserves space ahead of its records — zeros a
-        /// writer has not filled yet — reads back from where its
-        /// records end. Past the file's length is `error.Truncated`.
-        end: ?u64 = null,
-        /// How many bytes one read asks the file for. The buffer holds
-        /// one of these plus the line being assembled, so this trades a
-        /// syscall per block against the memory a `Tail` costs while it
-        /// is open. Zero means the smallest supported block, one byte.
-        block_bytes: aegis.units.Bytes(usize) = .literal("64KiB"),
-    };
+    pub fn Options(comptime shape: json.Shape) type {
+        return struct {
+            /// See `Reader.Options.parse`.
+            parse: json.Reading(shape).ParseOptions = .{},
+            /// The longest line accepted, in bytes. A longer one is
+            /// `error.LineTooLong`, and is discarded whole: `prev` continues
+            /// with the line before it. The terminator and a leading
+            /// byte-order mark are excluded. In separator mode only the JSON
+            /// payload counts: the separator and discarded torn prefix do not.
+            max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
+            /// When true, a line that is empty or all spaces and tabs is
+            /// passed over. Its number is still counted.
+            skip_blank: bool = true,
+            /// See `Reader.Options.reject_control_bytes`.
+            reject_control_bytes: bool = true,
+            /// See `Reader.Options.record_separator`. A backwards read
+            /// treats a line the same way a forwards one does: the record is
+            /// what follows the first separator on it, and a line with none
+            /// is `error.MissingSeparator`. The discarded prefix can be any
+            /// length without growing the retained payload buffer.
+            record_separator: bool = false,
+            /// When true, a UTF-8 byte-order mark at the very start of the
+            /// file is not part of the first line — which a backwards read
+            /// only ever meets last.
+            skip_bom: bool = true,
+            /// See `Reader.Options.on_malformed`.
+            on_malformed: enum { fail, skip } = .fail,
+            /// See `LineReader.Options.crlf`.
+            crlf: bool = true,
+            /// Where the file ends for this reader: its length when `null`.
+            /// A log that reserves space ahead of its records — zeros a
+            /// writer has not filled yet — reads back from where its
+            /// records end. Past the file's length is `error.Truncated`.
+            end: ?u64 = null,
+            /// How many bytes one read asks the file for. The buffer holds
+            /// one of these plus the line being assembled, so this trades a
+            /// syscall per block against the memory a `Tail` costs while it
+            /// is open. Zero means the smallest supported block, one byte.
+            block_bytes: aegis.units.Bytes(usize) = .literal("64KiB"),
+        };
+    }
 
     /// What `init` can report: the file could not be measured. A stream
     /// with no size — a pipe, a socket — is `error.Streaming`, which is
@@ -158,8 +161,8 @@ const shared = struct {
 /// The buffers hold one block plus the line being assembled, so the cost of a
 /// backwards read is the cost of the lines it actually returns — a `last(10)`
 /// over a gigabyte reads one block.
-/// `accept` is how each record is read (`json.Accept`).
-pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
+/// `shape` is what each record's reading is compiled for (`json.Shape`).
+pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
     return struct {
         /// The file. Not owned: this reader never closes it. It seeks it, and
         /// leaves it wherever the last block read left it, so a caller that
@@ -205,7 +208,7 @@ pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
 
         const Self = @This();
 
-        pub const Options = shared.Options;
+        pub const Options = shared.Options(shape);
 
         pub const InitError = shared.InitError;
 
@@ -274,9 +277,9 @@ pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
         /// The value on `raw`, allocated on `arena`, or `null` for a line
         /// passed over under `on_malformed = .skip`.
         fn parseRaw(self: *Self, arena: Allocator, raw: strand.RawLine) NextError!?T {
-            return json.parseLeaky(T, arena, raw.line, accept, self.options.parse) catch |err| {
+            return json.Reading(shape).parseLeaky(T, arena, raw.line, self.options.parse) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                self.fault.parse(raw.number, line_mod.decodeError(err), line_mod.whereItFailed(T, arena, raw.line, accept, self.options.parse));
+                self.fault.parse(raw.number, line_mod.decodeError(err), line_mod.whereItFailed(T, arena, raw.line, shape, self.options.parse));
                 switch (self.options.on_malformed) {
                     .fail => return error.MalformedLine,
                     .skip => {

@@ -63,7 +63,8 @@ try log.write(.{ .kind = "retry", .at = 2, .level = .warn });
 try log.write(.{ .kind = "close", .at = 3 });
 
 var source: std.Io.Reader = .fixed(out.written());
-var events: strand.jsonl.Reader(Event, .{ .ignore_unknown_fields = true }) = .init(arena, &source, .{
+var events: strand.jsonl.Reader(Event) = .init(arena, &source, .{
+    .parse = .{ .ignore_unknown_fields = true },
     .max_line_bytes = .literal("64KiB"),
     .on_malformed = .fail,
 });
@@ -224,14 +225,14 @@ const text =
     \\the relay',
     \\}
 ;
-var settings = try strand.json.json5.parse(Settings, gpa, text, .{}, .{});
+var settings = try strand.json.json5.parse(Settings, gpa, text, .{});
 defer settings.deinit();
 std.debug.assert(settings.value.umask == 0o755);
 std.debug.assert(std.math.isPositiveInf(settings.value.timeout));
 std.debug.assert(std.mem.eql(u8, settings.value.banner, "Built by the relay"));
 
 // Any document: a number stays as it was written.
-var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{}, .{});
+var value = try strand.json.json5.parse(strand.json.Value, gpa, text, .{});
 defer value.deinit();
 std.debug.assert(std.mem.eql(u8, value.value.object[2].value.number, "0x1ED"));
 

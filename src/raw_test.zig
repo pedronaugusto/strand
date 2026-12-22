@@ -16,14 +16,14 @@ test Raw {
     const a = arena.allocator();
 
     const line = "{\"kind\":\"beat\",\"data\":{ \"who\" : \"ada\", \"n\": [1, 2.50] }}";
-    const mark = try json.parseLeaky(Mark, a, line, .{}, .{});
+    const mark = try json.parseLeaky(Mark, a, line, .{});
     // The value's own bytes, spacing and all, borrowed from the line.
     try testing.expectEqualStrings("{ \"who\" : \"ada\", \"n\": [1, 2.50] }", mark.data.bytes);
     try testing.expect(mark.data.bytes.ptr == line.ptr + std.mem.find(u8, line, "{ ").?);
 
     // Decoded when it is wanted, as whatever it is wanted as.
     const Data = struct { who: []const u8, n: []const f64 };
-    const data = try json.parseLeaky(Data, a, mark.data.bytes, .{}, .{});
+    const data = try json.parseLeaky(Data, a, mark.data.bytes, .{});
     try testing.expectEqualStrings("ada", data.who);
     try testing.expectEqual(@as(f64, 2.5), data.n[1]);
 
@@ -33,7 +33,7 @@ test Raw {
     try testing.expectEqualStrings(line, out.written());
 
     // Absent, it is its default: JSON null.
-    const bare = try json.parseLeaky(Mark, a, "{\"kind\":\"beat\"}", .{}, .{});
+    const bare = try json.parseLeaky(Mark, a, "{\"kind\":\"beat\"}", .{});
     try testing.expectEqualStrings("null", bare.data.bytes);
 }
 
@@ -42,28 +42,28 @@ test "a Raw refuses a key given twice however it is spelled, as reading the valu
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "{\"a\":1,\"\\u0061\":2}", "{\"\\n\":1,\"\\u000a\":2}", "{\"\\/\":1,\"/\":2}" }) |input| {
-        try testing.expectError(error.DuplicateField, json.parseLeaky(json.Value, a, input, .{}, .{}));
-        try testing.expectError(error.DuplicateField, json.parseLeaky(Raw, a, input, .{}, .{}));
+        try testing.expectError(error.DuplicateField, json.parseLeaky(json.Value, a, input, .{}));
+        try testing.expectError(error.DuplicateField, json.parseLeaky(Raw, a, input, .{}));
         // An ignored member is passed over, and checked as it is.
         const wrapped = try std.mem.concat(a, u8, &.{ "{\"skip\":", input, ",\"keep\":1}" });
-        try testing.expectError(error.DuplicateField, json.parseLeaky(struct { keep: u8 }, a, wrapped, .{ .ignore_unknown_fields = true }, .{}));
+        try testing.expectError(error.DuplicateField, json.parseLeaky(struct { keep: u8 }, a, wrapped, .{ .ignore_unknown_fields = true }));
     }
     // Keys that differ in what they spell are two keys.
-    _ = try json.parseLeaky(Raw, a, "{\"\\u0061\":1,\"\\u0062\":2,\"a\\\\\":3,\"a\\\\\\\\\":4}", .{}, .{});
+    _ = try json.parseLeaky(Raw, a, "{\"\\u0061\":1,\"\\u0062\":2,\"a\\\\\":3,\"a\\\\\\\\\":4}", .{});
 }
 
 test "parsing a Raw is the constructor that checks" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try testing.expectEqualStrings("[1, 2]", (try json.parseLeaky(Raw, a, "  [1, 2]\t", .{}, .{})).bytes);
-    try testing.expectEqualStrings("\"x\"", (try json.parseLeaky(Raw, a, "\"x\"", .{}, .{})).bytes);
-    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "[1, 2", .{}, .{}));
-    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "[1] 2", .{}, .{}));
-    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "", .{}, .{}));
+    try testing.expectEqualStrings("[1, 2]", (try json.parseLeaky(Raw, a, "  [1, 2]\t", .{})).bytes);
+    try testing.expectEqualStrings("\"x\"", (try json.parseLeaky(Raw, a, "\"x\"", .{})).bytes);
+    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "[1, 2", .{}));
+    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "[1] 2", .{}));
+    try testing.expectError(error.SyntaxError, json.parseLeaky(Raw, a, "", .{}));
     // Owned parsing copies it with the rest.
     const line = "{\"data\":[1]}";
-    var owned = try json.parseOwned(struct { data: Raw }, testing.allocator, line, .{}, .{});
+    var owned = try json.parseOwned(struct { data: Raw }, testing.allocator, line, .{});
     defer owned.deinit();
     try testing.expect(owned.value.data.bytes.ptr != line.ptr + 8);
     try testing.expectEqualStrings("[1]", owned.value.data.bytes);
@@ -85,7 +85,7 @@ test "a Raw is written on one line whatever line breaks it holds" {
     try log.write(.{ .data = .{ .bytes = "[1,\n2,\r\n3]" } });
     try testing.expectEqualStrings("{\"data\":[1, 2,  3]}\n", out.written());
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Mark, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Mark) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     try testing.expectEqualStrings("[1, 2,  3]", (try reader.next()).?.value.data.bytes);
     try testing.expectEqual(@as(?jsonl.Line(Mark), null), try reader.next());
@@ -97,7 +97,7 @@ test "a Raw has a null of its own, is made from a value, and is read as a type" 
     defer arena.deinit();
     const a = arena.allocator();
 
-    const mark = try json.parseLeaky(Mark, a, "{\"kind\":\"k\"}", .{}, .{});
+    const mark = try json.parseLeaky(Mark, a, "{\"kind\":\"k\"}", .{});
     try testing.expectEqualStrings("null", mark.data.bytes);
 
     // Made from any value the core writes, in one allocation of exactly its length.
@@ -107,17 +107,17 @@ test "a Raw has a null of its own, is made from a value, and is read as a type" 
 
     // And read back as whatever it is wanted as.
     const Data = struct { who: []const u8, n: u8, nest: [2]u8 };
-    const data = try made.parse(Data, a, .{}, .{});
+    const data = try made.parse(Data, a, .{});
     try testing.expectEqualStrings("ada", data.who);
     try testing.expectEqual(@as(u8, 3), data.n);
-    try testing.expectError(error.UnexpectedType, made.parse(struct { who: u8 }, a, .{ .ignore_unknown_fields = true }, .{}));
+    try testing.expectError(error.UnexpectedType, made.parse(struct { who: u8 }, a, .{ .ignore_unknown_fields = true }));
 
     // A value nested past a fixed stack's frames is made on the allocator it is given.
     var deep: std.Io.Writer.Allocating = .init(testing.allocator);
     defer deep.deinit();
     try deep.writer.splatByteAll('[', 120);
     try deep.writer.splatByteAll(']', 120);
-    const big = try json.parseLeaky(json.Value, a, deep.written(), .{}, .{});
+    const big = try json.parseLeaky(json.Value, a, deep.written(), .{});
     const kept = try Raw.encode(testing.allocator, big, .{});
     defer testing.allocator.free(kept.bytes);
     try testing.expectEqualStrings(deep.written(), kept.bytes);

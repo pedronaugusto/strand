@@ -1,6 +1,7 @@
 //! JSON Lines: framing, typed streams, tail and follow, and airlock durability.
 const airlock = @import("airlock");
 
+const json = @import("../json/api.zig");
 const line = @import("line.zig");
 /// One line of input: its value, its bytes, its number and its offset.
 pub const Line = line.Line;
@@ -22,17 +23,36 @@ pub const LineIterator = line.LineIterator;
 /// numbered and placed, and not parsed.
 pub const LineReader = line_reader_module.LineReader;
 /// A `LineReader` with a parse on top: a stream of typed values.
-pub const Reader = reader_module.Reader;
+pub const Reader = Reading(.{}).Reader;
 /// Chunks pushed in, records out: the same framing as `Reader`, for a
 /// caller that owns the reading.
-pub const Decoder = @import("decoder.zig").Decoder;
+pub const Decoder = Reading(.{}).Decoder;
 /// One value per line, minified or indented, counted and synced as told.
 pub const Writer = writer_module.Writer;
 /// A seekable file read backwards, last line first.
-pub const Tail = tail_module.Tail;
+pub const Tail = Reading(.{}).Tail;
 /// A file read to its end and then as it grows, across rotations given an
 /// `Opener`.
-pub const Follower = follow_module.Follower;
+pub const Follower = Reading(.{}).Follower;
+/// The four over `json.Reading(shape)`: `Reader`, `Tail`, `Follower` and
+/// `Decoder`, whose `parse` options are that reading's. `Reading(.{})` has the
+/// namespace's own.
+pub fn Reading(comptime shape: json.Shape) type {
+    return struct {
+        pub fn Reader(comptime T: type) type {
+            return reader_module.Reader(T, shape);
+        }
+        pub fn Tail(comptime T: type) type {
+            return tail_module.Tail(T, shape);
+        }
+        pub fn Follower(comptime T: type) type {
+            return follow_module.Follower(T, shape);
+        }
+        pub fn Decoder(comptime T: type) type {
+            return decoder_module.Decoder(T, shape);
+        }
+    };
+}
 /// How a `Follower` opens the file a path names now.
 pub const Opener = follow_module.Opener;
 /// An `Opener` for a path relative to a directory.
@@ -49,6 +69,7 @@ pub const Reached = airlock.Reached;
 
 const line_reader_module = @import("line/reader.zig");
 const reader_module = @import("reader.zig");
+const decoder_module = @import("decoder.zig");
 const writer_module = @import("writer.zig");
 const tail_module = @import("tail.zig");
 const follow_module = @import("follow.zig");

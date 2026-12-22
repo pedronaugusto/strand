@@ -15,11 +15,11 @@ const Fixture = fixtures.Fixture;
 const Event = fixtures.Event;
 
 /// Every line of `bytes` read backwards, as one string per line.
-fn backwards(bytes: []const u8, options: Tail(Event, .{}).Options) ![][]const u8 {
+fn backwards(bytes: []const u8, options: Tail(Event).Options) ![][]const u8 {
     var fixture = try Fixture.init(bytes, 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, options);
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, options);
     defer tail.deinit();
 
     var out: std.ArrayList([]const u8) = .empty;
@@ -76,7 +76,7 @@ test "tail snapshots the current file length rather than a reader's cached size"
     try testing.expectEqual(@as(u64, first.len), try fixture.reader.getSize());
     try fixture.write_file.writePositionalAll(testing.io, second, first.len);
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
     try testing.expectEqualStrings("second", (try tail.prev()).?.value.kind);
 }
@@ -91,7 +91,7 @@ test "the block size does not change what is read" {
         var fixture = try Fixture.init(input.written(), 64);
         defer fixture.deinit();
 
-        var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(block) });
+        var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(block) });
         defer tail.deinit();
 
         var expected: u64 = 500;
@@ -108,7 +108,7 @@ test "a zero block size uses the smallest supported block" {
     var fixture = try Fixture.init("{\"kind\":\"only\"}\n", 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(0) });
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(0) });
     defer tail.deinit();
     try testing.expectEqualStrings("only", (try tail.prev()).?.value.kind);
 }
@@ -117,7 +117,7 @@ test "the tail bound excludes CRLF and a leading byte-order mark" {
     var fixture = try Fixture.init("\xEF\xBB\xBF{}\r\n", 64);
     defer fixture.deinit();
 
-    var tail: Tail(json.Value, .{}) = try .init(testing.allocator, &fixture.reader, .{
+    var tail: Tail(json.Value) = try .init(testing.allocator, &fixture.reader, .{
         .max_line_bytes = .fromRaw(2),
     });
     defer tail.deinit();
@@ -135,7 +135,7 @@ test "last(n) reads the end of the file and nothing else" {
     var fixture = try Fixture.init(input.written(), 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(512) });
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(512) });
     defer tail.deinit();
 
     var got = try tail.last(testing.allocator, 5);
@@ -150,7 +150,7 @@ test "last(n) reads the end of the file and nothing else" {
     try testing.expect(tail.lo > input.written().len - 4096);
 
     // Asking for more than there is gives what there is.
-    var whole: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var whole: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{});
     defer whole.deinit();
     var all = try whole.last(testing.allocator, 20_000);
     defer all.deinit();
@@ -167,7 +167,7 @@ test "a malformed line names itself and does not cost the reader its place" {
     var fixture = try Fixture.init(input, 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
 
     try testing.expectEqualStrings("third", (try tail.prev()).?.value.kind);
@@ -186,7 +186,7 @@ test "a control byte is reported with the line and the offset" {
     var fixture = try Fixture.init("{\"kind\":\"a\"}\n{\"kind\":\"b\x00\"}\n", 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
 
     try testing.expectError(error.ControlByte, tail.prev());
@@ -207,7 +207,7 @@ test "an over-long line is discarded whole and the one before it is still read" 
         var fixture = try Fixture.init(input.written(), 64);
         defer fixture.deinit();
 
-        var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{
+        var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{
             .max_line_bytes = .fromRaw(64),
             .block_bytes = .fromRaw(block),
         });
@@ -229,7 +229,7 @@ test "blank lines are passed over and still counted" {
 
     var fixture = try Fixture.init("{\"kind\":\"a\"}\n\n   \n{\"kind\":\"b\"}\n", 64);
     defer fixture.deinit();
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
     try testing.expectEqual(@as(u64, 1), (try tail.prev()).?.number);
     // Two blank lines lie between them, and they are counted.
@@ -242,7 +242,7 @@ test "keep is what makes a value outlive its line" {
         var fixture = try Fixture.init("{\"kind\":\"a\"}\n{\"kind\":\"b\\u0063\"}\n", 64);
         defer fixture.deinit();
 
-        var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) });
+        var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) });
         defer tail.deinit();
 
         kept = try tail.keep(testing.allocator, (try tail.prev()).?);
@@ -261,7 +261,7 @@ test "a file with no end cannot be tailed" {
     var streaming = fixture.file.readerStreaming(testing.io, fixture.buffer);
     streaming.size = null;
     streaming.size_err = error.Streaming;
-    try testing.expectError(error.Streaming, Tail(Event, .{}).init(testing.allocator, &streaming, .{}));
+    try testing.expectError(error.Streaming, Tail(Event).init(testing.allocator, &streaming, .{}));
 }
 
 test "a line read backwards knows the offset it began at" {
@@ -276,7 +276,7 @@ test "a line read backwards knows the offset it began at" {
         var fixture = try Fixture.init(input, 64);
         defer fixture.deinit();
 
-        var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(block) });
+        var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(block) });
         defer tail.deinit();
 
         while (try tail.prev()) |line| {
@@ -301,7 +301,7 @@ test "skipped counts what a tolerant backwards read lost" {
     , 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{ .on_malformed = .skip });
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .on_malformed = .skip });
     defer tail.deinit();
 
     var seen: usize = 0;
@@ -323,7 +323,7 @@ test "a separated file is read backwards the same way" {
     var fixture = try Fixture.init(out.written(), 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{
         .record_separator = true,
         .block_bytes = .fromRaw(8),
     });
@@ -345,7 +345,7 @@ test "a line with no record on it is not a malformed record" {
     var fixture = try Fixture.init("\x1e{\"kind\":\"a\"}\nnothing\n\x1e{\"kind\":\"c\"}\n", 64);
     defer fixture.deinit();
 
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &fixture.reader, .{
+    var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{
         .record_separator = true,
     });
     defer tail.deinit();
@@ -373,7 +373,7 @@ test "a file that shrinks under a tail is reported rather than misread" {
     // that empties the file under it is a fact it can state rather than a
     // block of some other file spliced onto the last one read.
     // One line per block, so that every `prev` has to go back to the file.
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &reader, .{ .block_bytes = .fromRaw(13) });
+    var tail: Tail(Event) = try .init(testing.allocator, &reader, .{ .block_bytes = .fromRaw(13) });
     defer tail.deinit();
     try testing.expectEqualStrings("a", (try tail.prev()).?.value.kind);
 
@@ -393,7 +393,7 @@ test "a separated tail bounds only its JSON payload" {
     defer file.close(testing.io);
     for ([_]usize{ 1, 2, 3, 7, 64, data.len }) |block_bytes| {
         var source = file.reader(testing.io, &.{});
-        var tail = try Tail(struct {}, .{}).init(testing.allocator, &source, .{
+        var tail = try Tail(struct {}).init(testing.allocator, &source, .{
             .record_separator = true,
             .max_line_bytes = .fromRaw(2),
             .block_bytes = .fromRaw(block_bytes),
@@ -421,7 +421,7 @@ test "a separated tail accepts the exact payload bound and refuses the next byte
     defer file.close(testing.io);
     for ([_]usize{ 1, 2, 7, 4096 }) |block_bytes| {
         var source = file.reader(testing.io, &.{});
-        var tail = try Tail(struct {}, .{}).init(testing.allocator, &source, .{
+        var tail = try Tail(struct {}).init(testing.allocator, &source, .{
             .record_separator = true,
             .max_line_bytes = .fromRaw(2),
             .block_bytes = .fromRaw(block_bytes),
@@ -444,7 +444,7 @@ test "a backward read takes the record after a torn one on its line" {
     defer file.close(testing.io);
     for ([_]usize{ 1, 3, 4096 }) |block_bytes| {
         var source = file.reader(testing.io, &.{});
-        var tail = try Tail(Event, .{}).init(testing.allocator, &source, .{
+        var tail = try Tail(Event).init(testing.allocator, &source, .{
             .record_separator = true,
             .block_bytes = .fromRaw(block_bytes),
         });
@@ -484,7 +484,7 @@ test "separated forward and backward framing agree at every payload boundary" {
                         });
                         defer forward.deinit();
                         var source = file.reader(testing.io, &.{});
-                        var tail = try Tail(struct {}, .{}).init(testing.allocator, &source, .{
+                        var tail = try Tail(struct {}).init(testing.allocator, &source, .{
                             .record_separator = true,
                             .max_line_bytes = .fromRaw(max),
                             .block_bytes = .fromRaw(block_bytes),
@@ -520,7 +520,7 @@ test "a pipe has no end to start a backward read from" {
     // on some systems.
     try write_end.writeStreamingAll(testing.io, "{\"kind\":\"a\"}\n");
     var source = read_end.reader(testing.io, &.{});
-    try testing.expectError(error.Streaming, Tail(Event, .{}).init(testing.allocator, &source, .{}));
+    try testing.expectError(error.Streaming, Tail(Event).init(testing.allocator, &source, .{}));
 }
 
 test "a cancellation inside a block read is reported as itself" {
@@ -533,7 +533,7 @@ test "a cancellation inside a block read is reported as itself" {
     }} });
     defer fio.deinit();
     var source = fixture.file.reader(fio.io(), fixture.buffer);
-    var tail: Tail(Event, .{}) = try .init(testing.allocator, &source, .{});
+    var tail: Tail(Event) = try .init(testing.allocator, &source, .{});
     defer tail.deinit();
     try testing.expectError(error.Canceled, tail.prev());
 }

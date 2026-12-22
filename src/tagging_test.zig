@@ -62,7 +62,7 @@ const arrays = [_]usize{ 33, 39, 40 };
 /// over, as the recorded reader passes them over.
 fn answer(comptime U: type, a: std.mem.Allocator, line: []const u8, diagnosed: bool) ![]const u8 {
     var where: strand_module.core.Diagnostics = .{};
-    const v = json.parseLeaky(U, a, line, .{ .ignore_unknown_fields = true }, .{ .diagnostics = if (diagnosed) &where else null }) catch |err|
+    const v = json.parseLeaky(U, a, line, .{ .ignore_unknown_fields = true, .diagnostics = if (diagnosed) &where else null }) catch |err|
         return a.print("err {s}", .{class(err)});
     var out: std.Io.Writer.Allocating = .init(a);
     try json.write(&out.writer, v, .{});
@@ -107,7 +107,7 @@ test "the arm a newer writer added is kept whole and written back as it came" {
     const line = "{\"data\":[1, 2],\"type\":\"tool_use\",\"id\":\"t1\"}";
     for ([_]bool{ false, true }) |diagnosed| {
         var where: strand_module.core.Diagnostics = .{};
-        const kept = try json.parseLeaky(Kept, a, line, .{}, .{ .diagnostics = if (diagnosed) &where else null });
+        const kept = try json.parseLeaky(Kept, a, line, .{ .diagnostics = if (diagnosed) &where else null });
         try testing.expectEqualStrings(line, kept.other.bytes);
         var out: std.Io.Writer.Allocating = .init(a);
         try json.write(&out.writer, kept, .{});
@@ -115,11 +115,11 @@ test "the arm a newer writer added is kept whole and written back as it came" {
     }
     // A record it knows is read as that arm, and a duplicate tag in one it
     // does not is still a duplicate.
-    try testing.expectEqual(.ping, std.meta.activeTag(try json.parseLeaky(Kept, a, "{\"type\":\"ping\"}", .{}, .{})));
-    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"type\":\"x\",\"type\":\"y\"}", .{}, .{}));
-    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"a\":1,\"type\":\"x\",\"type\":\"y\"}", .{}, .{}));
+    try testing.expectEqual(.ping, std.meta.activeTag(try json.parseLeaky(Kept, a, "{\"type\":\"ping\"}", .{})));
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"type\":\"x\",\"type\":\"y\"}", .{}));
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"a\":1,\"type\":\"x\",\"type\":\"y\"}", .{}));
     // Copied rather than borrowed when the result owns its storage.
-    var copied = try json.parseOwned(Kept, testing.allocator, line, .{}, .{});
+    var copied = try json.parseOwned(Kept, testing.allocator, line, .{});
     defer copied.deinit();
     try testing.expect(copied.value.other.bytes.ptr != line.ptr);
 }
@@ -128,14 +128,14 @@ test "unknown members of an arm follow ignore_unknown_fields, and the tag is not
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try testing.expectEqualStrings("hi", (try json.parseLeaky(Closed, a, "{\"text\":\"hi\",\"type\":\"assistant\"}", .{}, .{})).assistant.text);
-    try testing.expectError(error.UnknownField, json.parseLeaky(Closed, a, "{\"type\":\"ping\",\"extra\":1}", .{}, .{}));
-    try testing.expectError(error.UnknownField, json.parseLeaky(Closed, a, "{\"extra\":1,\"type\":\"assistant\",\"text\":\"x\"}", .{}, .{}));
-    try testing.expectEqualStrings("x", (try json.parseLeaky(Closed, a, "{\"extra\":1,\"type\":\"assistant\",\"text\":\"x\"}", .{ .ignore_unknown_fields = true }, .{})).assistant.text);
+    try testing.expectEqualStrings("hi", (try json.parseLeaky(Closed, a, "{\"text\":\"hi\",\"type\":\"assistant\"}", .{})).assistant.text);
+    try testing.expectError(error.UnknownField, json.parseLeaky(Closed, a, "{\"type\":\"ping\",\"extra\":1}", .{}));
+    try testing.expectError(error.UnknownField, json.parseLeaky(Closed, a, "{\"extra\":1,\"type\":\"assistant\",\"text\":\"x\"}", .{}));
+    try testing.expectEqualStrings("x", (try json.parseLeaky(Closed, a, "{\"extra\":1,\"type\":\"assistant\",\"text\":\"x\"}", .{ .ignore_unknown_fields = true })).assistant.text);
     // The catch-all takes a record it does not know as it is.
-    try testing.expectEqual(.unknown, std.meta.activeTag(try json.parseLeaky(Open, a, "{\"type\":\"new\",\"extra\":1}", .{}, .{})));
+    try testing.expectEqual(.unknown, std.meta.activeTag(try json.parseLeaky(Open, a, "{\"type\":\"new\",\"extra\":1}", .{})));
     // A payload's own duplicate is refused.
-    try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, "{\"type\":\"assistant\",\"text\":\"a\",\"text\":\"b\"}", .{}, .{}));
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, "{\"type\":\"assistant\",\"text\":\"a\",\"text\":\"b\"}", .{}));
 }
 
 test "a union tagged inside its object inside other values" {
@@ -144,7 +144,7 @@ test "a union tagged inside its object inside other values" {
     const a = arena.allocator();
     const Batch = struct { id: u32, messages: []const Closed, last: ?Closed = null };
     const line = "{\"id\":7,\"messages\":[{\"type\":\"ping\"},{\"text\":\"t\",\"type\":\"assistant\",\"n\":2}],\"last\":{\"type\":\"result\",\"ok\":true}}";
-    const batch = try json.parseLeaky(Batch, a, line, .{}, .{});
+    const batch = try json.parseLeaky(Batch, a, line, .{});
     try testing.expectEqual(@as(usize, 2), batch.messages.len);
     try testing.expectEqual(@as(u64, 2), batch.messages[1].assistant.n);
     try testing.expect(batch.last.?.result.ok);
@@ -175,7 +175,7 @@ test "a Writer writes the tag inside the object in both formats, and reads it ba
             for (records) |record| try log.write(record);
 
             var source: std.Io.Reader = .fixed(direct.written());
-            var reader: jsonl.Reader(Kept, .{}) = .init(a, &source, .{ .format = format });
+            var reader: jsonl.Reader(Kept) = .init(a, &source, .{ .format = format });
             defer reader.deinit();
             for (records) |record| {
                 const line = (try reader.next()).?;
@@ -217,7 +217,7 @@ test "an arm holding a type with its own codec is written and read by it" {
     var out: std.Io.Writer.Allocating = .init(a);
     try json.write(&out.writer, Timed{ .tick = .{ .at = .{ .seconds = 9 } } }, .{});
     try testing.expectEqualStrings("{\"type\":\"tick\",\"at\":\"9s\"}", out.written());
-    const back = try json.parseLeaky(Timed, a, "{\"at\":\"12s\",\"type\":\"tick\"}", .{}, .{});
+    const back = try json.parseLeaky(Timed, a, "{\"at\":\"12s\",\"type\":\"tick\"}", .{});
     try testing.expectEqual(@as(u32, 12), back.tick.at.seconds);
 }
 

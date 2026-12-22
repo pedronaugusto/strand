@@ -6,7 +6,7 @@ pub const capabilities = api.capabilities;
 pub const Raw = api.Raw;
 pub const Parsed = api.Parsed;
 pub const Value = api.Value;
-pub const Accept = api.Accept;
+pub const Duplicates = api.Duplicates;
 pub const ParseOptions = api.ParseOptions;
 pub const ParseError = api.ParseError;
 pub const parse = api.parse;
@@ -16,13 +16,25 @@ pub const parseLeakySeeded = api.parseLeakySeeded;
 pub const Prefix = api.Prefix;
 pub const parsePrefixLeaky = api.parsePrefixLeaky;
 pub const parseStdValue = api.parseStdValue;
+pub const Shape = api.Shape;
+pub const Reading = api.Reading;
 /// JSONC: read with JSON's options and promises (`parse`, `parseOwned`,
 /// `parseLeaky`), and edited in place, its comments kept (`Edit`).
 pub const jsonc = struct {
+    pub const Format = api.jsonc.Format;
+    pub const capabilities = api.jsonc.capabilities;
+    pub const Raw = api.jsonc.Raw;
+    pub const Value = api.jsonc.Value;
+    pub const Parsed = api.jsonc.Parsed;
+    pub const Duplicates = api.jsonc.Duplicates;
+    pub const ParseOptions = api.jsonc.ParseOptions;
+    pub const ParseError = api.jsonc.ParseError;
     pub const parse = api.jsonc.parse;
     pub const parseOwned = api.jsonc.parseOwned;
     pub const parseLeaky = api.jsonc.parseLeaky;
     pub const parseLeakySeeded = api.jsonc.parseLeakySeeded;
+    pub const Shape = api.jsonc.Shape;
+    pub const Reading = api.jsonc.Reading;
     pub const Edit = @import("json/edit.zig").Edit;
     pub const EditOptions = @import("json/edit.zig").EditOptions;
 };
@@ -30,12 +42,23 @@ pub const jsonc = struct {
 /// `parseLeaky`), and written as JSON is but for the floats JSON has no
 /// spelling for (`write`).
 pub const json5 = struct {
+    pub const Format = api.json5.Format;
+    pub const capabilities = api.json5.capabilities;
+    pub const Raw = api.json5.Raw;
+    pub const Value = api.json5.Value;
+    pub const Parsed = api.json5.Parsed;
+    pub const Duplicates = api.json5.Duplicates;
+    pub const ParseOptions = api.json5.ParseOptions;
+    pub const ParseError = api.json5.ParseError;
     pub const parse = api.json5.parse;
     pub const parseOwned = api.json5.parseOwned;
     pub const parseLeaky = api.json5.parseLeaky;
     pub const parseLeakySeeded = api.json5.parseLeakySeeded;
-    pub const write = api.json5.write;
+    pub const Shape = api.json5.Shape;
+    pub const Reading = api.json5.Reading;
+    pub const WriteOptions = api.json5.WriteOptions;
     pub const WriteError = api.json5.WriteError;
+    pub const write = api.json5.write;
 };
 /// The JSON Canonicalization Scheme (RFC 8785).
 pub const jcs = @import("json/canonical.zig");

@@ -14,68 +14,71 @@ const Format = line_mod.Format;
 const LineReader = reader_module.LineReader;
 
 /// The policy types of every `Reader`, whatever its record type: shared,
-/// so that options and errors mean the same thing across instantiations.
+/// so that options and errors mean the same thing across instantiations. The
+/// options are one type for every record type read in one shape.
 const shared = struct {
     /// Reading and parsing policy, fixed at `init`. The framing fields
     /// are `LineReader.Options`', under the same names, and are handed to
     /// `lines`; `parse` says how a line becomes a `T`.
-    pub const Options = struct {
-        /// How a line is parsed: its limits, and whether unknown and repeated
-        /// keys are refused. A line the parse refuses is `error.MalformedLine`,
-        /// with the parse's error in `lines.fault.err`.
-        parse: json.ParseOptions = .{},
-        /// The longest JSON payload accepted, in bytes, excluding the
-        /// terminator, separator and discarded torn prefix; in `.pretty` mode this bounds the joined record
-        /// rather than one physical line. A longer one is
-        /// `error.LineTooLong`; the rest of it is discarded, so `next`
-        /// can be called again to continue with the line after it. This
-        /// bound is the reader's memory bound, and it is independent of
-        /// the size of `input`'s buffer.
-        max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
-        /// When true, a line that is empty or all spaces and tabs is
-        /// consumed and not returned. Its number is still counted.
-        skip_blank: bool = true,
-        /// See `Format`. A `.pretty` reader also reads minified lines,
-        /// since a minified record simply parses on its first line; the
-        /// cost of the tolerance is that a truncated line joins with the
-        /// one after it instead of failing on the spot.
-        format: Format = .minified,
-        /// See `LineReader.Options.record_separator`.
-        record_separator: bool = false,
-        /// See `LineReader.Options.reject_control_bytes`. A line refused
-        /// for one is `error.ControlByte` and never reaches the parse.
-        reject_control_bytes: bool = true,
-        /// See `LineReader.Options.require_terminator`. `Follower` sets
-        /// it, and rewinds and reads a half-written line again once the
-        /// writer has finished it.
-        require_terminator: bool = false,
-        /// See `LineReader.Options.skip_bom`.
-        skip_bom: bool = true,
-        /// See `LineReader.Options.crlf`.
-        crlf: bool = true,
-        /// See `LineReader.Options.oversized_member`; the member is
-        /// `lines.oversizedMember()`. A `.pretty` record refused while
-        /// it was being joined is looked at as far as the physical line
-        /// that took it past the bound.
-        oversized_member: ?[]const u8 = null,
-        /// What a line that is not a `T` does, and a damaged one.
-        on_malformed: @FieldType(LineReader.Options, "on_malformed") = .fail,
+    pub fn Options(comptime shape: json.Shape) type {
+        return struct {
+            /// How a line is parsed: its limits, and whether unknown and repeated
+            /// keys are refused. A line the parse refuses is `error.MalformedLine`,
+            /// with the parse's error in `lines.fault.err`.
+            parse: json.Reading(shape).ParseOptions = .{},
+            /// The longest JSON payload accepted, in bytes, excluding the
+            /// terminator, separator and discarded torn prefix; in `.pretty` mode this bounds the joined record
+            /// rather than one physical line. A longer one is
+            /// `error.LineTooLong`; the rest of it is discarded, so `next`
+            /// can be called again to continue with the line after it. This
+            /// bound is the reader's memory bound, and it is independent of
+            /// the size of `input`'s buffer.
+            max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
+            /// When true, a line that is empty or all spaces and tabs is
+            /// consumed and not returned. Its number is still counted.
+            skip_blank: bool = true,
+            /// See `Format`. A `.pretty` reader also reads minified lines,
+            /// since a minified record simply parses on its first line; the
+            /// cost of the tolerance is that a truncated line joins with the
+            /// one after it instead of failing on the spot.
+            format: Format = .minified,
+            /// See `LineReader.Options.record_separator`.
+            record_separator: bool = false,
+            /// See `LineReader.Options.reject_control_bytes`. A line refused
+            /// for one is `error.ControlByte` and never reaches the parse.
+            reject_control_bytes: bool = true,
+            /// See `LineReader.Options.require_terminator`. `Follower` sets
+            /// it, and rewinds and reads a half-written line again once the
+            /// writer has finished it.
+            require_terminator: bool = false,
+            /// See `LineReader.Options.skip_bom`.
+            skip_bom: bool = true,
+            /// See `LineReader.Options.crlf`.
+            crlf: bool = true,
+            /// See `LineReader.Options.oversized_member`; the member is
+            /// `lines.oversizedMember()`. A `.pretty` record refused while
+            /// it was being joined is looked at as far as the physical line
+            /// that took it past the bound.
+            oversized_member: ?[]const u8 = null,
+            /// What a line that is not a `T` does, and a damaged one.
+            on_malformed: @FieldType(LineReader.Options, "on_malformed") = .fail,
 
-        /// The framing half, as the line reader takes it.
-        fn framing(options: Options) LineReader.Options {
-            return .{
-                .max_line_bytes = options.max_line_bytes,
-                .skip_blank = options.skip_blank,
-                .record_separator = options.record_separator,
-                .reject_control_bytes = options.reject_control_bytes,
-                .require_terminator = options.require_terminator,
-                .skip_bom = options.skip_bom,
-                .crlf = options.crlf,
-                .oversized_member = options.oversized_member,
-                .on_malformed = options.on_malformed,
-            };
-        }
-    };
+            /// The framing half, as the line reader takes it.
+            fn framing(options: @This()) LineReader.Options {
+                return .{
+                    .max_line_bytes = options.max_line_bytes,
+                    .skip_blank = options.skip_blank,
+                    .record_separator = options.record_separator,
+                    .reject_control_bytes = options.reject_control_bytes,
+                    .require_terminator = options.require_terminator,
+                    .skip_bom = options.skip_bom,
+                    .crlf = options.crlf,
+                    .oversized_member = options.oversized_member,
+                    .on_malformed = options.on_malformed,
+                };
+            }
+        };
+    }
 
     /// What `next` can report: everything `LineReader.next` can, and
     /// `MalformedLine`.
@@ -110,8 +113,9 @@ const shared = struct {
 /// Threads: a `Reader` has no global state and no lock. Two readers on two
 /// streams are independent and may run on two threads at once — that is what
 /// `Follower`'s tests do — but one `Reader` is not shared between threads.
-/// `accept` is how each record is read (`json.Accept`).
-pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
+/// `shape` is what each record's reading is compiled for (`json.Shape`).
+pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
+    const Json = json.Reading(shape);
     return struct {
         /// The line layer: the stream, where this reader is in it, and what
         /// it refused. `lines.number` is the number of the line `next` last
@@ -127,7 +131,7 @@ pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
 
         const Self = @This();
 
-        pub const Options = shared.Options;
+        pub const Options = shared.Options(shape);
 
         pub const NextError = shared.NextError;
 
@@ -220,7 +224,7 @@ pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
         /// lines after it here, which means reading them.
         pub fn parse(self: *Self, raw: RawLine) NextError!?Line(T) {
             _ = self.arena.reset(.retain_capacity);
-            if (json.parseLeaky(T, self.arena.allocator(), raw.line, accept, self.options.parse)) |value| {
+            if (Json.parseLeaky(T, self.arena.allocator(), raw.line, self.options.parse)) |value| {
                 return .{ .value = value, .line = raw.line, .number = raw.number, .offset = raw.offset };
             } else |err| {
                 @branchHint(.unlikely);
@@ -262,7 +266,7 @@ pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
             while (start < raw.line.len and (rest[start] == ' ' or rest[start] == '\t' or rest[start] == '\r')) start += 1;
             if (start == raw.line.len) return null;
             _ = self.arena.reset(.retain_capacity);
-            const found = json.parsePrefixLeaky(T, self.arena.allocator(), rest, accept, self.options.parse) catch return null;
+            const found = Json.parsePrefixLeaky(T, self.arena.allocator(), rest, self.options.parse) catch return null;
             // Whitespace to the end of the line the value ended on, which
             // is where the record ends.
             var at = found.end;
@@ -305,7 +309,7 @@ pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
                 _ = end.follow(record);
             }
             _ = self.arena.reset(.retain_capacity);
-            const value = json.parseLeaky(T, self.arena.allocator(), record, accept, self.options.parse) catch |err| {
+            const value = Json.parseLeaky(T, self.arena.allocator(), record, self.options.parse) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 return self.malformed(raw.number, record, err);
             };
@@ -318,7 +322,7 @@ pub fn Reader(comptime T: type, comptime accept: json.Accept) type {
             self.lines.fault.parse(
                 number,
                 line_mod.decodeError(err),
-                line_mod.whereItFailed(T, self.arena.allocator(), record, accept, self.options.parse),
+                line_mod.whereItFailed(T, self.arena.allocator(), record, shape, self.options.parse),
             );
             switch (self.options.on_malformed) {
                 .fail => return error.MalformedLine,

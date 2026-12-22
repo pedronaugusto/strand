@@ -12,11 +12,10 @@ const api = @import("json/api.zig");
 const testing = std.testing;
 
 /// What Go's `encoding/json` reads as.
-const lenient: json.Accept = .{
+const GoJson = json.Reading(.{ .duplicates = .merge, .nulls = .keep });
+const lenient: GoJson.ParseOptions = .{
     .ignore_unknown_fields = true,
-    .duplicates = .merge,
     .names = .fold_case,
-    .nulls = .keep,
     .integers = .digits,
     .invalid_unicode = .replace,
 };
@@ -44,14 +43,53 @@ const Batch = struct {
     transfer: []const u8 = "",
 };
 
-fn batch(arena: std.mem.Allocator, input: []const u8) json.ParseError(Batch, lenient)!Batch {
-    return json.parseLeaky(Batch, arena, input, lenient, .{});
+fn batch(arena: std.mem.Allocator, input: []const u8) GoJson.ParseError(Batch)!Batch {
+    return GoJson.parseLeaky(Batch, arena, input, lenient);
 }
 
 fn first(arena: std.mem.Allocator, input: []const u8) !Transfer {
     const b = try batch(arena, input);
     try testing.expectEqual(@as(usize, 1), b.objects.len);
     return b.objects[0].?;
+}
+
+test "json's default reading is strict and compiles no lenient path" {
+    const strict: core.Reading = .{ .merge = .never, .keep_nulls = false };
+    try testing.expectEqual(strict, comptime api.Of(.json, .{}).reading);
+    try testing.expectEqual(strict, comptime api.Of(.jsonc, .{}).reading);
+    try testing.expectEqual(strict, comptime api.Of(.json5, .{}).reading);
+}
+
+test "a parse's options never leave the reading they were compiled for" {
+    inline for (.{ .json, .jsonc, .json5 }) |grammar| inline for (.{ .refuse, .keep }) |nulls| {
+        const Asked = api.Of(grammar, .{ .nulls = nulls });
+        inline for (comptime std.enums.values(json.Duplicates)) |duplicates| {
+            try testing.expect(comptime Asked.reading.covers(Asked.acceptance(.{ .duplicates = duplicates })));
+        }
+        // Where the shape says what a member given twice does, no option does.
+        inline for (.{ .by_type, .merge }) |duplicates| {
+            const Said = api.Of(grammar, .{ .duplicates = duplicates, .nulls = nulls });
+            try testing.expect(comptime Said.reading.covers(Said.acceptance(.{})));
+            try testing.expect(!@hasField(Said.Options, "duplicates"));
+        }
+    };
+}
+
+test "JSONC and JSON5 read in another shape, as JSON does" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const P = struct { p: struct { x: u8 = 0, y: u8 = 7 } = .{} };
+    const shape: json.Shape = .{ .duplicates = .merge, .nulls = .keep };
+    inline for (.{ json, json.jsonc, json.json5 }) |dialect| {
+        const read = try dialect.Reading(shape).parseLeaky(P, a, "{\"p\":{\"x\":1},\"p\":{\"y\":null}}", .{});
+        try testing.expectEqual(@as(u8, 1), read.p.x);
+        try testing.expectEqual(@as(u8, 7), read.p.y);
+        // The options every shape has are honoured under it.
+        try testing.expectError(error.UnknownField, dialect.Reading(shape).parseLeaky(P, a, "{\"q\":1}", .{}));
+        _ = try dialect.Reading(shape).parseLeaky(P, a, "{\"q\":1}", .{ .ignore_unknown_fields = true });
+        try testing.expect(dialect.Reading(.{}).ParseOptions == json.ParseOptions);
+    }
 }
 
 test "a member finds its field by exact name, then by case folding" {
@@ -67,7 +105,7 @@ test "a member finds its field by exact name, then by case folding" {
     try testing.expectEqual(@as(i64, 1), t.size);
     try testing.expectEqualStrings("", t.oid);
     const K = struct { kind: u8 = 0 };
-    try testing.expectEqual(@as(u8, 4), (try json.parseLeaky(K, a, "{\"\u{212a}IND\":4}", .{ .names = .fold_case }, .{})).kind);
+    try testing.expectEqual(@as(u8, 4), (try json.parseLeaky(K, a, "{\"\u{212a}IND\":4}", .{ .names = .fold_case })).kind);
     // A map's keys are its own: no folding.
     const d = try first(a, "{\"objects\":[{\"actions\":{\"Download\":{\"href\":\"x\"}}}]}");
     try testing.expectEqualStrings("Download", d.actions.items[0].key);
@@ -75,8 +113,8 @@ test "a member finds its field by exact name, then by case folding" {
     const s = try first(a, "{\"objects\":[{\"actions\":{\"download\":{\"href\":\"x\",\"ID\":\"i\"}}}]}");
     try testing.expectEqualStrings("", s.actions.items[0].value.?.id);
     // By default a name is exact.
-    try testing.expectError(error.UnknownField, json.parseLeaky(K, a, "{\"KIND\":4}", .{}, .{}));
-    try testing.expectEqual(@as(u8, 0), (try json.parseLeaky(K, a, "{\"KIND\":4}", .{ .ignore_unknown_fields = true }, .{})).kind);
+    try testing.expectError(error.UnknownField, json.parseLeaky(K, a, "{\"KIND\":4}", .{}));
+    try testing.expectEqual(@as(u8, 0), (try json.parseLeaky(K, a, "{\"KIND\":4}", .{ .ignore_unknown_fields = true })).kind);
     // A letter outside ASCII folds as Unicode's simple folding has it, as
     // Go's `encoding/json` matches it: `É` with `é`, the three sigmas with
     // one another; `ß` folds to no `ss` (that is full folding).
@@ -90,12 +128,12 @@ test "a member finds its field by exact name, then by case folding" {
             .strasse = .{ .name = "stra\u{df}e" },
         } };
     };
-    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(E, a, "{\"\u{e9}T\u{e9}\":1}", .{ .names = .fold_case }, .{})).name);
-    try testing.expectEqual(@as(u8, 2), (try json.parseLeaky(E, a, "{\"\u{c9}T\u{c9}\":2}", .{ .names = .fold_case }, .{})).name);
-    try testing.expectEqual(@as(u8, 3), (try json.parseLeaky(E, a, "{\"\u{3a3}\":3}", .{ .names = .fold_case }, .{})).sigma);
-    try testing.expectEqual(@as(u8, 4), (try json.parseLeaky(E, a, "{\"\u{3c2}\":4}", .{ .names = .fold_case }, .{})).sigma);
-    try testing.expectEqual(@as(u8, 5), (try json.parseLeaky(E, a, "{\"STRA\u{df}E\":5}", .{ .names = .fold_case }, .{})).strasse);
-    try testing.expectError(error.UnknownField, json.parseLeaky(E, a, "{\"STRASSE\":6}", .{ .names = .fold_case }, .{}));
+    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(E, a, "{\"\u{e9}T\u{e9}\":1}", .{ .names = .fold_case })).name);
+    try testing.expectEqual(@as(u8, 2), (try json.parseLeaky(E, a, "{\"\u{c9}T\u{c9}\":2}", .{ .names = .fold_case })).name);
+    try testing.expectEqual(@as(u8, 3), (try json.parseLeaky(E, a, "{\"\u{3a3}\":3}", .{ .names = .fold_case })).sigma);
+    try testing.expectEqual(@as(u8, 4), (try json.parseLeaky(E, a, "{\"\u{3c2}\":4}", .{ .names = .fold_case })).sigma);
+    try testing.expectEqual(@as(u8, 5), (try json.parseLeaky(E, a, "{\"STRA\u{df}E\":5}", .{ .names = .fold_case })).strasse);
+    try testing.expectError(error.UnknownField, json.parseLeaky(E, a, "{\"STRASSE\":6}", .{ .names = .fold_case }));
 }
 
 test "null keeps a value as it is and empties an optional, a sequence and a map" {
@@ -114,16 +152,16 @@ test "null keeps a value as it is and empties an optional, a sequence and a map"
     try testing.expectEqualStrings("", h.actions.items[0].value.?.header.items[0].value);
     // A record's field keeps its default; an element read fresh is its zero.
     const D = struct { port: u16 = 22, list: []const u32 = &.{7}, codes: []const u32 = &.{} };
-    const kept = try json.parseLeaky(D, a, "{\"port\":null,\"list\":null,\"codes\":[null,1]}", .{ .nulls = .keep }, .{});
+    const kept = try json.Reading(.{ .nulls = .keep }).parseLeaky(D, a, "{\"port\":null,\"list\":null,\"codes\":[null,1]}", .{});
     try testing.expectEqual(@as(u16, 22), kept.port);
     try testing.expectEqual(@as(usize, 0), kept.list.len);
     try testing.expectEqualSlices(u32, &.{ 0, 1 }, kept.codes);
     // At the root, a type's zero; a type with none still refuses null.
-    try testing.expectEqualStrings("", (try json.parseLeaky(Batch, a, "null", lenient, .{})).transfer);
+    try testing.expectEqualStrings("", (try GoJson.parseLeaky(Batch, a, "null", lenient)).transfer);
     const Mode = enum { on, off };
-    try testing.expectError(error.UnexpectedType, json.parseLeaky([]const Mode, a, "[null]", .{ .nulls = .keep }, .{}));
+    try testing.expectError(error.UnexpectedType, json.Reading(.{ .nulls = .keep }).parseLeaky([]const Mode, a, "[null]", .{}));
     // By default null is no value of a type without one.
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(D, a, "{\"port\":null}", .{}, .{}));
+    try testing.expectError(error.UnexpectedType, json.parseLeaky(D, a, "{\"port\":null}", .{}));
 }
 
 test "a type that holds null itself reads it; one with its own reading keeps its value" {
@@ -135,14 +173,14 @@ test "a type that holds null itself reads it; one with its own reading keeps its
         value: json.Value = .{ .boolean = true },
         stamp: Stamp = .{},
     };
-    const t = try json.parseLeaky(T, a, "{\"raw\":null,\"value\":null,\"stamp\":null}", .{ .nulls = .keep }, .{});
+    const t = try json.Reading(.{ .nulls = .keep }).parseLeaky(T, a, "{\"raw\":null,\"value\":null,\"stamp\":null}", .{});
     try testing.expectEqualStrings("null", t.raw.bytes);
     try testing.expect(t.value == .null_value);
     try testing.expectEqualStrings("zero", t.stamp.text);
-    const merged = try json.parseLeaky(T, a, "{\"stamp\":\"then\",\"stamp\":null}", lenient, .{});
+    const merged = try GoJson.parseLeaky(T, a, "{\"stamp\":\"then\",\"stamp\":null}", lenient);
     try testing.expectEqualStrings("then", merged.stamp.text);
     // A type of its own is read afresh when its member comes again.
-    const again = try json.parseLeaky(T, a, "{\"stamp\":\"then\",\"STAMP\":\"now\"}", lenient, .{});
+    const again = try GoJson.parseLeaky(T, a, "{\"stamp\":\"then\",\"STAMP\":\"now\"}", lenient);
     try testing.expectEqualStrings("now", again.stamp.text);
 }
 
@@ -176,7 +214,7 @@ test "a member given twice is read into what the first left" {
     try testing.expectEqual(@as(i64, 2), s.objects[0].?.size);
     // An array's too.
     const A = struct { pair: [2]struct { x: u8 = 0, y: u8 = 0 } = .{ .{}, .{} } };
-    const p = try json.parseLeaky(A, a, "{\"pair\":[{\"x\":1},{\"y\":2}],\"pair\":[{\"y\":3},{}]}", .{ .duplicates = .merge }, .{});
+    const p = try json.Reading(.{ .duplicates = .merge }).parseLeaky(A, a, "{\"pair\":[{\"x\":1},{\"y\":2}],\"pair\":[{\"y\":3},{}]}", .{});
     try testing.expectEqual(@as(u8, 1), p.pair[0].x);
     try testing.expectEqual(@as(u8, 3), p.pair[0].y);
     try testing.expectEqual(@as(u8, 2), p.pair[1].y);
@@ -188,24 +226,24 @@ test "a member given twice: refused by default, or the first, the last, or as it
     const a = state.allocator();
     const P = struct { p: struct { x: u8 = 0, y: u8 = 0 } = .{} };
     const input = "{\"p\":{\"x\":1},\"p\":{\"y\":2}}";
-    try testing.expectError(error.DuplicateField, json.parseLeaky(P, a, input, .{}, .{}));
-    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(P, a, input, .{ .duplicates = .first }, .{})).p.x);
-    const last = try json.parseLeaky(P, a, input, .{ .duplicates = .last }, .{});
+    try testing.expectError(error.DuplicateField, json.parseLeaky(P, a, input, .{}));
+    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(P, a, input, .{ .duplicates = .first })).p.x);
+    const last = try json.parseLeaky(P, a, input, .{ .duplicates = .last });
     try testing.expectEqual(@as(u8, 0), last.p.x);
     try testing.expectEqual(@as(u8, 2), last.p.y);
     const Merging = struct {
         p: struct { x: u8 = 0, y: u8 = 0 } = .{},
         pub const strand = .{ .duplicates = .merge };
     };
-    const declared = try json.parseLeaky(Merging, a, input, .{ .duplicates = null }, .{});
+    const declared = try json.Reading(.{ .duplicates = .by_type }).parseLeaky(Merging, a, input, .{});
     try testing.expectEqual(@as(u8, 1), declared.p.x);
     try testing.expectEqual(@as(u8, 2), declared.p.y);
     // A map's keys: refused, or the first or the last.
     const M = core.Pairs([]const u8, u8);
-    try testing.expectError(error.DuplicateField, json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{}, .{}));
-    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{ .duplicates = .first }, .{})).items[0].value);
-    try testing.expectEqual(@as(u8, 2), (try json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{ .duplicates = .last }, .{})).items[0].value);
-    try testing.expectEqual(@as(usize, 2), (try json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{ .duplicates = null }, .{})).items.len);
+    try testing.expectError(error.DuplicateField, json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{}));
+    try testing.expectEqual(@as(u8, 1), (try json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{ .duplicates = .first })).items[0].value);
+    try testing.expectEqual(@as(u8, 2), (try json.parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{ .duplicates = .last })).items[0].value);
+    try testing.expectEqual(@as(usize, 2), (try json.Reading(.{ .duplicates = .by_type }).parseLeaky(M, a, "{\"k\":1,\"k\":2}", .{})).items.len);
 }
 
 test "an integer is a whole number, or under .digits one written as an integer" {
@@ -221,14 +259,14 @@ test "an integer is a whole number, or under .digits one written as an integer" 
     try testing.expectError(error.UnexpectedType, batch(a, "{\"objects\":[{\"authenticated\":1}]}"));
     try testing.expectError(error.UnexpectedType, batch(a, "{\"transfer\":5}"));
     const N = struct { n: u8 = 0 };
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(N, a, "{\"n\":-0}", lenient, .{}));
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(struct { n: u128 = 0 }, a, "{\"n\":-0}", lenient, .{}));
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(struct { n: i128 = 0 }, a, "{\"n\":1e2}", lenient, .{}));
-    try testing.expectEqual(@as(f64, 1.5), (try json.parseLeaky(struct { f: f64 = 0 }, a, "{\"f\":1.5}", lenient, .{})).f);
-    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(struct { f: f64 = 0 }, a, "{\"f\":1e400}", lenient, .{}));
+    try testing.expectError(error.UnexpectedType, GoJson.parseLeaky(N, a, "{\"n\":-0}", lenient));
+    try testing.expectError(error.UnexpectedType, GoJson.parseLeaky(struct { n: u128 = 0 }, a, "{\"n\":-0}", lenient));
+    try testing.expectError(error.UnexpectedType, GoJson.parseLeaky(struct { n: i128 = 0 }, a, "{\"n\":1e2}", lenient));
+    try testing.expectEqual(@as(f64, 1.5), (try GoJson.parseLeaky(struct { f: f64 = 0 }, a, "{\"f\":1.5}", lenient)).f);
+    try testing.expectError(error.NumberOutOfRange, GoJson.parseLeaky(struct { f: f64 = 0 }, a, "{\"f\":1e400}", lenient));
     // By default a whole number in any spelling is an integer.
-    try testing.expectEqual(@as(u8, 100), (try json.parseLeaky(N, a, "{\"n\":1e2}", .{}, .{})).n);
-    try testing.expectEqual(@as(u8, 0), (try json.parseLeaky(N, a, "{\"n\":-0}", .{}, .{})).n);
+    try testing.expectEqual(@as(u8, 100), (try json.parseLeaky(N, a, "{\"n\":1e2}", .{})).n);
+    try testing.expectEqual(@as(u8, 0), (try json.parseLeaky(N, a, "{\"n\":-0}", .{})).n);
 }
 
 test "text that is not Unicode is refused, or read with U+FFFD" {
@@ -238,18 +276,18 @@ test "text that is not Unicode is refused, or read with U+FFFD" {
     try testing.expectEqualStrings("\u{ff}\u{fffd}x", (try first(a, "{\"objects\":[{\"oid\":\"\\u00ff\\ud800x\"}]}")).oid);
     try testing.expectEqualStrings("bad\u{fffd}", (try first(a, "{\"objects\":[{\"oid\":\"bad\xff\"}]}")).oid);
     const M = struct { m: []const u8 = "" };
-    try testing.expectEqualStrings("\u{10000}\u{fffd}\u{fffd}A\x00", (try json.parseLeaky(M, a, "{\"m\":\"\\ud800\\udc00\\udc00\\ud800A\\u0000\"}", lenient, .{})).m);
-    try testing.expectEqualStrings("\u{fffd}\u{fffd}\u{fffd}", (try json.parseLeaky(M, a, "{\"m\":\"\xed\xa0\x80\"}", lenient, .{})).m);
+    try testing.expectEqualStrings("\u{10000}\u{fffd}\u{fffd}A\x00", (try GoJson.parseLeaky(M, a, "{\"m\":\"\\ud800\\udc00\\udc00\\ud800A\\u0000\"}", lenient)).m);
+    try testing.expectEqualStrings("\u{fffd}\u{fffd}\u{fffd}", (try GoJson.parseLeaky(M, a, "{\"m\":\"\xed\xa0\x80\"}", lenient)).m);
     // Keys too: a map's, and a member's, which then names no field.
-    const keys = try json.parseLeaky(core.Pairs([]const u8, u8), a, "{\"k\xff\":1,\"\\udc00\":2}", lenient, .{});
+    const keys = try GoJson.parseLeaky(core.Pairs([]const u8, u8), a, "{\"k\xff\":1,\"\\udc00\":2}", lenient);
     try testing.expectEqualStrings("k\u{fffd}", keys.items[0].key);
     try testing.expectEqualStrings("\u{fffd}", keys.items[1].key);
-    try testing.expectEqualStrings("", (try json.parseLeaky(M, a, "{\"m\xff\":\"x\",\"skipped\":\"\xff\\udc00\",\"n\":{\"\xff\":[\"\xff\"]}}", lenient, .{})).m);
+    try testing.expectEqualStrings("", (try GoJson.parseLeaky(M, a, "{\"m\xff\":\"x\",\"skipped\":\"\xff\\udc00\",\"n\":{\"\xff\":[\"\xff\"]}}", lenient)).m);
     // Outside a string a stray byte is still not JSON.
     try testing.expectError(error.SyntaxError, batch(a, "{\"objects\":[]}\xff"));
     // By default each is refused.
-    try testing.expectError(error.SyntaxError, json.parseLeaky(M, a, "{\"m\":\"bad\xff\"}", .{}, .{}));
-    try testing.expectError(error.SyntaxError, json.parseLeaky(M, a, "{\"m\":\"\\ud800\"}", .{}, .{}));
+    try testing.expectError(error.SyntaxError, json.parseLeaky(M, a, "{\"m\":\"bad\xff\"}", .{}));
+    try testing.expectError(error.SyntaxError, json.parseLeaky(M, a, "{\"m\":\"\\ud800\"}", .{}));
 }
 
 test "one value read off the front, the rest left" {
@@ -258,7 +296,7 @@ test "one value read off the front, the rest left" {
     const a = state.allocator();
     const input = "{\"objects\":[]} trailing garbage";
     try testing.expectError(error.SyntaxError, batch(a, input));
-    const read = try json.parsePrefixLeaky(Batch, a, input, lenient, .{});
+    const read = try GoJson.parsePrefixLeaky(Batch, a, input, lenient);
     try testing.expectEqual(@as(usize, 0), read.value.objects.len);
     try testing.expectEqualStrings(" trailing garbage", input[read.end..]);
 }
@@ -275,13 +313,13 @@ test "fuzz: any bytes are read or refused under every reading choice" {
             defer state.deinit();
             const a = state.allocator();
             if (batch(a, input)) |_| {} else |_| {}
-            if (json.parsePrefixLeaky(Batch, a, input, lenient, .{})) |_| {} else |_| {}
-            if (json.parseLeaky(json.Value, a, input, lenient, .{})) |_| {} else |_| {}
+            if (GoJson.parsePrefixLeaky(Batch, a, input, lenient)) |_| {} else |_| {}
+            if (GoJson.parseLeaky(json.Value, a, input, lenient)) |_| {} else |_| {}
             // What the reading took is text: it reads again as it was read.
-            if (json.parseLeaky(Batch, a, input, lenient, .{})) |b| {
+            if (GoJson.parseLeaky(Batch, a, input, lenient)) |b| {
                 var out: std.Io.Writer.Allocating = .init(a);
                 try json.write(&out.writer, b, .{});
-                const again = try json.parseLeaky(Batch, a, out.written(), .{}, .{});
+                const again = try json.parseLeaky(Batch, a, out.written(), .{});
                 var twice: std.Io.Writer.Allocating = .init(a);
                 try json.write(&twice.writer, again, .{});
                 try testing.expectEqualStrings(out.written(), twice.written());
@@ -312,10 +350,17 @@ test "an object as wide as the item limit takes is read, in work that grows as i
     const a = state.allocator();
     const narrow = try wide(a, 1000, "");
     const text = try wide(a, 10_000, "");
-    inline for ([_]json.Accept{ .{}, .{ .duplicates = .first }, .{ .duplicates = .last }, .{ .duplicates = .merge } }) |accept| {
-        var few = try json.parse(json.Value, testing.allocator, narrow, accept, .{});
+    inline for (.{
+        .{ json, json.ParseOptions{} },
+        .{ json, json.ParseOptions{ .duplicates = .first } },
+        .{ json, json.ParseOptions{ .duplicates = .last } },
+        .{ json.Reading(.{ .duplicates = .merge }), json.Reading(.{ .duplicates = .merge }).ParseOptions{} },
+    }) |case| {
+        const reading = case[0];
+        const options = case[1];
+        var few = try reading.parse(json.Value, testing.allocator, narrow, options);
         defer few.deinit();
-        var many = try json.parse(json.Value, testing.allocator, text, accept, .{});
+        var many = try reading.parse(json.Value, testing.allocator, text, options);
         defer many.deinit();
         try testing.expectEqual(10_000, many.value.object.len);
         try testing.expectEqualStrings("k0009999", many.value.object[9999].key);
@@ -323,17 +368,17 @@ test "an object as wide as the item limit takes is read, in work that grows as i
         try testing.expect(many.work_used < 15 * few.work_used);
     }
     // Members of a record that no field names, read past.
-    var few = try json.parse(Known, testing.allocator, narrow, .{ .ignore_unknown_fields = true }, .{});
+    var few = try json.parse(Known, testing.allocator, narrow, .{ .ignore_unknown_fields = true });
     defer few.deinit();
-    var many = try json.parse(Known, testing.allocator, text, .{ .ignore_unknown_fields = true }, .{});
+    var many = try json.parse(Known, testing.allocator, text, .{ .ignore_unknown_fields = true });
     defer many.deinit();
     try testing.expect(many.work_used < 15 * few.work_used);
     // An object passed over whole, and one checked as it is written.
     const inside = try std.mem.concat(a, u8, &.{ "{\"x\":", text, "}" });
     inline for (.{ .stream, .tape }) |backend| {
-        _ = try api.parseLeakyWith(Known, .json, backend, a, inside, .{ .ignore_unknown_fields = true }, .{});
-        _ = try api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{});
-        _ = try api.parseLeakyWith(struct { x: json.Raw }, .json, backend, a, inside, .{}, .{});
+        _ = try api.Of(.json, .{}).parseLeakyWith(Known, backend, a, inside, .{ .ignore_unknown_fields = true });
+        _ = try api.Of(.json, .{}).parseLeakyWith(json.Value, backend, a, text, .{});
+        _ = try api.Of(.json, .{}).parseLeakyWith(struct { x: json.Raw }, backend, a, inside, .{});
     }
 }
 
@@ -342,8 +387,8 @@ test "a member given twice is refused among any number, however it is spelled" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const a = state.allocator();
-    const passed: json.Accept = .{ .ignore_unknown_fields = true };
-    const replacing: json.Accept = .{ .ignore_unknown_fields = true, .invalid_unicode = .replace };
+    const passed: json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const replacing: json.ParseOptions = .{ .ignore_unknown_fields = true, .invalid_unicode = .replace };
     // Each side of where names are found by their hashes, and of what is held inline.
     for ([_]usize{ 1, 8, 9, 15, 16, 17, 18, 128, 129, 300 }) |n| {
         const last = try a.print("k{d:0>7}", .{n - 1});
@@ -358,23 +403,23 @@ test "a member given twice is refused among any number, however it is spelled" {
             const text = try wide(a, n, again);
             const inside = try std.mem.concat(a, u8, &.{ "{\"x\":", text, "}" });
             inline for (.{ .stream, .tape }) |backend| {
-                try testing.expectError(error.DuplicateField, api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{}));
-                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, inside, passed, .{}));
-                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, inside, replacing, .{}));
-                try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json5, backend, a, inside, passed, .{}));
+                try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(json.Value, backend, a, text, .{}));
+                try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(Known, backend, a, inside, passed));
+                try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(Known, backend, a, inside, replacing));
+                try testing.expectError(error.DuplicateField, api.Of(.json5, .{}).parseLeakyWith(Known, backend, a, inside, passed));
             }
         }
         const replaced = try std.mem.concat(a, u8, &.{ "{\"x\":", try wide(a, n, ",\"\xff\":1,\"\\ufffd\":2"), "}" });
         inline for (.{ .stream, .tape }) |backend| {
-            try testing.expectError(error.DuplicateField, api.parseLeakyWith(Known, .json, backend, a, replaced, replacing, .{}));
-            _ = try api.parseLeakyWith(Known, .json, backend, a, try wide(a, n, ",\"\\u006c\":2"), passed, .{});
+            try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(Known, backend, a, replaced, replacing));
+            _ = try api.Of(.json, .{}).parseLeakyWith(Known, backend, a, try wide(a, n, ",\"\\u006c\":2"), passed);
         }
         // The last given, and the first kept, among as many.
         const again = try wide(a, n, ",\"k0000000\":2");
-        const kept = try json.parseLeaky(json.Value, a, again, .{ .duplicates = .last }, .{});
+        const kept = try json.parseLeaky(json.Value, a, again, .{ .duplicates = .last });
         try testing.expectEqual(n, kept.object.len);
         try testing.expectEqualStrings("2", kept.object[0].value.number);
-        try testing.expectEqualStrings("1", (try json.parseLeaky(json.Value, a, again, .{ .duplicates = .first }, .{})).object[0].value.number);
+        try testing.expectEqualStrings("1", (try json.parseLeaky(json.Value, a, again, .{ .duplicates = .first })).object[0].value.number);
     }
 }
 
@@ -387,14 +432,14 @@ test "a wide object inside a wide object leaves the outer one's names told apart
     const more = ",\"l1\":1,\"l2\":2";
     const good = try wide(a, 200, try std.mem.concat(a, u8, &.{ ",\"x\":", inner, more }));
     inline for (.{ .stream, .tape }) |backend| {
-        const read = try api.parseLeakyWith(json.Value, .json, backend, a, good, .{}, .{});
+        const read = try api.Of(.json, .{}).parseLeakyWith(json.Value, backend, a, good, .{});
         try testing.expectEqual(203, read.object.len);
         try testing.expectEqual(200, read.object[200].value.object.len);
         for ([_][]const u8{ ",\"k0000000\":2", ",\"k0000150\":2", ",\"\\u006b0000003\":2", ",\"x\":2", ",\"l1\":2" }) |again| {
             const text = try wide(a, 200, try std.mem.concat(a, u8, &.{ ",\"x\":", inner, more, again }));
-            try testing.expectError(error.DuplicateField, api.parseLeakyWith(json.Value, .json, backend, a, text, .{}, .{}));
+            try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(json.Value, backend, a, text, .{}));
             const inside = try std.mem.concat(a, u8, &.{ "{\"y\":", text, "}" });
-            try testing.expectError(error.DuplicateField, api.parseLeakyWith(struct { a: u8 = 0 }, .json, backend, a, inside, .{ .ignore_unknown_fields = true }, .{}));
+            try testing.expectError(error.DuplicateField, api.Of(.json, .{}).parseLeakyWith(struct { a: u8 = 0 }, backend, a, inside, .{ .ignore_unknown_fields = true }));
         }
     }
 }

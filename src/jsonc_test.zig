@@ -23,15 +23,15 @@ test "JSONC: comments where whitespace may be, and a comma after the last member
         \\}
         \\// done
     ;
-    var parsed = try json.jsonc.parse(Settings, gpa, input, .{}, .{});
+    var parsed = try json.jsonc.parse(Settings, gpa, input, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("a // b /* c */", parsed.value.name);
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, parsed.value.sizes);
     try std.testing.expect(parsed.value.nested.on);
     // Plain JSON has neither.
-    try std.testing.expectError(error.SyntaxError, json.parse(Settings, gpa, input, .{}, .{}));
-    try std.testing.expectError(error.SyntaxError, json.parse([]const u32, gpa, "[1,]", .{}, .{}));
-    try std.testing.expectError(error.SyntaxError, json.parse([]const u32, gpa, "[1] // x", .{}, .{}));
+    try std.testing.expectError(error.SyntaxError, json.parse(Settings, gpa, input, .{}));
+    try std.testing.expectError(error.SyntaxError, json.parse([]const u32, gpa, "[1,]", .{}));
+    try std.testing.expectError(error.SyntaxError, json.parse([]const u32, gpa, "[1] // x", .{}));
 }
 
 test "JSONC refuses what JSONC does not allow" {
@@ -45,28 +45,28 @@ test "JSONC refuses what JSONC does not allow" {
         "[1] # not a comment",
     };
     for (cases) |input| {
-        try std.testing.expectError(error.SyntaxError, json.jsonc.parse([]const u32, gpa, input, .{}, options));
+        try std.testing.expectError(error.SyntaxError, json.jsonc.parse([]const u32, gpa, input, options));
     }
-    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(struct { a: u8 }, gpa, "{\"a\":1,,}", .{}, options));
-    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(struct { a: u8 = 0 }, gpa, "{,}", .{}, options));
+    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(struct { a: u8 }, gpa, "{\"a\":1,,}", options));
+    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(struct { a: u8 = 0 }, gpa, "{,}", options));
     // A comment alone is no value.
-    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(u8, gpa, "// nothing", .{}, options));
-    var empty = try json.jsonc.parse([]const u32, gpa, "[ /* none */ ]", .{}, options);
+    try std.testing.expectError(error.SyntaxError, json.jsonc.parse(u8, gpa, "// nothing", options));
+    var empty = try json.jsonc.parse([]const u32, gpa, "[ /* none */ ]", options);
     defer empty.deinit();
     try std.testing.expectEqual(0, empty.value.len);
-    var line_end = try json.jsonc.parse(u8, gpa, "7 // no newline", .{}, options);
+    var line_end = try json.jsonc.parse(u8, gpa, "7 // no newline", options);
     defer line_end.deinit();
     try std.testing.expectEqual(7, line_end.value);
 }
 
 test "a Raw read from JSONC keeps its comments, and parses as JSONC" {
     const Carrier = struct { payload: json.Raw };
-    var parsed = try json.jsonc.parse(Carrier, gpa, "{\"payload\": [1, /* two */ 2,],}", .{}, .{});
+    var parsed = try json.jsonc.parse(Carrier, gpa, "{\"payload\": [1, /* two */ 2,],}", .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("[1, /* two */ 2,]", parsed.value.payload.bytes);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const values = try json.jsonc.parseLeaky([]const u32, arena.allocator(), parsed.value.payload.bytes, .{}, .{});
+    const values = try json.jsonc.parseLeaky([]const u32, arena.allocator(), parsed.value.payload.bytes, .{});
     try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, values);
 }
 
@@ -120,14 +120,14 @@ fn sameAsPlain(_: void, case: *shakedown.Case) anyerror!void {
     try json.write(&out.writer, value, .{ .whitespace = if (gen.boolean(case.source)) .indent_2 else .minified });
     const input = try decorate(case, out.written());
     case.note("input: {s}", .{input});
-    var parsed = try json.jsonc.parse(Generated, case.gpa, input, .{}, .{});
+    var parsed = try json.jsonc.parse(Generated, case.gpa, input, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings(value.text, parsed.value.text);
     try std.testing.expectEqualSlices(i32, value.numbers, parsed.value.numbers);
     try std.testing.expectEqual(value.inner.flag, parsed.value.inner.flag);
     for (value.inner.words, parsed.value.inner.words) |w, g| try std.testing.expectEqualStrings(w, g);
     // The same text without the dialect is plain JSON exactly when nothing was added.
-    const plain = json.parse(Generated, case.gpa, input, .{}, .{});
+    const plain = json.parse(Generated, case.gpa, input, .{});
     if (plain) |p| {
         var held = p;
         held.deinit();

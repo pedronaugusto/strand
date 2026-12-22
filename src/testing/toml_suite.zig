@@ -57,7 +57,7 @@ fn decoder(cases: []const Case, version: toml.Version) !usize {
                 failures += 1;
                 continue;
             };
-            const expected = try json.parseLeaky(json.Value, a, expected_json, .{}, .{});
+            const expected = try json.parseLeaky(json.Value, a, expected_json, .{});
             if (!matches(value, expected)) {
                 std.debug.print("{t}: {s}: read as another value\n", .{ version, case.name });
                 failures += 1;
@@ -80,7 +80,7 @@ fn encoder(cases: []const Case, version: toml.Version) !void {
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const expected = try json.parseLeaky(json.Value, a, expected_json, .{}, .{});
+        const expected = try json.parseLeaky(json.Value, a, expected_json, .{});
         const value = try fromTagged(a, expected);
         var out: std.Io.Writer.Allocating = .init(a);
         toml.write(&out.writer, value, .{ .allocator = a }) catch |err| {

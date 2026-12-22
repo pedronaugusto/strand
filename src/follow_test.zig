@@ -45,7 +45,7 @@ fn produce(io: std.Io, file: std.Io.File, buffer: []u8, count: u64) !void {
 /// end; a producer on the caller's own thread reports its failure as a failed
 /// test.
 fn consume(io: std.Io, source: *std.Io.File.Reader, count: u64) !void {
-    var follower: Follower(Event, .{}) = .init(testing.allocator, source, .{
+    var follower: Follower(Event) = .init(testing.allocator, source, .{
         .wait = .{ .poll = .literal("100us") },
     });
     defer follower.deinit(io);
@@ -87,8 +87,8 @@ test "a producer task and a follower task over one growing file" {
 }
 
 /// Follows `source` until it is cancelled, which is the only way it ends.
-fn followUntilCanceled(io: std.Io, source: *std.Io.File.Reader) Follower(Event, .{}).NextError!void {
-    var follower: Follower(Event, .{}) = .init(testing.allocator, source, .{
+fn followUntilCanceled(io: std.Io, source: *std.Io.File.Reader) Follower(Event).NextError!void {
+    var follower: Follower(Event) = .init(testing.allocator, source, .{
         .wait = .{ .poll = .literal("1ms") },
     });
     defer follower.deinit(io);
@@ -108,7 +108,7 @@ test "a follower checks cancellation before handing over a buffered record" {
     }} });
     defer fio.deinit();
     const io = fio.io();
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{});
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{});
     defer follower.deinit(io);
     try testing.expectError(error.Canceled, follower.next(io));
     try testing.expectEqual(@as(u64, 0), follower.reader.lines.number);
@@ -133,7 +133,7 @@ test "a half-written line is not a line until it is finished" {
     defer fixture.deinit();
     try fixture.write_file.writeStreamingAll(testing.io, "{\"kind\":\"whole\"}\n{\"kind\":\"hal");
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{});
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{});
     defer follower.deinit(testing.io);
 
     try testing.expectEqualStrings("whole", (try follower.next(testing.io)).value.kind);
@@ -154,7 +154,7 @@ test "an over-long line finished after it was refused is not read twice" {
     var fixture = try Fixture.init(torn_long_head, 512);
     defer fixture.deinit();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .reader = .{ .max_line_bytes = .fromRaw(16) },
         .wait = .{ .poll = .literal("100us") },
     });
@@ -176,7 +176,7 @@ test "an over-long line finished while the follower waits is not read twice" {
     var fixture = try Fixture.init(torn_long_head, 512);
     defer fixture.deinit();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .reader = .{ .max_line_bytes = .fromRaw(16) },
         .wait = .{ .poll = .literal("100us") },
     });
@@ -184,7 +184,7 @@ test "an over-long line finished while the follower waits is not read twice" {
     try testing.expectError(error.LineTooLong, follower.next(testing.io));
 
     const Next = struct {
-        fn run(active: *Follower(Event, .{})) !void {
+        fn run(active: *Follower(Event)) !void {
             const line = try active.next(testing.io);
             try testing.expectEqualStrings("b", line.value.kind);
             try testing.expectEqual(@as(u64, 2), line.number);
@@ -206,7 +206,7 @@ test "a follower still recognizes a byte-order mark after starting empty" {
     var fixture = try Fixture.init("", 512);
     defer fixture.deinit();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
     });
     defer follower.deinit(testing.io);
@@ -222,14 +222,14 @@ test "a follower does not revisit a skipped complete line while waiting" {
     var fixture = try Fixture.init("not json\n", 512);
     defer fixture.deinit();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .reader = .{ .on_malformed = .skip },
         .wait = .{ .poll = .literal("100us") },
     });
     defer follower.deinit(testing.io);
 
     const Next = struct {
-        fn run(active: *Follower(Event, .{})) !void {
+        fn run(active: *Follower(Event)) !void {
             const line = try active.next(testing.io);
             try testing.expectEqualStrings("after", line.value.kind);
             try testing.expectEqual(@as(u64, 2), line.number);
@@ -251,7 +251,7 @@ test "a wake is a way to wait that is not a sleep" {
     try fixture.write_file.writeStreamingAll(testing.io, "{\"kind\":\"first\"}\n");
 
     var pulse: aegis.Pulse = .init();
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .wake = .{ .pulse = &pulse, .timeout = .literal("50ms") } },
     });
     defer follower.deinit(testing.io);
@@ -267,7 +267,7 @@ test "a truncated file is reported rather than spliced onto the old one" {
     defer fixture.deinit();
     try fixture.write_file.writeStreamingAll(testing.io, "{\"kind\":\"before\"}\n");
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
     });
     defer follower.deinit(testing.io);
@@ -295,7 +295,7 @@ test "a truncated file is reported rather than spliced onto the old one" {
 /// The lines a plain reader makes of `bytes`, as "number:line" strings.
 fn readingOf(bytes: []const u8) !std.ArrayList([]const u8) {
     var source: std.Io.Reader = .fixed(bytes);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     var out: std.ArrayList([]const u8) = .empty;
@@ -336,9 +336,9 @@ test "a follower resumed from a checkpoint reads every line exactly once" {
 
     // A follower that reads part of the file and is then interrupted, with
     // a checkpoint taken at the line it had reached.
-    var point: Follower(Event, .{}).Checkpoint = undefined;
+    var point: Follower(Event).Checkpoint = undefined;
     {
-        var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+        var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
             .wait = .{ .poll = .literal("100us") },
             .identity = .{ .fingerprint = .{ .length = 32 } },
         });
@@ -356,7 +356,7 @@ test "a follower resumed from a checkpoint reads every line exactly once" {
     // A second follower, built from the checkpoint over a handle of its own
     // — the first one is gone, as it would be after a crash.
     var again = fixture.file.reader(testing.io, fixture.write_buffer);
-    var second: Follower(Event, .{}) = try .resumeFrom(
+    var second: Follower(Event) = try .resumeFrom(
         testing.allocator,
         testing.io,
         &again,
@@ -392,19 +392,19 @@ test "a checkpoint of a log that rotated while nothing read it begins the new fi
         .data = "{\"kind\":\"old\",\"at\":1}\n{\"kind\":\"old\",\"at\":2}\n",
     });
 
-    const options: Follower(Event, .{}).Options = .{
+    const options: Follower(Event).Options = .{
         .wait = .{ .poll = .literal("100us") },
         .identity = .{ .fingerprint = .{ .length = 20 } },
     };
 
-    var point: Follower(Event, .{}).Checkpoint = undefined;
+    var point: Follower(Event).Checkpoint = undefined;
     {
         const file = try tmp.dir.openFile(testing.io, "log.jsonl", .{});
         defer file.close(testing.io);
         var buffer: [128]u8 = undefined;
         var source = file.reader(testing.io, &buffer);
 
-        var follower: Follower(Event, .{}) = .init(testing.allocator, &source, options);
+        var follower: Follower(Event) = .init(testing.allocator, &source, options);
         defer follower.deinit(testing.io);
         try testing.expectEqualStrings("old", (try follower.next(testing.io)).value.kind);
         point = try follower.checkpoint(testing.io);
@@ -424,7 +424,7 @@ test "a checkpoint of a log that rotated while nothing read it begins the new fi
     var buffer: [128]u8 = undefined;
     var source = file.reader(testing.io, &buffer);
 
-    var follower: Follower(Event, .{}) = try .resumeFrom(testing.allocator, testing.io, &source, point, options);
+    var follower: Follower(Event) = try .resumeFrom(testing.allocator, testing.io, &source, point, options);
     defer follower.deinit(testing.io);
 
     // Not the file the checkpoint named, so it is read from its start and
@@ -440,7 +440,7 @@ test "a checkpoint is a line like any other" {
     var fixture = try fixtures.Fixture.init("{\"kind\":\"one\"}\n{\"kind\":\"two\"}\n", 64);
     defer fixture.deinit();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
     });
     defer follower.deinit(testing.io);
@@ -456,10 +456,9 @@ test "a checkpoint is a line like any other" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const read = try json.parseLeaky(
-        Follower(Event, .{}).Checkpoint,
+        Follower(Event).Checkpoint,
         arena.allocator(),
         out.written()[0 .. out.written().len - 1],
-        .{},
         .{},
     );
     try testing.expectEqual(point.offset, read.offset);
@@ -517,7 +516,7 @@ test "the opener is an interface, and a test hands over the files itself" {
     var buffer: [256]u8 = undefined;
     var source = first.reader(testing.io, &buffer);
     {
-        var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+        var follower: Follower(Event) = .init(testing.allocator, &source, .{
             .wait = .{ .poll = .literal("100us") },
             .reopen = staged.opener(),
         });
@@ -638,7 +637,7 @@ test "a rotation that keeps the file's number is followed by its content" {
     var source = file.reader(testing.io, &buffer);
 
     var path: PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "log.jsonl" };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+    var follower: Follower(Event) = .init(testing.allocator, &source, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
         .identity = .{ .fingerprint = .{} },
@@ -671,7 +670,7 @@ test "a follower given an opener follows the path across a rename" {
     var source = file.reader(testing.io, &buffer);
 
     var path: PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "log.jsonl" };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+    var follower: Follower(Event) = .init(testing.allocator, &source, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
     });
@@ -759,7 +758,7 @@ test "a path that names nothing between a rotation's rename and its create is wa
     defer fio.deinit();
     const io = fio.io();
 
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+    var follower: Follower(Event) = .init(testing.allocator, &source, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = gap.opener(),
     });
@@ -792,7 +791,7 @@ test "an opener that fails for any other reason ends the follow" {
         }
     };
     var context: u8 = 0;
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = .{ .context = &context, .openFn = Refusing.open, .closeFn = Refusing.close },
     });
@@ -815,7 +814,7 @@ test "the old file is read to its end before the new one is started" {
     var source = file.reader(testing.io, &buffer);
 
     var path: PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "log.jsonl" };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+    var follower: Follower(Event) = .init(testing.allocator, &source, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
     });
@@ -888,7 +887,7 @@ test "what the old file was given just before the rotation is read before the ne
     defer replacement.close(testing.io);
 
     var path: LastAppend = .{ .grows = fixture.write_file, .at = before.len, .text = "\"b\"}\n{\"kind\":\"c\"}\n", .now = replacement };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
     });
@@ -909,7 +908,7 @@ test "a file rewritten where it stands is read from its top however it has grown
     defer same.close(testing.io);
 
     var path: LastAppend = .{ .grows = fixture.write_file, .at = first.len, .text = "{\"kind\":\"c\"}\n", .now = same };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &fixture.reader, .{
+    var follower: Follower(Event) = .init(testing.allocator, &fixture.reader, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
         .identity = .{ .fingerprint = .{ .length = first.len } },
@@ -934,7 +933,7 @@ test "a truncation is begun again rather than reported when there is an opener" 
     var source = file.reader(testing.io, &buffer);
 
     var path: PathOpener = .{ .dir = .of(tmp.dir), .sub_path = "log.jsonl" };
-    var follower: Follower(Event, .{}) = .init(testing.allocator, &source, .{
+    var follower: Follower(Event) = .init(testing.allocator, &source, .{
         .wait = .{ .poll = .literal("100us") },
         .reopen = path.opener(),
     });
@@ -988,7 +987,7 @@ test "two writers on two tasks share nothing" {
         .{ right.written(), "right" },
     }) |pair| {
         var source: std.Io.Reader = .fixed(pair[0]);
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         var seen: u64 = 0;
         while (try reader.next()) |line| : (seen += 1) {
@@ -1000,13 +999,13 @@ test "two writers on two tasks share nothing" {
 }
 
 test "a checkpoint with the old identity shape is refused" {
-    const Checkpoint = Follower(struct {}, .{}).Checkpoint;
+    const Checkpoint = Follower(struct {}).Checkpoint;
     for ([_][]const u8{
         "{\"file\":{\"inode\":7},\"offset\":12}",
         "{\"file\":{\"inode\":7,\"volume\":9,\"fingerprint\":null},\"offset\":12}",
         "{\"file\":{\"inode\":7,\"volume\":9,\"fingerprint\":123},\"offset\":12}",
     }) |old| {
-        try testing.expectError(error.UnknownField, json.parseLeaky(Checkpoint, testing.allocator, old, .{}, .{}));
+        try testing.expectError(error.UnknownField, json.parseLeaky(Checkpoint, testing.allocator, old, .{}));
     }
 }
 
@@ -1019,7 +1018,7 @@ test "a taken identity keeps every bit of the file id" {
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
         try writeLine(&out.writer, b);
-        const read = try json.parseLeaky(Identity.Taken, testing.allocator, std.mem.trimEnd(u8, out.written(), "\n"), .{}, .{});
+        const read = try json.parseLeaky(Identity.Taken, testing.allocator, std.mem.trimEnd(u8, out.written(), "\n"), .{});
         try testing.expectEqual(b.id.file, read.id.file);
         try testing.expect(b.eql(read));
     } else {
@@ -1028,17 +1027,17 @@ test "a taken identity keeps every bit of the file id" {
 }
 
 test "the identity policy names the volume-qualified file id" {
-    const options: Follower(struct {}, .{}).Options = .{};
+    const options: Follower(struct {}).Options = .{};
     const policy = options.identity;
     try testing.expectEqualStrings("file_id", @tagName(policy));
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try writeLine(&out.writer, policy);
     try testing.expectEqualStrings("{\"file_id\":{}}\n", out.written());
-    const read = try json.parseLeaky(Identity, testing.allocator, std.mem.trimEnd(u8, out.written(), "\n"), .{}, .{});
+    const read = try json.parseLeaky(Identity, testing.allocator, std.mem.trimEnd(u8, out.written(), "\n"), .{});
     try testing.expectEqual(policy, read);
 }
 
 test "the old inode identity policy is refused" {
-    try testing.expectError(error.UnknownVariant, json.parseLeaky(Identity, testing.allocator, "{\"inode\":{}}", .{}, .{}));
+    try testing.expectError(error.UnknownVariant, json.parseLeaky(Identity, testing.allocator, "{\"inode\":{}}", .{}));
 }

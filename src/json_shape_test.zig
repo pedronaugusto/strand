@@ -25,9 +25,9 @@ test "a bracket that closes the other kind of container is refused, whatever rea
         "{\"a\":1]",
     }) |line| {
         // A line that is not a record at all is refused as that first.
-        try testing.expect(std.meta.isError(json.parseLeaky(Carrying, a, line, .{ .ignore_unknown_fields = true }, .{})));
-        try testing.expectError(error.SyntaxError, json.parseLeaky(json.Value, a, line, .{}, .{}));
-        try testing.expectError(error.SyntaxError, json.parseLeaky(json.Raw, a, line, .{}, .{}));
+        try testing.expect(std.meta.isError(json.parseLeaky(Carrying, a, line, .{ .ignore_unknown_fields = true })));
+        try testing.expectError(error.SyntaxError, json.parseLeaky(json.Value, a, line, .{}));
+        try testing.expectError(error.SyntaxError, json.parseLeaky(json.Raw, a, line, .{}));
     }
 }
 
@@ -43,14 +43,14 @@ fn expectRoundTrip(expected: anytype) !void {
     var encoded: std.Io.Writer.Allocating = .init(a);
     try json.write(&encoded.writer, expected, .{});
     const bytes = encoded.written();
-    try testing.expectEqualDeep(expected, try json.parseLeaky(T, a, bytes, .{}, .{}));
+    try testing.expectEqualDeep(expected, try json.parseLeaky(T, a, bytes, .{}));
 
     inline for (.{ jsonl.Format.minified, jsonl.Format.pretty }) |format| {
         var out: std.Io.Writer.Allocating = .init(a);
         var writer: jsonl.Writer(T) = .init(&out.writer, .{ .format = format });
         try writer.write(expected);
         var input: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(T, .{}) = .init(testing.allocator, &input, .{ .format = format });
+        var reader: jsonl.Reader(T) = .init(testing.allocator, &input, .{ .format = format });
         defer reader.deinit();
         try testing.expectEqualDeep(expected, (try reader.next()).?.value);
         try testing.expectEqual(null, try reader.next());
@@ -71,22 +71,22 @@ fn expectRoundTrip(expected: anytype) !void {
         try a.print("{{\"data\":{{\"item\":{s}}},\"v\":2}}", .{bytes}),
         try a.print("{{\"v\":1,\"data\":{{\"item\":{s}}}}}", .{bytes}),
     }) |envelope| {
-        try testing.expectEqualDeep(expected, (try json.parseLeaky(jsonl.Versioned(Payload), a, envelope, .{}, .{})).value.item);
+        try testing.expectEqualDeep(expected, (try json.parseLeaky(jsonl.Versioned(Payload), a, envelope, .{})).value.item);
     }
 
     const framed = try std.mem.concat(a, u8, &.{ bytes, "\n" });
     var fixture = try fixtures.Fixture.init(framed, 1);
     defer fixture.deinit();
-    var tail: jsonl.Tail(T, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(1) });
+    var tail: jsonl.Tail(T) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(1) });
     defer tail.deinit();
     try testing.expectEqualDeep(expected, (try tail.prev()).?.value);
-    var batch_tail: jsonl.Tail(T, .{}) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(1) });
+    var batch_tail: jsonl.Tail(T) = try .init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(1) });
     defer batch_tail.deinit();
     var batch = try batch_tail.last(testing.allocator, 1);
     defer batch.deinit();
     try testing.expectEqualDeep(expected, batch.value[0]);
     try fixture.reader.seekTo(0);
-    var follower: jsonl.Follower(T, .{}) = .init(testing.allocator, &fixture.reader, .{});
+    var follower: jsonl.Follower(T) = .init(testing.allocator, &fixture.reader, .{});
     defer follower.deinit(testing.io);
     try testing.expectEqualDeep(expected, (try follower.next(testing.io)).value);
 }
@@ -158,7 +158,7 @@ test "a vector holds exactly its lanes" {
         .{ @Vector(3, u8), "{}" },
         .{ @Vector(3, u8), "null" },
     }) |case| {
-        try testing.expect(std.meta.isError(json.parseLeaky(case[0], a, case[1], .{}, .{})));
+        try testing.expect(std.meta.isError(json.parseLeaky(case[0], a, case[1], .{})));
     }
 }
 
@@ -187,7 +187,7 @@ test "a catch-all arm holding the record as read writes it back as it was" {
     defer arena.deinit();
     const a = arena.allocator();
     const line = "{\"at\":1,\"kind\":\"new\",\"why\":[true]}";
-    const message = try json.parseLeaky(Message, a, line, .{}, .{});
+    const message = try json.parseLeaky(Message, a, line, .{});
     try testing.expectEqualStrings(line, message.other.bytes);
     var out: std.Io.Writer.Allocating = .init(a);
     try json.write(&out.writer, message, .{});
@@ -199,8 +199,8 @@ test "an integer narrower than a digit reads any spelling of its values" {
     defer arena.deinit();
     const a = arena.allocator();
     const Narrow = struct { one: u1, three: i3 };
-    const value = try json.parseLeaky(Narrow, a, "{\"one\":1e0,\"three\":-0.4e1}", .{}, .{});
+    const value = try json.parseLeaky(Narrow, a, "{\"one\":1e0,\"three\":-0.4e1}", .{});
     try testing.expectEqual(@as(u1, 1), value.one);
     try testing.expectEqual(@as(i3, -4), value.three);
-    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Narrow, a, "{\"one\":2e0,\"three\":0}", .{}, .{}));
+    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Narrow, a, "{\"one\":2e0,\"three\":0}", .{}));
 }

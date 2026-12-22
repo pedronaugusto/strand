@@ -134,9 +134,9 @@ test "json5-tests: every case read as the reference reads it, or refused as it i
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const accept: json.Accept = .{ .duplicates = .last };
+    const options: json.ParseOptions = .{ .duplicates = .last };
     for (cases) |case| {
-        const read = json.json5.parseLeaky(json.Value, a, case.input, accept, .{});
+        const read = json.json5.parseLeaky(json.Value, a, case.input, options);
         const expected = case.expected orelse {
             if (read) |_| {
                 std.debug.print("unexpected acceptance: {s}\n", .{case.name});
@@ -147,12 +147,12 @@ test "json5-tests: every case read as the reference reads it, or refused as it i
             std.debug.print("unexpected refusal: {s}: {s}\n", .{ case.name, @errorName(err) });
             return err;
         };
-        if (!try same(a, value, try json.json5.parseLeaky(json.Value, a, expected, .{}, .{}))) {
+        if (!try same(a, value, try json.json5.parseLeaky(json.Value, a, expected, .{}))) {
             std.debug.print("not the reference's value: {s}\n", .{case.name});
             return error.TestUnexpectedResult;
         }
         if (std.mem.endsWith(u8, case.name, ".json") and !std.mem.eql(u8, case.name, "comments/irregular-block-comment.json")) {
-            if (!try same(a, value, try json.parseLeaky(json.Value, a, case.input, accept, .{}))) {
+            if (!try same(a, value, try json.parseLeaky(json.Value, a, case.input, options))) {
                 std.debug.print("not JSON's value: {s}\n", .{case.name});
                 return error.TestUnexpectedResult;
             }
@@ -170,8 +170,8 @@ fn same(a: std.mem.Allocator, x: json.Value, y: json.Value) !bool {
         .boolean => |b| return b == y.boolean,
         .string => |s| return std.mem.eql(u8, s, y.string),
         .number => |n| {
-            const p = try json.json5.parseLeaky(f64, a, n, .{}, .{});
-            const q = try json.json5.parseLeaky(f64, a, y.number, .{}, .{});
+            const p = try json.json5.parseLeaky(f64, a, n, .{});
+            const q = try json.json5.parseLeaky(f64, a, y.number, .{});
             if (std.math.isNan(p)) return std.math.isNan(q);
             return p == q and std.math.signbit(p) == std.math.signbit(q);
         },

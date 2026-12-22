@@ -46,13 +46,12 @@ const Message = union(enum) {
 /// every value in `arena` so the whole batch outlives the reader.
 fn readAll(
     comptime T: type,
-    comptime accept: json.Accept,
     arena: std.mem.Allocator,
     input: []const u8,
-    options: jsonl.Reader(T, accept).Options,
+    options: jsonl.Reader(T).Options,
 ) !std.ArrayList(T) {
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(T, accept) = .init(testing.allocator, &source, options);
+    var reader: jsonl.Reader(T) = .init(testing.allocator, &source, options);
     defer reader.deinit();
 
     var out: std.ArrayList(T) = .empty;
@@ -85,7 +84,7 @@ test "round trip: what the writer writes, the reader reads" {
     // `note` is null on two of the three, and left out rather than written.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), "\"note\""));
 
-    var parsed = try readAll(Event, .{}, arena.allocator(), out.written(), .{});
+    var parsed = try readAll(Event, arena.allocator(), out.written(), .{});
     defer parsed.deinit(testing.allocator);
 
     try testing.expectEqual(events.len, parsed.items.len);
@@ -118,7 +117,7 @@ test "round trip: tagged unions" {
     try testing.expectEqual(.ping, json.tagOf(Message, it.next().?.line).?);
     try testing.expectEqual(.goodbye, json.tagOf(Message, it.next().?.line).?);
 
-    var parsed = try readAll(Message, .{}, arena.allocator(), out.written(), .{});
+    var parsed = try readAll(Message, arena.allocator(), out.written(), .{});
     defer parsed.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 3), parsed.items[0].hello.version);
     try testing.expectEqual(@as(u64, 99), parsed.items[1].ping);
@@ -139,7 +138,7 @@ test "a recursive pointer schema is written and read back" {
     try writer.write(node);
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Node, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Node) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     const decoded = (try reader.next()).?.value;
     try testing.expectEqual(@as(u8, 7), decoded.value);
@@ -155,7 +154,7 @@ test "unknown fields are refused unless ignored, missing fields take their defau
         \\{"kind":"open"}
         \\
     ;
-    var parsed = try readAll(Event, .{ .ignore_unknown_fields = true }, arena.allocator(), input, .{});
+    var parsed = try readAll(Event, arena.allocator(), input, .{ .parse = .{ .ignore_unknown_fields = true } });
     defer parsed.deinit(testing.allocator);
 
     try testing.expectEqual(@as(usize, 2), parsed.items.len);
@@ -167,7 +166,7 @@ test "unknown fields are refused unless ignored, missing fields take their defau
 
     // By default, the same line is a hard error.
     var strict: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &strict, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &strict, .{});
     defer reader.deinit();
     try testing.expectError(error.MalformedLine, reader.next());
     try testing.expectEqual(error.UnknownField, reader.lines.fault.err.?);
@@ -182,7 +181,7 @@ test "a malformed line is reported by number, and the stream survives it" {
     ;
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     try testing.expectEqualStrings("first", (try reader.next()).?.value.kind);
@@ -207,7 +206,7 @@ test "a malformed line says where in it the parse gave up" {
     ;
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     // The brace that turned out to be where a key had to be.
@@ -232,7 +231,7 @@ test "a malformed line says where in it the parse gave up" {
 
 test "an over-long line has no offset in it to report" {
     var source: std.Io.Reader = .fixed("{\"kind\":\"far too long for this\"}\n{\"kind\":\"ok\"}\n");
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(8) });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(8) });
     defer reader.deinit();
 
     // The line never reached `std.json`, so there is nothing to have a
@@ -251,7 +250,7 @@ test "on_malformed = .skip passes over the bad line" {
     ;
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .on_malformed = .skip });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .on_malformed = .skip });
     defer reader.deinit();
 
     try testing.expectEqualStrings("first", (try reader.next()).?.value.kind);
@@ -267,7 +266,7 @@ test "the last line needs no newline, and blank lines do not break numbering" {
     const input = "{\"kind\":\"first\"}\n\n   \n{\"kind\":\"last\"}";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     try testing.expectEqual(@as(u64, 1), (try reader.next()).?.number);
@@ -278,7 +277,7 @@ test "the last line needs no newline, and blank lines do not break numbering" {
 
     // Without skip_blank a blank line is a line, and it is not a `T`.
     var strict: std.Io.Reader = .fixed(input);
-    var keeper: jsonl.Reader(Event, .{}) = .init(testing.allocator, &strict, .{ .skip_blank = false });
+    var keeper: jsonl.Reader(Event) = .init(testing.allocator, &strict, .{ .skip_blank = false });
     defer keeper.deinit();
     _ = try keeper.next();
     try testing.expectError(error.MalformedLine, keeper.next());
@@ -289,7 +288,7 @@ test "CRLF is tolerated, and the terminator is not part of the line" {
     const input = "{\"kind\":\"first\"}\r\n{\"kind\":\"second\"}\r\n";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     const first = (try reader.next()).?;
@@ -300,7 +299,7 @@ test "CRLF is tolerated, and the terminator is not part of the line" {
     // whether it stands alone in the middle of a line or doubles up before
     // the one that does end it.
     var stray: std.Io.Reader = .fixed("{\"kind\":\"a\rb\"}\n{\"kind\":\"c\"}\r\r\n");
-    var strays: jsonl.Reader(Event, .{}) = .init(testing.allocator, &stray, .{});
+    var strays: jsonl.Reader(Event) = .init(testing.allocator, &stray, .{});
     defer strays.deinit();
     try testing.expectError(error.ControlByte, strays.next());
     try testing.expectEqual(@as(u64, 1), strays.lines.fault.line);
@@ -319,7 +318,7 @@ test "max_line_bytes is enforced, and the reader continues after the long line" 
     ;
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(32) });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(32) });
     defer reader.deinit();
 
     try testing.expectEqualStrings("short", (try reader.next()).?.value.kind);
@@ -336,12 +335,12 @@ test "max_line_bytes is enforced, and the reader continues after the long line" 
     const exact = "{\"kind\":\"0123456789012345\"}";
     try testing.expectEqual(@as(usize, 27), exact.len);
     var tight: std.Io.Reader = .fixed(exact);
-    var strict: jsonl.Reader(Event, .{}) = .init(testing.allocator, &tight, .{ .max_line_bytes = .fromRaw(exact.len) });
+    var strict: jsonl.Reader(Event) = .init(testing.allocator, &tight, .{ .max_line_bytes = .fromRaw(exact.len) });
     defer strict.deinit();
     try testing.expectEqualStrings("0123456789012345", (try strict.next()).?.value.kind);
 
     var tighter: std.Io.Reader = .fixed(exact);
-    var too_strict: jsonl.Reader(Event, .{}) = .init(testing.allocator, &tighter, .{ .max_line_bytes = .fromRaw(exact.len - 1) });
+    var too_strict: jsonl.Reader(Event) = .init(testing.allocator, &tighter, .{ .max_line_bytes = .fromRaw(exact.len - 1) });
     defer too_strict.deinit();
     try testing.expectError(error.LineTooLong, too_strict.next());
 }
@@ -422,7 +421,8 @@ test "a line past the bound keeps the member it is answered under" {
     inline for (.{ 16, 4096 }) |buffer_len| {
         var buffer: [buffer_len]u8 = undefined;
         var stream = fixtures.Chunked.init(input, &buffer, 7);
-        var requests: jsonl.Reader(Request, .{ .ignore_unknown_fields = true }) = .init(testing.allocator, &stream.interface, .{
+        var requests: jsonl.Reader(Request) = .init(testing.allocator, &stream.interface, .{
+            .parse = .{ .ignore_unknown_fields = true },
             .max_line_bytes = .fromRaw(128),
             .oversized_member = "id",
         });
@@ -635,7 +635,7 @@ test "a file read backwards ends where it is told to, and gives its lines as byt
     const bytes = "{\"a\":1}\nnot json\r\n{\"c\":3}\n\x00\x00\x00\x00";
     var fixture = try fixtures.Fixture.init(bytes, 64);
     defer fixture.deinit();
-    var tail: jsonl.Tail(json.Raw, .{}) = try .init(testing.allocator, &fixture.reader, .{
+    var tail: jsonl.Tail(json.Raw) = try .init(testing.allocator, &fixture.reader, .{
         .end = bytes.len - 4,
         .crlf = false,
         .reject_control_bytes = false,
@@ -653,7 +653,7 @@ test "a file read backwards ends where it is told to, and gives its lines as byt
     try testing.expectEqual(null, try tail.prevRaw());
 
     // An end past the file is a file shorter than it was said to be.
-    var past: jsonl.Tail(json.Raw, .{}) = try .init(testing.allocator, &fixture.reader, .{ .end = bytes.len + 1 });
+    var past: jsonl.Tail(json.Raw) = try .init(testing.allocator, &fixture.reader, .{ .end = bytes.len + 1 });
     defer past.deinit();
     try testing.expectError(error.Truncated, past.prevRaw());
 }
@@ -661,7 +661,7 @@ test "a file read backwards ends where it is told to, and gives its lines as byt
 test "the line bound excludes a CRLF terminator" {
     {
         var source: std.Io.Reader = .fixed("{}\r\n");
-        var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &source, .{
+        var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &source, .{
             .max_line_bytes = .fromRaw(2),
         });
         defer reader.deinit();
@@ -670,7 +670,7 @@ test "the line bound excludes a CRLF terminator" {
 
     var buffer: [2]u8 = undefined;
     var chunked: fixtures.Chunked = .init("{}\r\n", &buffer, 1);
-    var streamed: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &chunked.interface, .{
+    var streamed: jsonl.Reader(json.Value) = .init(testing.allocator, &chunked.interface, .{
         .max_line_bytes = .fromRaw(2),
     });
     defer streamed.deinit();
@@ -685,7 +685,7 @@ test "strings borrow from the line when they can, and are copied when they canno
     ;
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     const plain = (try reader.next()).?;
@@ -716,7 +716,7 @@ test "a line already in the stream's buffer is framed where it lies" {
     // never written to at all.
     {
         var source: std.Io.Reader = .fixed(input);
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
 
         var seen: usize = 0;
@@ -733,7 +733,7 @@ test "a line already in the stream's buffer is framed where it lies" {
     const buffer = try testing.allocator.alloc(u8, 32);
     defer testing.allocator.free(buffer);
     var chunked: fixtures.Chunked = .init(input, buffer, 32);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &chunked.interface, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &chunked.interface, .{});
     defer reader.deinit();
 
     var framed: usize = 0;
@@ -772,7 +772,7 @@ test "keep is what makes a value outlive its line" {
     var kept: Event = undefined;
     {
         var source: std.Io.Reader = .fixed(input);
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
 
         const first = (try reader.next()).?;
@@ -818,7 +818,7 @@ test "a long stream costs what one line costs" {
     }
 
     var source: std.Io.Reader = .fixed(input.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     var seen: u64 = 0;
@@ -847,7 +847,7 @@ test "parseLeaky and lines: the buffer already in memory" {
     var count: usize = 0;
     var it = jsonl.lines(buffer);
     while (it.next()) |line| : (count += 1) {
-        const event = try json.parseLeaky(Event, arena.allocator(), line.line, .{}, .{});
+        const event = try json.parseLeaky(Event, arena.allocator(), line.line, .{});
         try testing.expectEqual(line.number, count + 1);
         try testing.expect(event.kind.len > 0);
         // Nothing was copied: the field is a view into the original buffer.
@@ -858,24 +858,24 @@ test "parseLeaky and lines: the buffer already in memory" {
 
 test "parseOwned borrows nothing" {
     const line = "{\"kind\":\"open\"}";
-    var event = try json.parseOwned(Event, testing.allocator, line, .{}, .{});
+    var event = try json.parseOwned(Event, testing.allocator, line, .{});
     defer event.deinit();
     try testing.expectEqualStrings("open", event.value.kind);
     try testing.expect(!within(event.value.kind, line));
 }
 
 test "large unsigned integers accept exponent notation" {
-    const value = try json.parseLeaky(u128, testing.allocator, "2e38", .{}, .{});
+    const value = try json.parseLeaky(u128, testing.allocator, "2e38", .{});
     try testing.expectEqual(@as(u128, 200_000_000_000_000_000_000_000_000_000_000_000_000), value);
 
     var diagnostics: core.Diagnostics = .{};
-    const diagnosed = try json.parseLeaky(u128, testing.allocator, "2e38", .{}, .{ .diagnostics = &diagnostics });
+    const diagnosed = try json.parseLeaky(u128, testing.allocator, "2e38", .{ .diagnostics = &diagnostics });
     try testing.expectEqual(value, diagnosed);
 }
 
 test "an empty stream is a stream" {
     var source: std.Io.Reader = .fixed("");
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
     try testing.expectEqual(@as(u64, 0), reader.lines.number);
@@ -885,7 +885,7 @@ test "a byte-order mark belongs to the file, not to its first line" {
     const input = "\xEF\xBB\xBF{\"kind\":\"first\"}\n{\"kind\":\"second\"}\n";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     const first = (try reader.next()).?;
@@ -896,7 +896,7 @@ test "a byte-order mark belongs to the file, not to its first line" {
 
     // With the option off, `std.json` is shown the mark and says so.
     var marked: std.Io.Reader = .fixed(input);
-    var strict: jsonl.Reader(Event, .{}) = .init(testing.allocator, &marked, .{ .skip_bom = false });
+    var strict: jsonl.Reader(Event) = .init(testing.allocator, &marked, .{ .skip_bom = false });
     defer strict.deinit();
     try testing.expectError(error.MalformedLine, strict.next());
 
@@ -909,7 +909,7 @@ test "a control byte is a damaged line, named by number and offset" {
     const input = "{\"kind\":\"first\"}\n{\"kind\":\"se\x00cond\"}\n{\"kind\":\"third\"}\n";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     try testing.expectEqualStrings("first", (try reader.next()).?.value.kind);
@@ -925,7 +925,7 @@ test "a control byte is a damaged line, named by number and offset" {
 
     // Skipping treats it the way it treats any other line it cannot use.
     var skipping: std.Io.Reader = .fixed(input);
-    var skipper: jsonl.Reader(Event, .{}) = .init(testing.allocator, &skipping, .{ .on_malformed = .skip });
+    var skipper: jsonl.Reader(Event) = .init(testing.allocator, &skipping, .{ .on_malformed = .skip });
     defer skipper.deinit();
     try testing.expectEqualStrings("first", (try skipper.next()).?.value.kind);
     try testing.expectEqualStrings("third", (try skipper.next()).?.value.kind);
@@ -933,7 +933,7 @@ test "a control byte is a damaged line, named by number and offset" {
     // With the scan off the line is still refused, but by `std.json`, which
     // has no idea what it was looking at.
     var raw: std.Io.Reader = .fixed(input);
-    var tolerant: jsonl.Reader(Event, .{}) = .init(testing.allocator, &raw, .{ .reject_control_bytes = false });
+    var tolerant: jsonl.Reader(Event) = .init(testing.allocator, &raw, .{ .reject_control_bytes = false });
     defer tolerant.deinit();
     _ = try tolerant.next();
     try testing.expectError(error.MalformedLine, tolerant.next());
@@ -941,7 +941,7 @@ test "a control byte is a damaged line, named by number and offset" {
 
     // A tab is whitespace to JSON, so it is not damage.
     var tabbed: std.Io.Reader = .fixed("{\"kind\":\t\"fine\"}\n");
-    var tabs: jsonl.Reader(Event, .{}) = .init(testing.allocator, &tabbed, .{});
+    var tabs: jsonl.Reader(Event) = .init(testing.allocator, &tabbed, .{});
     defer tabs.deinit();
     try testing.expectEqualStrings("fine", (try tabs.next()).?.value.kind);
 }
@@ -961,7 +961,7 @@ test "pretty: a record written over several lines is read back as one" {
     try testing.expect(std.mem.count(u8, out.written(), "\n") > events.len);
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .format = .pretty });
     defer reader.deinit();
 
     const first = (try reader.next()).?;
@@ -984,7 +984,7 @@ test "pretty: a record written over several lines is read back as one" {
     try plain.writeAll(&events);
 
     var flat: std.Io.Reader = .fixed(minified.written());
-    var tolerant: jsonl.Reader(Event, .{}) = .init(testing.allocator, &flat, .{ .format = .pretty });
+    var tolerant: jsonl.Reader(Event) = .init(testing.allocator, &flat, .{ .format = .pretty });
     defer tolerant.deinit();
     try testing.expectEqual(@as(u64, 1), (try tolerant.next()).?.number);
     try testing.expectEqual(@as(u64, 2), (try tolerant.next()).?.number);
@@ -1003,7 +1003,7 @@ test "pretty: a record is parsed once its value ends, not once per line" {
         const record_len = std.mem.find(u8, out.written(), "\n}\n").? + 2;
 
         var source: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .format = .pretty });
         defer reader.deinit();
         var counts: work.Counts = .{};
         work.observe(&counts);
@@ -1029,7 +1029,7 @@ test "pretty: a record whole in the buffer is parsed where it lies, once" {
     const work = work_module;
     const input = "{\n  \"kind\": \"open\",\n  \"tags\": [\n    \"a\"\n  ]\n}\n\n{\"kind\":\"flat\"}   \n{\n\"kind\": \"last\"}\n";
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .format = .pretty });
     defer reader.deinit();
     var counts: work.Counts = .{};
     work.observe(&counts);
@@ -1067,7 +1067,7 @@ test "pretty: a record that is JSON but not a T is one malformed record" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .format = .pretty,
         .on_malformed = .skip,
     });
@@ -1089,7 +1089,7 @@ test "pretty: a record that never finishes is one malformed record" {
         \\  "kind": "truncated",
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .format = .pretty });
     defer reader.deinit();
 
     try testing.expectError(error.MalformedLine, reader.next());
@@ -1106,7 +1106,7 @@ test "pretty: a terminated prefix remains unfinished when a terminator is requir
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .format = .pretty,
         .require_terminator = true,
     });
@@ -1123,7 +1123,7 @@ test "pretty: a control byte on a joined line is what the reader says it is" {
     const input = "{\n\"kind\":\"a\x00\"}\n{\"kind\":\"b\"}\n";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .format = .pretty,
         .on_malformed = .skip,
     });
@@ -1149,7 +1149,7 @@ test "pretty: the bound is on the record, not on one of its lines" {
     try writer.write(.{ .kind = "after", .at = 2 });
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .format = .pretty,
         // Every physical line of the record fits; the record does not.
         .max_line_bytes = .fromRaw(24),
@@ -1234,7 +1234,8 @@ test "a record torn in the destination does not take the next one with it" {
         try log.write(.{ .kind = "b", .p = .{ .fail = false } });
 
         var source: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(struct { kind: []const u8 }, .{ .ignore_unknown_fields = true }) = .init(testing.allocator, &source, .{
+        var reader: jsonl.Reader(struct { kind: []const u8 }) = .init(testing.allocator, &source, .{
+            .parse = .{ .ignore_unknown_fields = true },
             .record_separator = separated,
             .on_malformed = .skip,
         });
@@ -1275,7 +1276,7 @@ test "write escapes every terminator that could break the framing" {
 
         // Which means it reads back as what went in.
         var source: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         const line = (try reader.next()).?;
         try testing.expectEqualStrings(raw, line.value.kind);
@@ -1288,7 +1289,7 @@ test "require_terminator: an unfinished last line is not a line" {
     const input = "{\"kind\":\"whole\"}\n{\"kind\":\"hal";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .require_terminator = true });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .require_terminator = true });
     defer reader.deinit();
 
     try testing.expectEqualStrings("whole", (try reader.next()).?.value.kind);
@@ -1298,7 +1299,7 @@ test "require_terminator: an unfinished last line is not a line" {
 
     // Without the option, the same bytes are a line, and a bad one.
     var again: std.Io.Reader = .fixed(input);
-    var plain: jsonl.Reader(Event, .{}) = .init(testing.allocator, &again, .{});
+    var plain: jsonl.Reader(Event) = .init(testing.allocator, &again, .{});
     defer plain.deinit();
     _ = try plain.next();
     try testing.expectError(error.MalformedLine, plain.next());
@@ -1323,7 +1324,7 @@ test "a long stream stops allocating once its buffers have grown" {
 
     var counting: shakedown.alloc.Counting = .init(testing.allocator);
     var source: std.Io.Reader = .fixed(input.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(counting.allocator(), &source, .{});
+    var reader: jsonl.Reader(Event) = .init(counting.allocator(), &source, .{});
     defer reader.deinit();
 
     // The first thousand lines are where the line buffer and the arena reach
@@ -1351,7 +1352,7 @@ test "a very large line is read without copying its strings" {
     try input.writer.writeAll("\",\"at\":1}\n{\"kind\":\"after\"}\n");
 
     var source: std.Io.Reader = .fixed(input.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .max_line_bytes = .fromRaw(payload_len + 1024),
     });
     defer reader.deinit();
@@ -1383,7 +1384,7 @@ test "a line knows the byte offset it began at" {
         "{\"kind\":\"third\"}";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     var seen: usize = 0;
@@ -1408,7 +1409,7 @@ test "an offset names the line a reader refused" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     _ = (try reader.next()).?;
@@ -1421,7 +1422,7 @@ test "an offset names the line a reader refused" {
 
     // And an over-long line, which never reaches `std.json` at all.
     var long: std.Io.Reader = .fixed("{\"kind\":\"x\"}\n{\"kind\":\"" ++ @as([200]u8, @splat('y')) ++ "\"}\n{\"kind\":\"z\"}\n");
-    var bounded: jsonl.Reader(Event, .{}) = .init(testing.allocator, &long, .{ .max_line_bytes = .fromRaw(64) });
+    var bounded: jsonl.Reader(Event) = .init(testing.allocator, &long, .{ .max_line_bytes = .fromRaw(64) });
     defer bounded.deinit();
     _ = (try bounded.next()).?;
     try testing.expectError(error.LineTooLong, bounded.next());
@@ -1440,7 +1441,7 @@ test "an offset is what turns a line number into a place to seek back to" {
     defer offsets.deinit(testing.allocator);
     {
         var source: std.Io.Reader = .fixed(input.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         while (try reader.next()) |line| {
             if (line.number % 10 == 0) try offsets.append(testing.allocator, line.offset);
@@ -1451,7 +1452,7 @@ test "an offset is what turns a line number into a place to seek back to" {
     // An index of fifty entries is enough to start a reader anywhere.
     for (offsets.items, 1..) |offset, tenth| {
         var source: std.Io.Reader = .fixed(input.written()[@intCast(offset)..]);
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         const line = (try reader.next()).?;
         try testing.expectEqual(@as(u64, tenth * 10 - 1), line.value.at);
@@ -1474,7 +1475,7 @@ test "a reader resumed at an offset carries the line number with it" {
     defer index.deinit(testing.allocator);
     {
         var source: std.Io.Reader = .fixed(input.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         while (try reader.next()) |line| {
             if (line.number % 10 == 0) try index.append(testing.allocator, .{
@@ -1490,7 +1491,7 @@ test "a reader resumed at an offset carries the line number with it" {
     // its own offset, and every line after it under the next ones.
     for (index.items) |mark| {
         var source: std.Io.Reader = .fixed(input.written()[@intCast(mark.offset)..]);
-        var reader: jsonl.Reader(Event, .{}) = .resumeAt(testing.allocator, &source, .{
+        var reader: jsonl.Reader(Event) = .resumeAt(testing.allocator, &source, .{
             .offset = mark.offset,
             .lines_before = mark.number - 1,
         }, .{});
@@ -1515,7 +1516,7 @@ test "a reader resumed at an offset carries the line number with it" {
 
     // Resumed at the end, there is nothing left and the count still holds.
     var empty: std.Io.Reader = .fixed("");
-    var done: jsonl.Reader(Event, .{}) = .resumeAt(testing.allocator, &empty, .{
+    var done: jsonl.Reader(Event) = .resumeAt(testing.allocator, &empty, .{
         .offset = input.written().len,
         .lines_before = 500,
     }, .{});
@@ -1531,7 +1532,7 @@ test "a resumed reader does not eat three bytes looking for a mark" {
     const offset = std.mem.findScalar(u8, input, '\n').? + 1;
 
     var source: std.Io.Reader = .fixed(input[offset..]);
-    var reader: jsonl.Reader(Event, .{}) = .resumeAt(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .resumeAt(testing.allocator, &source, .{
         .offset = offset,
         .lines_before = 1,
     }, .{});
@@ -1554,7 +1555,7 @@ test "skipped counts the lines a tolerant reader lost" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .on_malformed = .skip });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .on_malformed = .skip });
     defer reader.deinit();
 
     var seen: usize = 0;
@@ -1566,7 +1567,7 @@ test "skipped counts the lines a tolerant reader lost" {
 
     // A control byte is counted the same way.
     var damaged: std.Io.Reader = .fixed("{\"kind\":\"a\x00\"}\n{\"kind\":\"b\"}\n");
-    var tolerant: jsonl.Reader(Event, .{}) = .init(testing.allocator, &damaged, .{ .on_malformed = .skip });
+    var tolerant: jsonl.Reader(Event) = .init(testing.allocator, &damaged, .{ .on_malformed = .skip });
     defer tolerant.deinit();
     try testing.expectEqualStrings("b", (try tolerant.next()).?.value.kind);
     try testing.expectEqual(@as(u64, 1), tolerant.lines.skipped);
@@ -1582,7 +1583,7 @@ test "a repeated key is refused, kept first or kept last, as asked" {
     // Refused by default, whatever the type says.
     {
         var source: std.Io.Reader = .fixed(line);
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         try testing.expectError(error.MalformedLine, reader.next());
         try testing.expectEqual(error.DuplicateField, reader.lines.fault.err.?);
@@ -1596,10 +1597,34 @@ test "a repeated key is refused, kept first or kept last, as asked" {
             pub const strand = .{ .duplicates = case[0] };
         };
         var source: std.Io.Reader = .fixed(line);
-        var reader: jsonl.Reader(Keeping, .{ .duplicates = null }) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reading(.{ .duplicates = .by_type }).Reader(Keeping) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         try testing.expectEqualStrings(case[1], (try reader.next()).?.value.kind);
     }
+}
+
+test "each reader of a Reading reads in its shape" {
+    const line = "{\"kind\":\"first\",\"kind\":\"second\"}\n";
+    const Keeping = struct {
+        kind: []const u8,
+        pub const strand = .{ .duplicates = .last };
+    };
+    const typed = jsonl.Reading(.{ .duplicates = .by_type });
+    var fixture = try fixtures.Fixture.init(line, 64);
+    defer fixture.deinit();
+
+    var decoder: typed.Decoder(Keeping) = .init(testing.allocator, .{});
+    defer decoder.deinit();
+    try testing.expectEqualStrings("second", decoder.push(line).status.record.value.kind);
+
+    var tail: typed.Tail(Keeping) = try .init(testing.allocator, &fixture.reader, .{});
+    defer tail.deinit();
+    try testing.expectEqualStrings("second", (try tail.prev()).?.value.kind);
+
+    try fixture.reader.seekTo(0);
+    var follower: typed.Follower(Keeping) = .init(testing.allocator, &fixture.reader, .{});
+    defer follower.deinit(testing.io);
+    try testing.expectEqualStrings("second", (try follower.next(testing.io)).value.kind);
 }
 
 //=========================================================================
@@ -1625,7 +1650,7 @@ test "a separated stream says where every record begins" {
     try testing.expect(std.mem.startsWith(u8, out.written()[1..], "{\"kind\":\"open\""));
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .record_separator = true,
     });
     defer reader.deinit();
@@ -1655,7 +1680,7 @@ test "a torn record is what a separator makes visible" {
         "\x1e{\"kind\":\"third\"}\n";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
         .record_separator = true,
     });
     defer reader.deinit();
@@ -1691,7 +1716,7 @@ test "a torn record followed by a whole one on its line loses only itself" {
             var buffer: [5]u8 = undefined;
             var chunked: fixtures.Chunked = .init(input, &buffer, 2);
             var fixed: std.Io.Reader = .fixed(input);
-            var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+            var reader: jsonl.Reader(Event) = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
                 .record_separator = true,
                 .on_malformed = policy,
                 .max_line_bytes = .fromRaw(16),
@@ -1760,7 +1785,7 @@ test "a torn prefix does not count against a separated record's bound" {
 
     {
         var source: std.Io.Reader = .fixed(input.written());
-        var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &source, .{
+        var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &source, .{
             .record_separator = true,
             .max_line_bytes = .fromRaw(2),
         });
@@ -1770,7 +1795,7 @@ test "a torn prefix does not count against a separated record's bound" {
 
     var buffer: [7]u8 = undefined;
     var chunked: fixtures.Chunked = .init(input.written(), &buffer, 3);
-    var streamed: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &chunked.interface, .{
+    var streamed: jsonl.Reader(json.Value) = .init(testing.allocator, &chunked.interface, .{
         .record_separator = true,
         .max_line_bytes = .fromRaw(2),
     });
@@ -1810,7 +1835,7 @@ test "a separator is a decision both ends make" {
     // To a reader that was not told, the separator is a raw control byte,
     // which is what it is.
     var source: std.Io.Reader = .fixed(out.written());
-    var plain: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var plain: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer plain.deinit();
     try testing.expectError(error.ControlByte, plain.next());
     try testing.expectEqual(@as(?usize, 0), plain.lines.fault.offset);
@@ -1818,7 +1843,7 @@ test "a separator is a decision both ends make" {
     // And a stream with no separators on it is nothing but torn records to
     // a reader that was told there would be.
     var unseparated: std.Io.Reader = .fixed("{\"kind\":\"open\"}\n");
-    var expectant: jsonl.Reader(Event, .{}) = .init(testing.allocator, &unseparated, .{
+    var expectant: jsonl.Reader(Event) = .init(testing.allocator, &unseparated, .{
         .record_separator = true,
     });
     defer expectant.deinit();
@@ -1844,7 +1869,7 @@ test "a writer can be held to the bound its readers are held to" {
         try log.write(large);
 
         var source: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
             .max_line_bytes = .fromRaw(bound),
         });
         defer reader.deinit();
@@ -1872,7 +1897,7 @@ test "a writer can be held to the bound its readers are held to" {
     try testing.expectEqual(@as(u64, 2), log.count);
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(bound) });
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .max_line_bytes = .fromRaw(bound) });
     defer reader.deinit();
     try testing.expectEqualStrings("open", (try reader.next()).?.value.kind);
     try testing.expectEqualStrings("close", (try reader.next()).?.value.kind);
@@ -1915,7 +1940,7 @@ test "quoted Zig field names use JSON escaping" {
     try testing.expectEqualStrings("{\"quote\\\"slash\\\\é\":7}\n", actual.written());
 
     var source: std.Io.Reader = .fixed(actual.written());
-    var reader: jsonl.Reader(Odd, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Odd) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     try testing.expectEqual(@as(u8, 7), (try reader.next()).?.value.@"quote\"slash\\é");
 }
@@ -1940,7 +1965,7 @@ test "a null optional is written as null unless its field leaves it out" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     for ([_][]const u8{ left_out.written(), written_out.written() }) |bytes| {
-        var parsed = try readAll(Event, .{ .ignore_unknown_fields = true }, arena.allocator(), bytes, .{});
+        var parsed = try readAll(Event, arena.allocator(), bytes, .{ .parse = .{ .ignore_unknown_fields = true } });
         defer parsed.deinit(testing.allocator);
         try testing.expectEqual(@as(?[]const u8, null), parsed.items[0].note);
         try testing.expectEqualStrings("open", parsed.items[0].kind);
@@ -1958,7 +1983,7 @@ test "null tuple elements keep their positions" {
     try testing.expectEqualStrings("[null,1]\n", out.written());
 
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Pair, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Pair) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     const decoded = (try reader.next()).?.value;
     try testing.expectEqual(@as(?u8, null), decoded[0]);
@@ -2093,7 +2118,7 @@ test "a count is how often a stream of records reaches the disk" {
     var read_buffer: [4096]u8 = undefined;
     var file_reader = file.reader(testing.io, &read_buffer);
     try file_reader.seekTo(0);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &file_reader.interface, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &file_reader.interface, .{});
     defer reader.deinit();
     var seen: usize = 0;
     while (try reader.next()) |_| seen += 1;
@@ -2126,7 +2151,7 @@ test "a sync policy drains the destination before it asks the file" {
     var read_buffer: [4096]u8 = undefined;
     var file_reader = file.reader(testing.io, &read_buffer);
     try file_reader.seekTo(0);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &file_reader.interface, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &file_reader.interface, .{});
     defer reader.deinit();
     try testing.expectEqualStrings("one", (try reader.next()).?.value.kind);
     try testing.expectEqualStrings("two", (try reader.next()).?.value.kind);
@@ -2165,7 +2190,7 @@ test "a flush and a sync are also things to ask for one at a time" {
     var read_buffer: [4096]u8 = undefined;
     var file_reader = file.reader(testing.io, &read_buffer);
     try file_reader.seekTo(0);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &file_reader.interface, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &file_reader.interface, .{});
     defer reader.deinit();
     var seen: usize = 0;
     while (try reader.next()) |_| seen += 1;
@@ -2214,7 +2239,7 @@ test "a per-batch sync is once for the batch and not once for the record" {
     var read_buffer: [4096]u8 = undefined;
     var file_reader = file.reader(testing.io, &read_buffer);
     try file_reader.seekTo(0);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &file_reader.interface, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &file_reader.interface, .{});
     defer reader.deinit();
     var seen: usize = 0;
     while (try reader.next()) |_| seen += 1;
@@ -2364,7 +2389,7 @@ test "invalid UTF-8 in a line is a malformed line, and the stream survives it" {
         try buf.writer.writeAll("\n{\"kind\":\"after\"}\n");
 
         var source: std.Io.Reader = .fixed(buf.written());
-        var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
 
         try testing.expectError(error.MalformedLine, reader.next());
@@ -2428,7 +2453,7 @@ test "a record with a codec of its own is written through it, one line per recor
     // One line per record, and the lines read back.
     const Addr = struct { addr: []const u8 };
     var source: std.Io.Reader = .fixed(out.written());
-    var reader: jsonl.Reader(Addr, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Addr) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     try testing.expectEqualStrings("localhost:8080", (try reader.next()).?.value.addr);
     try testing.expectEqualStrings("example:443", (try reader.next()).?.value.addr);
@@ -2448,7 +2473,7 @@ test "a schemaless line is a json.Value like any other type" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     try testing.expectEqualStrings("open", member((try reader.next()).?.value, "kind").?.string);
@@ -2470,7 +2495,7 @@ test "a schemaless line nested past the depth limit is one refused line, not a c
     try input.writer.writeAll("\n{\"after\":1}\n");
 
     var source: std.Io.Reader = .fixed(input.written());
-    var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &source, .{
+    var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &source, .{
         .max_line_bytes = .fromRaw(4 * depth),
     });
     defer reader.deinit();
@@ -2487,7 +2512,7 @@ test "a schemaless line nested past the depth limit is one refused line, not a c
     try shallow.writer.splatByteAll(']', 100);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    var value = try json.parseLeaky(json.Value, arena.allocator(), shallow.written(), .{}, .{});
+    var value = try json.parseLeaky(json.Value, arena.allocator(), shallow.written(), .{});
     var measured: usize = 0;
     while (value == .array and value.array.len == 1) : (measured += 1) value = value.array[0];
     try testing.expectEqual(@as(usize, 99), measured);
@@ -2506,7 +2531,7 @@ test "a deeply nested unknown field is refused at the depth limit, not by the ca
     const Kind = struct { kind: []const u8 };
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectError(error.DepthLimit, json.parseLeaky(Kind, arena.allocator(), input.written(), .{ .ignore_unknown_fields = true }, .{}));
+    try testing.expectError(error.DepthLimit, json.parseLeaky(Kind, arena.allocator(), input.written(), .{ .ignore_unknown_fields = true }));
 }
 
 //=========================================================================
@@ -2533,7 +2558,7 @@ test "a reader that routes its own lines parses only the ones it wants" {
     }
     {
         var source: std.Io.Reader = .fixed(input);
-        var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &source, .{});
+        var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &source, .{});
         defer reader.deinit();
         while (try reader.next()) |line| try all.append(testing.allocator, .{
             .line = try testing.allocator.dupe(u8, line.line),
@@ -2547,7 +2572,7 @@ test "a reader that routes its own lines parses only the ones it wants" {
     // the two lines that are worth parsing and nothing else.
     var counting: shakedown.alloc.Counting = .init(testing.allocator);
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Message, .{}) = .init(counting.allocator(), &source, .{});
+    var reader: jsonl.Reader(Message) = .init(counting.allocator(), &source, .{});
     defer reader.deinit();
 
     var seen: usize = 0;
@@ -2583,7 +2608,7 @@ test "lines and nextRaw place a line in the same way" {
     const input = "\xEF\xBB\xBF{\"kind\":\"a\"}\r\n{\"kind\":\"b\"}\n{\"kind\":\"c\"}";
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     var it = jsonl.lines(input);
@@ -2622,7 +2647,7 @@ test "a non-seekable stream is read under the same guarantees as a file" {
             defer testing.allocator.free(buffer);
 
             var trickle: fixtures.Chunked = .init(input, buffer, chunk);
-            var reader: jsonl.Reader(Event, .{}) = .init(testing.allocator, &trickle.interface, .{
+            var reader: jsonl.Reader(Event) = .init(testing.allocator, &trickle.interface, .{
                 .on_malformed = .skip,
             });
             defer reader.deinit();
@@ -2672,7 +2697,7 @@ test "a raw value is read and written back byte for byte" {
         \\
     ;
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Carried, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Carried) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -2711,7 +2736,7 @@ test "a raw value is read and written back byte for byte" {
         if (line.line.len == 0) continue;
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        try expected_writer.write(try json.parseLeaky(Carried, arena.allocator(), line.line, .{}, .{}));
+        try expected_writer.write(try json.parseLeaky(Carried, arena.allocator(), line.line, .{}));
     }
     try testing.expectEqualStrings(expected.written(), out.written());
     // The first line has every field, so it is its own bytes exactly.
@@ -2727,7 +2752,7 @@ test "a raw value borrows from its line as a string does, and keep copies it" {
     defer arena.deinit();
 
     var source: std.Io.Reader = .fixed(input);
-    var reader: jsonl.Reader(Carried, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Carried) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     const line = (try reader.next()).?;
     try testing.expect(within(line.value.data.bytes, line.line));
@@ -2740,16 +2765,16 @@ test "a raw value borrows from its line as a string does, and keep copies it" {
     try testing.expectEqualStrings("{\"x\":[1,2,3]}", kept.data.bytes);
     try testing.expectEqualStrings("\"y\"", kept.rest[0].bytes);
 
-    var copied = try json.parseOwned(Carried, testing.allocator, input[0 .. input.len - 1], .{}, .{});
+    var copied = try json.parseOwned(Carried, testing.allocator, input[0 .. input.len - 1], .{});
     defer copied.deinit();
     try testing.expect(!within(copied.value.data.bytes, input));
 
     // Read later, as whatever the reader wants it to be, borrowing from the
     // raw bytes rather than the line.
     const X = struct { x: bool };
-    try testing.expectError(error.UnexpectedType, json.parseLeaky(X, arena.allocator(), kept.data.bytes, .{}, .{}));
+    try testing.expectError(error.UnexpectedType, json.parseLeaky(X, arena.allocator(), kept.data.bytes, .{}));
     const Xs = struct { x: []const u32 };
-    try testing.expectEqual(@as(u32, 3), (try json.parseLeaky(Xs, arena.allocator(), kept.data.bytes, .{}, .{})).x[2]);
+    try testing.expectEqual(@as(u32, 3), (try json.parseLeaky(Xs, arena.allocator(), kept.data.bytes, .{})).x[2]);
 }
 
 test "a malformed raw value is a malformed line, and the stream carries on" {
@@ -2783,16 +2808,16 @@ test "a malformed raw value is a malformed line, and the stream carries on" {
 
     var input: std.ArrayList(u8) = .empty;
     for (bad) |line| {
-        const want = json.parseLeaky(Mirror, arena.allocator(), line, .{}, .{});
+        const want = json.parseLeaky(Mirror, arena.allocator(), line, .{});
         try testing.expect(std.meta.isError(want));
         const want_err = if (want) |_| unreachable else |err| err;
-        try testing.expectError(want_err, json.parseLeaky(Held, arena.allocator(), line, .{}, .{}));
+        try testing.expectError(want_err, json.parseLeaky(Held, arena.allocator(), line, .{}));
         try input.appendSlice(arena.allocator(), line);
         try input.appendSlice(arena.allocator(), "\n{\"kind\":\"good\"}\n");
     }
 
     var source: std.Io.Reader = .fixed(input.items);
-    var reader: jsonl.Reader(Held, .{}) = .init(testing.allocator, &source, .{});
+    var reader: jsonl.Reader(Held) = .init(testing.allocator, &source, .{});
     defer reader.deinit();
     for (bad, 0..) |_, i| {
         try testing.expectError(error.MalformedLine, reader.next());
@@ -2817,9 +2842,9 @@ test "a raw value is written as one line whatever its bytes hold" {
     defer arena.deinit();
 
     // The minified line reads back to the same value.
-    const back = try json.parseLeaky(Held, arena.allocator(), line[0 .. line.len - 1], .{}, .{});
+    const back = try json.parseLeaky(Held, arena.allocator(), line[0 .. line.len - 1], .{});
     const Who = struct { who: []const u8, n: u8 };
-    try testing.expectEqualStrings("\u{e9}\u{1f600}", (try json.parseLeaky(Who, arena.allocator(), back.data.bytes, .{}, .{})).who);
+    try testing.expectEqualStrings("\u{e9}\u{1f600}", (try json.parseLeaky(Who, arena.allocator(), back.data.bytes, .{})).who);
 
     // Pretty: laid out with the rest of the record, and read back by a
     // pretty reader as the same value.
@@ -2827,10 +2852,10 @@ test "a raw value is written as one line whatever its bytes hold" {
     var pretty_writer: jsonl.Writer(Held) = .init(&pretty.writer, .{ .format = .pretty });
     try pretty_writer.write(value);
     var source: std.Io.Reader = .fixed(pretty.written());
-    var reader: jsonl.Reader(Held, .{}) = .init(testing.allocator, &source, .{ .format = .pretty });
+    var reader: jsonl.Reader(Held) = .init(testing.allocator, &source, .{ .format = .pretty });
     defer reader.deinit();
     const read = (try reader.next()).?.value.data.bytes;
-    try testing.expectEqualStrings("\u{e9}\u{1f600}", (try json.parseLeaky(Who, arena.allocator(), read, .{}, .{})).who);
+    try testing.expectEqualStrings("\u{e9}\u{1f600}", (try json.parseLeaky(Who, arena.allocator(), read, .{})).who);
 }
 
 test "a raw value comes through a versioned record and its migration" {
@@ -2849,11 +2874,11 @@ test "a raw value comes through a versioned record and its migration" {
     const a = arena.allocator();
 
     // The current version is read straight into the record: bytes kept.
-    const now = try json.parseLeaky(jsonl.Versioned(Now), a, "{\"v\":2,\"data\":{\"kind\":\"k\",\"data\":[1, 2]}}", .{}, .{});
+    const now = try json.parseLeaky(jsonl.Versioned(Now), a, "{\"v\":2,\"data\":{\"kind\":\"k\",\"data\":[1, 2]}}", .{});
     try testing.expectEqualStrings("[1, 2]", now.value.data.bytes);
     // An older one is read where it lies on the line, so its bytes are kept
     // too.
-    const old = try json.parseLeaky(jsonl.Versioned(Now), a, "{\"v\":1,\"data\":{\"kind\":\"k\",\"data\":[1, 2]}}", .{}, .{});
+    const old = try json.parseLeaky(jsonl.Versioned(Now), a, "{\"v\":1,\"data\":{\"kind\":\"k\",\"data\":[1, 2]}}", .{});
     try testing.expectEqualStrings("[1, 2]", old.value.data.bytes);
     try testing.expect(old.migrated());
 }
@@ -2866,7 +2891,7 @@ test "a raw value comes off the end of a file owned" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    var tail: jsonl.Tail(Carried, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+    var tail: jsonl.Tail(Carried) = try .init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
     var last = try tail.last(testing.allocator, 2);
     defer last.deinit();
@@ -2894,7 +2919,7 @@ test "a buffered record is scanned once parsed once and borrowed without allocat
     inline for (.{Row}) |T| {
         var counting: shakedown.alloc.Counting = .init(testing.allocator);
         var input: std.Io.Reader = .fixed(out.written());
-        var reader: jsonl.Reader(T, .{}) = .init(counting.allocator(), &input, .{ .skip_bom = false });
+        var reader: jsonl.Reader(T) = .init(counting.allocator(), &input, .{ .skip_bom = false });
         defer reader.deinit();
         var counts: work.Counts = .{};
         work.observe(&counts);
@@ -2939,7 +2964,7 @@ test "a protocol of many arms decodes and encodes without raising a comptime quo
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const line = "{\"arm59\":{\"f0\":1,\"f1\":2,\"f2\":3,\"f3\":4,\"f4\":5,\"f5\":6,\"f6\":7,\"f7\":8}}";
-    const request = try json.parseLeaky(Request, arena.allocator(), line, .{}, .{});
+    const request = try json.parseLeaky(Request, arena.allocator(), line, .{});
     try std.testing.expectEqual(@as(u32, 8), request.arm59.f7);
     try std.testing.expectEqual(std.meta.Tag(Request).arm59, json.tagOf(Request, line).?);
 
@@ -2956,14 +2981,14 @@ test "an integer a few bits wide is held to its range on every path" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try testing.expectEqual(Small{ .a = 7, .b = 1, .c = 3 }, try json.parseLeaky(Small, a, "{\"a\":7,\"b\":1,\"c\":3}", .{}, .{}));
+    try testing.expectEqual(Small{ .a = 7, .b = 1, .c = 3 }, try json.parseLeaky(Small, a, "{\"a\":7,\"b\":1,\"c\":3}", .{}));
     for ([_][]const u8{ "{\"a\":8}", "{\"a\":9}", "{\"a\":10}", "{\"b\":2}", "{\"c\":4}" }) |line| {
-        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, line, .{}, .{}));
+        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, line, .{}));
         // and where the reader asks where it failed, which is the other path
         var where: core.Diagnostics = .{};
-        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, line, .{}, .{ .diagnostics = &where }));
+        try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, line, .{ .diagnostics = &where }));
     }
-    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, "{\"c\":-5}", .{}, .{}));
+    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Small, a, "{\"c\":-5}", .{}));
 }
 
 /// Writes `value` twice with `options`: once into a destination with room
@@ -2994,7 +3019,7 @@ test "an integer of any width is written as its digits" {
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const back = try json.parseLeaky(Widths, arena.allocator(), line[0 .. line.len - 1], .{}, .{});
+    const back = try json.parseLeaky(Widths, arena.allocator(), line[0 .. line.len - 1], .{});
     try testing.expectEqual(value, back);
 }
 
@@ -3007,12 +3032,12 @@ test "a packed struct is read and written as any struct is" {
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const row = try json.parseLeaky(Row, arena.allocator(), line, .{}, .{});
+    const row = try json.parseLeaky(Row, arena.allocator(), line, .{});
     try testing.expect(row.caps.plan and !row.caps.stream);
     try testing.expectEqual(@as(u3, 5), row.caps.level);
-    const partial = try json.parseLeaky(Row, arena.allocator(), "{\"name\":\"x\",\"caps\":{\"stream\":true}}", .{}, .{});
+    const partial = try json.parseLeaky(Row, arena.allocator(), "{\"name\":\"x\",\"caps\":{\"stream\":true}}", .{});
     try testing.expect(!partial.caps.plan and partial.caps.stream);
-    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Row, arena.allocator(), "{\"name\":\"x\",\"caps\":{\"level\":8}}", .{}, .{}));
+    try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Row, arena.allocator(), "{\"name\":\"x\",\"caps\":{\"level\":8}}", .{}));
 
     var out: std.Io.Writer.Allocating = .init(arena.allocator());
     var writer: jsonl.Writer(Row) = .init(&out.writer, .{});
@@ -3189,7 +3214,7 @@ test "a pretty prefix at its byte bound ends without inventing a joined line" {
                 var fixed: std.Io.Reader = .fixed(input);
                 var buffer: [2]u8 = undefined;
                 var chunks: fixtures.Chunked = .init(input, &buffer, 1);
-                var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, if (streamed) &chunks.interface else &fixed, .{
+                var reader: jsonl.Reader(json.Value) = .init(testing.allocator, if (streamed) &chunks.interface else &fixed, .{
                     .format = .pretty,
                     .record_separator = separated,
                     .max_line_bytes = .fromRaw(1),
@@ -3218,7 +3243,7 @@ test "a pretty join past its byte bound counts the discarded physical line" {
         var fixed: std.Io.Reader = .fixed(input);
         var buffer: [2]u8 = undefined;
         var chunks: fixtures.Chunked = .init(input, &buffer, 1);
-        var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, if (streamed) &chunks.interface else &fixed, .{
+        var reader: jsonl.Reader(json.Value) = .init(testing.allocator, if (streamed) &chunks.interface else &fixed, .{
             .format = .pretty,
             .max_line_bytes = .fromRaw(1),
         });
@@ -3236,7 +3261,7 @@ test "a pretty join past its byte bound counts the discarded physical line" {
 test "an unfinished pretty record keeps its rewind point after complete records" {
     var fixture = try fixtures.Fixture.init("{}\n[\n", 64);
     defer fixture.deinit();
-    var reader: jsonl.Reader(json.Value, .{}) = .init(testing.allocator, &fixture.reader.interface, .{
+    var reader: jsonl.Reader(json.Value) = .init(testing.allocator, &fixture.reader.interface, .{
         .format = .pretty,
         .max_line_bytes = .fromRaw(3),
         .require_terminator = true,
@@ -3288,7 +3313,7 @@ test "a recursive schema nested past the depth limit is a malformed line, not a 
     const parse: json.ParseOptions = .{ .limits = .{ .depth = 402 } };
     for ([_]jsonl.Format{ .minified, .pretty }) |format| {
         var source: std.Io.Reader = .fixed(input);
-        var reader: jsonl.Reader(Nested, .{}) = .init(testing.allocator, &source, .{ .format = format, .parse = parse });
+        var reader: jsonl.Reader(Nested) = .init(testing.allocator, &source, .{ .format = format, .parse = parse });
         defer reader.deinit();
         try testing.expectError(error.MalformedLine, reader.next());
         try testing.expectEqual(@as(?core.DecodeError, error.DepthLimit), reader.lines.fault.err);
@@ -3299,8 +3324,8 @@ test "a recursive schema nested past the depth limit is a malformed line, not a 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const line = fits[0 .. fits.len - 1];
-    try testing.expectError(error.DepthLimit, json.parseLeaky(Nested, arena.allocator(), line, .{}, .{ .limits = .{ .depth = 401 } }));
-    _ = try json.parseLeaky(Nested, arena.allocator(), line, .{}, parse);
+    try testing.expectError(error.DepthLimit, json.parseLeaky(Nested, arena.allocator(), line, .{ .limits = .{ .depth = 401 } }));
+    _ = try json.parseLeaky(Nested, arena.allocator(), line, parse);
 }
 
 test "a backward read holds a recursive schema to the depth limit" {
@@ -3312,7 +3337,7 @@ test "a backward read holds a recursive schema to the depth limit" {
     const file = try tmp.dir.openFile(testing.io, "log", .{});
     defer file.close(testing.io);
     var source = file.reader(testing.io, &.{});
-    var tail = try jsonl.Tail(Nested, .{}).init(testing.allocator, &source, .{});
+    var tail = try jsonl.Tail(Nested).init(testing.allocator, &source, .{});
     defer tail.deinit();
     try testing.expectError(error.MalformedLine, tail.prev());
     try testing.expectEqual(@as(?core.DecodeError, error.DepthLimit), tail.fault.err);
@@ -3322,12 +3347,13 @@ test "policy types are the same for every record type" {
     const A = struct { a: u8 };
     const B = struct { b: []const u8 };
     comptime {
-        aegis.assert.invariant(jsonl.Reader(A, .{}).Options == jsonl.Reader(B, .{}).Options, "Reader's options");
-        aegis.assert.invariant(jsonl.Reader(A, .{}).NextError == jsonl.Reader(B, .{}).NextError, "Reader's errors");
+        aegis.assert.invariant(jsonl.Reader(A).Options == jsonl.Reader(B).Options, "Reader's options");
+        aegis.assert.invariant(jsonl.Reader(A) == jsonl.Reading(.{}).Reader(A), "The default shape's reader");
+        aegis.assert.invariant(jsonl.Reader(A).NextError == jsonl.Reader(B).NextError, "Reader's errors");
         aegis.assert.invariant(jsonl.Writer(A).Options == jsonl.Writer(B).Options, "Writer's options");
-        aegis.assert.invariant(jsonl.Tail(A, .{}).Options == jsonl.Tail(B, .{}).Options, "Tail's options");
-        aegis.assert.invariant(jsonl.Follower(A, .{}).Options == jsonl.Follower(B, .{}).Options, "Follower's options");
-        aegis.assert.invariant(jsonl.Follower(A, .{}).Checkpoint == jsonl.Follower(B, .{}).Checkpoint, "Follower's checkpoint");
+        aegis.assert.invariant(jsonl.Tail(A).Options == jsonl.Tail(B).Options, "Tail's options");
+        aegis.assert.invariant(jsonl.Follower(A).Options == jsonl.Follower(B).Options, "Follower's options");
+        aegis.assert.invariant(jsonl.Follower(A).Checkpoint == jsonl.Follower(B).Checkpoint, "Follower's checkpoint");
     }
 }
 
@@ -3345,7 +3371,7 @@ const aligned_lines = struct {
     /// What the decoder holds for two lines, or why it refused one.
     fn decode(gpa: std.mem.Allocator, limit: usize) !usize {
         const input: []const u8 = record ++ record;
-        var decoder: jsonl.Decoder(T, .{}) = .init(gpa, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(limit) } } });
+        var decoder: jsonl.Decoder(T) = .init(gpa, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(limit) } } });
         defer decoder.deinit();
         var at: usize = 0;
         for (0..2) |_| {
@@ -3366,7 +3392,7 @@ const aligned_lines = struct {
         for (0..n) |_| try lines.appendSlice(testing.allocator, record);
         var fixture = try fixtures.Fixture.init(lines.items, 64);
         defer fixture.deinit();
-        var tail: jsonl.Tail(T, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+        var tail: jsonl.Tail(T) = try .init(testing.allocator, &fixture.reader, .{});
         defer tail.deinit();
         var batch = try tail.last(gpa, n);
         defer batch.deinit();

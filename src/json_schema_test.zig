@@ -130,7 +130,7 @@ test "aegis scalars as what they hold; Raw and Value admit anything" {
 
 test "the derived schema is JSON" {
     inline for (.{ Search, Renamed, Shape, Tagged, Adjacent, Tree, Forest, Limits }) |T| {
-        var parsed = try json.parse(json.Value, testing.allocator, comptime schema.of(T, .{}), .{}, .{});
+        var parsed = try json.parse(json.Value, testing.allocator, comptime schema.of(T, .{}), .{});
         defer parsed.deinit();
     }
 }
@@ -147,10 +147,10 @@ fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {
                 error.InvalidUtf8, error.UnsupportedValue, error.NumberOutOfRange => return,
                 else => return err,
             };
-            const instance = try json.parseLeaky(json.Value, c.gpa, out.written(), .{}, .{});
+            const instance = try json.parseLeaky(json.Value, c.gpa, out.written(), .{});
             inline for (.{ schema.Direction.encode, schema.Direction.decode }) |direction| {
                 const text = comptime schema.of(T, .{ .direction = direction });
-                const root = try json.parseLeaky(json.Value, c.gpa, text, .{}, .{});
+                const root = try json.parseLeaky(json.Value, c.gpa, text, .{});
                 checker.check(root, root, instance) catch |err| {
                     c.note("{t}: {s} against {s}", .{ direction, out.written(), text });
                     return err;
@@ -171,10 +171,10 @@ test "what the schema refuses, the parser refuses" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const s = try json.parseLeaky(json.Value, a, text, .{}, .{});
+    const s = try json.parseLeaky(json.Value, a, text, .{});
     for ([_][]const u8{ "{}", "{\"query\":1}", "{\"query\":\"x\",\"other\":1}", "{\"query\":\"x\",\"limit\":0}", "{\"query\":\"x\",\"language\":\"go\"}" }) |bad| {
-        const instance = try json.parseLeaky(json.Value, a, bad, .{}, .{});
+        const instance = try json.parseLeaky(json.Value, a, bad, .{});
         try testing.expectError(error.Mismatch, checker.check(s, s, instance));
-        if (json.parseLeaky(Search, a, bad, .{}, .{})) |_| return error.TestUnexpectedResult else |_| {}
+        if (json.parseLeaky(Search, a, bad, .{})) |_| return error.TestUnexpectedResult else |_| {}
     }
 }

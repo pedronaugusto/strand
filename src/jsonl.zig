@@ -13,6 +13,7 @@ pub const Decoder = api.Decoder;
 pub const Writer = api.Writer;
 pub const Tail = api.Tail;
 pub const Follower = api.Follower;
+pub const Reading = api.Reading;
 pub const Opener = api.Opener;
 pub const PathOpener = api.PathOpener;
 pub const Identity = api.Identity;

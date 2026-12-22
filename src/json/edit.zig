@@ -253,7 +253,7 @@ fn check(gpa: std.mem.Allocator, text: []const u8, options: EditOptions) Error!v
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     // Checked as every value is, kept as its bytes: no tree built to be dropped.
-    _ = try api.jsonc.parseLeaky(api.Raw, arena.allocator(), text, .{ .duplicates = .last }, .{ .limits = options.limits });
+    _ = try api.jsonc.parseLeaky(api.Raw, arena.allocator(), text, .{ .limits = options.limits, .duplicates = .last });
 }
 
 /// Where the white space and comments after `at` end.

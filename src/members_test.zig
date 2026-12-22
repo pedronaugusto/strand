@@ -16,8 +16,8 @@ const api = @import("json/api.zig");
 /// The parser the iterator is held to: the one that streams the input, as the
 /// iterator does, and so stops at the first error in input order. A parse that
 /// takes the tape checks the whole input first (docs/design.md, "JSON's tape").
-fn streamed(comptime T: type, a: std.mem.Allocator, bytes: []const u8, comptime accept: json.Accept, options: json.ParseOptions) json.ParseError(T, accept)!T {
-    return api.parseLeakyWith(T, .json, .stream, a, bytes, accept, options);
+fn streamed(comptime T: type, a: std.mem.Allocator, bytes: []const u8, options: Every.ParseOptions) Every.ParseError(T)!T {
+    return api.Of(.json, every).parseLeakyWith(T, .stream, a, bytes, options);
 }
 
 const Out = std.Io.Writer.Allocating;
@@ -131,14 +131,15 @@ fn spellObject(s: *Source, out: *Out, depth: u8, record: ?*std.ArrayList(Written
     return w.end;
 }
 
-/// Any parse into `json.Value`: repeated names kept, as the iterator keeps
-/// them.
-const any: json.Accept = .{ .duplicates = null };
+/// The shape every parse here takes: repeated names kept, as the iterator
+/// keeps them.
+const every: json.Shape = .{ .duplicates = .by_type };
+const Every = json.Reading(every);
 
 /// An object read for none of its members: every one passed over, as the
 /// iterator passes over a member's value, and checked as it is.
 const Nothing = struct {};
-const passing: json.Accept = .{ .duplicates = null, .ignore_unknown_fields = true };
+const passing: Every.ParseOptions = .{ .ignore_unknown_fields = true };
 
 fn fuzzSpelled(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
@@ -155,7 +156,7 @@ fn fuzzSpelled(_: void, case: *shakedown.Case) anyerror!void {
 
     var members: json.Members = undefined;
     members.init(bytes, .{});
-    const parsed = try json.parseLeaky(json.Value, a, bytes, any, .{});
+    const parsed = try Every.parseLeaky(json.Value, a, bytes, .{});
     for (written.items, parsed.object) |want, member| {
         const got = (try members.next()).?;
         try testing.expect(got.is(want.name));
@@ -171,7 +172,7 @@ fn fuzzSpelled(_: void, case: *shakedown.Case) anyerror!void {
         try testing.expectEqual(want.start, got.start);
         try testing.expectEqual(want.value_start, got.value_start);
         try testing.expectEqual(want.value_end, got.valueEnd());
-        try testing.expectEqualDeep(member.value, try json.parseLeaky(json.Value, a, got.value, any, .{}));
+        try testing.expectEqualDeep(member.value, try Every.parseLeaky(json.Value, a, got.value, .{}));
     }
     try testing.expectEqual(@as(?json.Member, null), try members.next());
     try testing.expectEqual(end, try members.finish());
@@ -188,11 +189,11 @@ fn checkBytes(bytes: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const checked = streamed(Nothing, a, bytes, passing, .{});
+    const checked = streamed(Nothing, a, bytes, passing);
     // A `json.Value` nests a level deeper per container than the value it
     // reads: a deeper limit, for the members' contents alone.
-    const deep: json.ParseOptions = .{ .limits = .{ .depth = 4 * json.Members.max_depth } };
-    const parsed: ?json.Value = json.parseLeaky(json.Value, a, bytes, any, deep) catch null;
+    const deep: Every.ParseOptions = .{ .limits = .{ .depth = 4 * json.Members.max_depth } };
+    const parsed: ?json.Value = Every.parseLeaky(json.Value, a, bytes, deep) catch null;
 
     var members: json.Members = undefined;
     members.init(bytes, .{});
@@ -205,7 +206,7 @@ fn checkBytes(bytes: []const u8) !void {
             const want = value.object[read];
             var buffer: [512]u8 = undefined;
             try testing.expectEqualStrings(want.key, try member.nameInto(&buffer));
-            try testing.expectEqualDeep(want.value, try json.parseLeaky(json.Value, a, member.value, any, deep));
+            try testing.expectEqualDeep(want.value, try Every.parseLeaky(json.Value, a, member.value, deep));
         }
         read += 1;
     } else |err| {
@@ -265,7 +266,7 @@ fn verdicts(bytes: []const u8, limits: core.Limits) !struct { iterator: ?json.Me
     var members: json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
     const iterator: ?json.MembersError = if (members.finish()) |_| null else |err| err;
-    const parser: ?anyerror = if (streamed(Nothing, arena.allocator(), bytes, passing, .{ .limits = limits })) |_| null else |err| err;
+    const parser: ?anyerror = if (streamed(Nothing, arena.allocator(), bytes, .{ .limits = limits, .ignore_unknown_fields = true })) |_| null else |err| err;
     return .{ .iterator = iterator, .parser = parser };
 }
 
@@ -307,9 +308,9 @@ fn itemsOf(bytes: []const u8) usize {
     while (true) : (n += 1) {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        var options: json.ParseOptions = .{};
+        var options = passing;
         options.limits.items = n;
-        if (streamed(Nothing, arena.allocator(), bytes, passing, options)) |_| return n else |_| {}
+        if (streamed(Nothing, arena.allocator(), bytes, options)) |_| return n else |_| {}
     }
 }
 

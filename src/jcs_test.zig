@@ -107,7 +107,7 @@ test "JCS refuses what has no one spelling" {
 test "JCS: a Value's numbers and a Raw are written canonically, as the same text is" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    var value = try json.parse(json.Value, gpa, "{\"b\":1,\"a\":[2.0,9007199254740993]}", .{}, .{});
+    var value = try json.parse(json.Value, gpa, "{\"b\":1,\"a\":[2.0,9007199254740993]}", .{});
     defer value.deinit();
     try json.jcs.write(gpa, &out.writer, value.value, .{});
     try std.testing.expectEqualStrings("{\"a\":[2,9007199254740992],\"b\":1}", out.written());
@@ -126,7 +126,7 @@ test "JCS: an object of more members than a writer holds inline" {
     defer text.deinit();
     for (0..200) |i| try text.writer.print("{c}\"k{d:0>3}\":{d}", .{ @as(u8, if (i == 0) '{' else ','), i, i });
     try text.writer.writeByte('}');
-    var value = try json.parse(json.Value, gpa, text.written(), .{}, .{});
+    var value = try json.parse(json.Value, gpa, text.written(), .{});
     defer value.deinit();
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -148,7 +148,7 @@ fn numbers(_: void, case: *shakedown.Case) anyerror!void {
     case.note("{x} as {s}", .{ @as(u64, @bitCast(v)), spelled });
     // It reads back as the same double, and is JSON.
     try std.testing.expectEqual(if (v == 0) 0 else v, try std.fmt.parseFloat(f64, spelled));
-    var parsed = try json.parse(f64, gpa, spelled, .{}, .{});
+    var parsed = try json.parse(f64, gpa, spelled, .{});
     defer parsed.deinit();
 }
 

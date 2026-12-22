@@ -53,9 +53,9 @@ fn keepParsed(comptime direction: Direction) !void {
         var kept: strand.core.Parsed(T) = undefined;
         {
             var reader = switch (direction) {
-                .reader => jsonl.Reader(T, .{}).init(testing.allocator, &fixture.reader.interface, .{}),
-                .tail => try jsonl.Tail(T, .{}).init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) }),
-                .follower => jsonl.Follower(T, .{}).init(testing.allocator, &fixture.reader, .{}),
+                .reader => jsonl.Reader(T).init(testing.allocator, &fixture.reader.interface, .{}),
+                .tail => try jsonl.Tail(T).init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) }),
+                .follower => jsonl.Follower(T).init(testing.allocator, &fixture.reader, .{}),
             };
             defer if (direction == .follower) reader.deinit(testing.io) else reader.deinit();
             var line = switch (direction) {
@@ -112,7 +112,7 @@ fn lastOwned(a: std.mem.Allocator) !void {
     defer fixture.deinit();
     var batch: strand.core.Parsed([]LastData) = undefined;
     {
-        var tail = try jsonl.Tail(LastData, .{}).init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) });
+        var tail = try jsonl.Tail(LastData).init(testing.allocator, &fixture.reader, .{ .block_bytes = .fromRaw(4) });
         defer tail.deinit();
         batch = try tail.last(a, 3);
     }
@@ -137,15 +137,15 @@ test "Tail last releases every partial owned batch on allocation failure" {
 }
 
 test "Tail last reports only NextError" {
-    const result_type = @typeInfo(@TypeOf(jsonl.Tail(LastData, .{}).last)).@"fn".return_type.?;
+    const result_type = @typeInfo(@TypeOf(jsonl.Tail(LastData).last)).@"fn".return_type.?;
     const error_set = @typeInfo(result_type).error_union.error_set;
-    try testing.expect(error_set == jsonl.Tail(LastData, .{}).NextError);
+    try testing.expect(error_set == jsonl.Tail(LastData).NextError);
 }
 
 test "Tail last releases owned values when a later line is malformed" {
     var fixture = try Fixture.init("broken\n{\"text\":\"later\",\"raw\":[2],\"dynamic\":{}}\n", 8);
     defer fixture.deinit();
-    var tail = try jsonl.Tail(LastData, .{}).init(testing.allocator, &fixture.reader, .{});
+    var tail = try jsonl.Tail(LastData).init(testing.allocator, &fixture.reader, .{});
     defer tail.deinit();
     try testing.expectError(error.MalformedLine, tail.last(testing.allocator, 2));
 }

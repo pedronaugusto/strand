@@ -41,11 +41,11 @@ pub fn isBlank(line: []const u8) bool {
 /// the first parse, the one every good line goes through, cost nothing for
 /// this. The place is an offset in `line`; `null` when the second parse
 /// disagrees with the first and succeeds.
-pub fn whereItFailed(comptime T: type, arena: std.mem.Allocator, line: []const u8, comptime accept: json.Accept, options: json.ParseOptions) ?usize {
+pub fn whereItFailed(comptime T: type, arena: std.mem.Allocator, line: []const u8, comptime shape: json.Shape, options: json.Reading(shape).ParseOptions) ?usize {
     var where: core.Diagnostics = .{};
     var how = options;
     how.diagnostics = &where;
-    _ = json.parseLeaky(T, arena, line, accept, how) catch return where.offset;
+    _ = json.Reading(shape).parseLeaky(T, arena, line, how) catch return where.offset;
     return null;
 }
 

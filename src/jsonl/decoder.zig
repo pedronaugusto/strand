@@ -6,8 +6,9 @@ const json = @import("../json.zig");
 const core = @import("../core.zig");
 const framing = @import("framing.zig");
 const line = @import("line.zig");
-/// `accept` is how each record is read (`json.Accept`).
-pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
+/// `shape` is what each record's reading is compiled for (`json.Shape`).
+pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
+    const Json = json.Reading(shape);
     return struct {
         gpa: std.mem.Allocator,
         options: Options,
@@ -25,8 +26,7 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
         bom_checked: bool = false,
         fault: ?Error = null,
         const Self = @This();
-        const ParseError = @typeInfo(@TypeOf(json.parseLeaky(T, @as(std.mem.Allocator, undefined), "", accept, .{}))).error_union.error_set;
-        pub const Error = ParseError || error{ LineTooLong, RecoveryLimit, TruncatedRecord, Finished };
+        pub const Error = Json.ParseError(T) || error{ LineTooLong, RecoveryLimit, TruncatedRecord, Finished };
         pub const Options = struct {
             max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
             recovery_bytes: aegis.units.Bytes(usize) = .literal("16MiB"),
@@ -35,7 +35,7 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
             crlf: bool = true,
             on_malformed: enum { fail, skip } = .fail,
             final_record: enum { accept, require_terminator, drop } = .accept,
-            parse: json.ParseOptions = .{},
+            parse: Json.ParseOptions = .{},
         };
         pub const Status = union(enum) { need_input, record: line.Line(T), failure: Error };
         pub const Result = struct { consumed: usize, status: Status };
@@ -106,7 +106,7 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
             if (self.options.skip_blank and line.isBlank(bytes)) return .need_input;
             var options = self.options.parse;
             options.limits.allocation_bytes = self.allocationLeft();
-            const value = json.parseLeaky(T, arena.allocator(), bytes, accept, options) catch |failure| {
+            const value = Json.parseLeaky(T, arena.allocator(), bytes, options) catch |failure| {
                 const err = if (failure == error.OutOfMemory and backing.limited) error.AllocationLimit else failure;
                 self.fault = err;
                 if (self.options.on_malformed == .skip and err != error.OutOfMemory and err != error.AllocationLimit) {

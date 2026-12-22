@@ -92,7 +92,7 @@ fn benchWrite(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size: 
 /// The same million back through a `Reader`.
 fn benchRead(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size: Size, input: []const u8) !void {
     var source: std.Io.Reader = .fixed(input);
-    var reader: strand.jsonl.Reader(Event, .{}) = .init(gpa, &source, .{});
+    var reader: strand.jsonl.Reader(Event) = .init(gpa, &source, .{});
     defer reader.deinit();
 
     var checksum: u64 = 0;
@@ -140,7 +140,7 @@ fn benchTail(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size: S
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
 
-    var tail: strand.jsonl.Tail(Event, .{}) = try .init(gpa, &file_reader, .{});
+    var tail: strand.jsonl.Tail(Event) = try .init(gpa, &file_reader, .{});
     defer tail.deinit();
 
     const started = size.now(io);
@@ -165,7 +165,7 @@ fn benchBigLine(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size
 
     // The default limits are a megabyte-sized line's; this one is told.
     const room = size.big_line_bytes + 1024;
-    var reader: strand.jsonl.Reader(Event, .{}) = .init(gpa, &file_reader.interface, .{
+    var reader: strand.jsonl.Reader(Event) = .init(gpa, &file_reader.interface, .{
         .max_line_bytes = .fromRaw(room),
         .parse = .{ .limits = .{ .input_bytes = .fromRaw(room), .string_bytes = .fromRaw(room), .allocation_bytes = .fromRaw(2 * room), .work = 4 * room } },
     });
@@ -204,7 +204,7 @@ fn benchCarried(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size
 
     inline for (.{ strand.json.Raw, strand.json.Value }, .{ "carried, Raw", "carried, Value" }) |Data, name| {
         var source: std.Io.Reader = .fixed(out.written());
-        var reader: strand.jsonl.Reader(Carried(Data), .{}) = .init(gpa, &source, .{});
+        var reader: strand.jsonl.Reader(Carried(Data)) = .init(gpa, &source, .{});
         defer reader.deinit();
         var checksum: u64 = 0;
         const started = size.now(io);

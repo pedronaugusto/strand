@@ -285,7 +285,7 @@ test "msgpack-test-suite: every encoding of every value read, and ours the short
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const suite = try json.parseLeaky(json.Value, a, testdata.file("corpus/msgpack/msgpack-test-suite.json"), .{}, .{});
+    const suite = try json.parseLeaky(json.Value, a, testdata.file("corpus/msgpack/msgpack-test-suite.json"), .{});
     var cases: usize = 0;
     var encodings: usize = 0;
     for (suite.object) |group| for (group.value.array) |case| {

@@ -125,7 +125,7 @@ fn jsonDocuments(a: std.mem.Allocator, text: []const u8) ![]const json.Value {
     while (true) {
         rest = std.mem.trimStart(u8, rest, " \t\r\n");
         if (rest.len == 0) break;
-        const read = try @import("../json/api.zig").parsePrefixLeaky(json.Value, a, rest, .{}, .{});
+        const read = try @import("../json/api.zig").parsePrefixLeaky(json.Value, a, rest, .{});
         try found.append(a, read.value);
         rest = rest[read.end..];
     }

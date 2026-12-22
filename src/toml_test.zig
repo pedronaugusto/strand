@@ -222,7 +222,7 @@ test "each date and time is its own type: never read as another, nor as text" {
     try std.testing.expectError(error.UnexpectedType, toml.parse(struct { d: toml.LocalDate }, gpa, "d = \"1979-05-27\"", .{}));
     // In another format a date is its text.
     const json = @import("json.zig");
-    var from_json = try json.parse(struct { d: toml.LocalDate }, gpa, "{\"d\":\"1979-05-27\"}", .{}, .{});
+    var from_json = try json.parse(struct { d: toml.LocalDate }, gpa, "{\"d\":\"1979-05-27\"}", .{});
     defer from_json.deinit();
     try std.testing.expectEqual(@as(u16, 1979), from_json.value.d.year);
     var text: std.Io.Writer.Allocating = .init(gpa);

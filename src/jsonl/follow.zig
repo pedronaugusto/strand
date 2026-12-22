@@ -211,49 +211,52 @@ fn fingerprintOf(io: std.Io, file: std.Io.File, offset: u64, length: usize) std.
 }
 
 /// The policy types of every `Follower`, whatever its record type: shared,
-/// so that options and errors mean the same thing across instantiations.
+/// so that options and errors mean the same thing across instantiations. The
+/// options are one type for every record type read in one shape.
 const shared = struct {
     /// Following policy, fixed at `init`.
-    pub const Options = struct {
-        /// Passed to the `Reader` underneath, except for
-        /// `require_terminator`, which a follower always sets: a final
-        /// line with no newline on it is a line the writer has not
-        /// finished, and this is the whole difference between following a
-        /// file and reading one.
-        reader: strand.Reader(void, .{}).Options = .{},
-        /// How to wait when the file has nothing more on it yet.
-        wait: Wait = .{ .poll = .literal("20ms") },
-        /// How to get the file the path names now, or `null` to follow
-        /// the open handle and nothing else — which is the default, and
-        /// what every earlier version did.
-        ///
-        /// With one set, a follower that finds its file has stopped
-        /// growing asks the opener what the path holds. If that is a
-        /// different file, the follower moves to it and reads it from
-        /// the start; if it is the same file made shorter, the follower
-        /// begins again at the top of it. `error.Truncated` is therefore
-        /// never returned when this is set: a truncation is something to
-        /// act on rather than something to report.
-        ///
-        /// The order is the part worth stating: **the old file is read to
-        /// its end first, and only then is the new one started.** A
-        /// rename leaves the old handle readable, so a rotation that
-        /// happens while the follower is behind loses nothing — the
-        /// follower finishes the old file, then moves. The one thing it
-        /// does not carry over is a final line the old file never
-        /// finished, which was never a line.
-        ///
-        /// A path that names nothing (`error.FileNotFound` from the
-        /// opener) is a rotation half done: the follower stays on the
-        /// file it holds and looks again after its next wait, for as
-        /// long as the path stays empty. Only `error.OpenFailed` ends
-        /// `next`, as `error.ReopenFailed`.
-        reopen: ?Opener = null,
-        /// What makes the file the path holds now the file this follower
-        /// is reading. Only looked at when `reopen` is set, since it is
-        /// the answer to a question only a reopen asks.
-        identity: Identity = .file_id,
-    };
+    pub fn Options(comptime shape: json.Shape) type {
+        return struct {
+            /// Passed to the `Reader` underneath, except for
+            /// `require_terminator`, which a follower always sets: a final
+            /// line with no newline on it is a line the writer has not
+            /// finished, and this is the whole difference between following a
+            /// file and reading one.
+            reader: strand.Reader(void, shape).Options = .{},
+            /// How to wait when the file has nothing more on it yet.
+            wait: Wait = .{ .poll = .literal("20ms") },
+            /// How to get the file the path names now, or `null` to follow
+            /// the open handle and nothing else — which is the default, and
+            /// what every earlier version did.
+            ///
+            /// With one set, a follower that finds its file has stopped
+            /// growing asks the opener what the path holds. If that is a
+            /// different file, the follower moves to it and reads it from
+            /// the start; if it is the same file made shorter, the follower
+            /// begins again at the top of it. `error.Truncated` is therefore
+            /// never returned when this is set: a truncation is something to
+            /// act on rather than something to report.
+            ///
+            /// The order is the part worth stating: **the old file is read to
+            /// its end first, and only then is the new one started.** A
+            /// rename leaves the old handle readable, so a rotation that
+            /// happens while the follower is behind loses nothing — the
+            /// follower finishes the old file, then moves. The one thing it
+            /// does not carry over is a final line the old file never
+            /// finished, which was never a line.
+            ///
+            /// A path that names nothing (`error.FileNotFound` from the
+            /// opener) is a rotation half done: the follower stays on the
+            /// file it holds and looks again after its next wait, for as
+            /// long as the path stays empty. Only `error.OpenFailed` ends
+            /// `next`, as `error.ReopenFailed`.
+            reopen: ?Opener = null,
+            /// What makes the file the path holds now the file this follower
+            /// is reading. Only looked at when `reopen` is set, since it is
+            /// the answer to a question only a reopen asks.
+            identity: Identity = .file_id,
+        };
+    }
 
     /// A length of time a follower waits, to the nanosecond.
     pub const Interval = aegis.units.Duration(.nanosecond, i96);
@@ -344,8 +347,8 @@ const shared = struct {
 /// What it follows is the open handle, unless it was given an `Opener`, in
 /// which case it follows the path: see `Options.reopen` for the semantics,
 /// and `truncated` and `restart` for what a rotation looks like without one.
-/// `accept` is how each record is read (`json.Accept`).
-pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
+/// `shape` is what each record's reading is compiled for (`json.Shape`).
+pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
     return struct {
         /// The caller's `File.Reader`, which this follower reads through.
         /// The handle this follower was built on is not owned and is never
@@ -357,7 +360,7 @@ pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
         source: *std.Io.File.Reader,
         /// The line layer. Public so that `reader.lines.number` and
         /// `reader.lines.fault` are readable, and read-only otherwise.
-        reader: strand.Reader(T, accept),
+        reader: strand.Reader(T, shape),
         /// Read-only after `init`.
         options: Options,
         /// How many times this follower has begun again on a file: once per
@@ -384,7 +387,7 @@ pub fn Follower(comptime T: type, comptime accept: json.Accept) type {
 
         const Self = @This();
 
-        pub const Options = shared.Options;
+        pub const Options = shared.Options(shape);
 
         pub const Wait = shared.Wait;
         pub const Interval = shared.Interval;

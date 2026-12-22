@@ -12,21 +12,21 @@ test "S2 JSON exact decimal integers, shared field policy and lifetime" {
         pub const strand = .{ .fields = .{ .text = .{ .name = "label" } } };
     };
     var bytes = "{\"n\":340282366920938463463374607431768211455.0,\"label\":\"hi\"}".*;
-    var result = try json.parse(T, std.testing.allocator, &bytes, .{}, .{});
+    var result = try json.parse(T, std.testing.allocator, &bytes, .{});
     defer result.deinit();
     try std.testing.expectEqual(std.math.maxInt(u128), result.value.n);
     try std.testing.expectEqual(@as(usize, 0), result.retained_bytes);
-    var owned = try json.parseOwned(T, std.testing.allocator, &bytes, .{}, .{});
+    var owned = try json.parseOwned(T, std.testing.allocator, &bytes, .{});
     defer owned.deinit();
     @memset(&bytes, ' ');
     try std.testing.expectEqualStrings("hi", owned.value.text);
 }
 test "S2 JSON strict limits reach ignored and Raw values" {
     const T = struct {};
-    try std.testing.expectError(error.DepthLimit, json.parse(T, std.testing.allocator, "{\"x\":[[]]}", .{ .ignore_unknown_fields = true }, .{ .limits = .{ .depth = 2 } }));
-    try std.testing.expectError(error.DuplicateField, json.parse(T, std.testing.allocator, "{\"x\":1,\"x\":2}", .{ .ignore_unknown_fields = true }, .{}));
-    try std.testing.expectError(error.LengthLimit, json.parse(json.Raw, std.testing.allocator, "[\"long\"]", .{}, .{ .limits = .{ .string_bytes = .fromRaw(3) } }));
-    var raw = try json.parse(json.Raw, std.testing.allocator, "[1e99999]", .{}, .{});
+    try std.testing.expectError(error.DepthLimit, json.parse(T, std.testing.allocator, "{\"x\":[[]]}", .{ .ignore_unknown_fields = true, .limits = .{ .depth = 2 } }));
+    try std.testing.expectError(error.DuplicateField, json.parse(T, std.testing.allocator, "{\"x\":1,\"x\":2}", .{ .ignore_unknown_fields = true }));
+    try std.testing.expectError(error.LengthLimit, json.parse(json.Raw, std.testing.allocator, "[\"long\"]", .{ .limits = .{ .string_bytes = .fromRaw(3) } }));
+    var raw = try json.parse(json.Raw, std.testing.allocator, "[1e99999]", .{});
     defer raw.deinit();
     try std.testing.expectEqualStrings("[1e99999]", raw.value.bytes);
 }
@@ -37,19 +37,19 @@ test "S2 JSON core write and union" {
     try json.write(&writer, T{ .text = "a\nb", .n = 4 }, .{});
     try std.testing.expectEqualStrings("{\"text\":\"a\\nb\",\"n\":4}", writer.buffered());
     const U = union(enum) { a: u8, b: []const u8 };
-    var result = try json.parse(U, std.testing.allocator, "{\"a\":3}", .{}, .{});
+    var result = try json.parse(U, std.testing.allocator, "{\"a\":3}", .{});
     defer result.deinit();
     try std.testing.expectEqual(@as(u8, 3), result.value.a);
-    try std.testing.expectError(error.NumberOutOfRange, json.parse(u8, std.testing.allocator, "1.5", .{}, .{}));
+    try std.testing.expectError(error.NumberOutOfRange, json.parse(u8, std.testing.allocator, "1.5", .{}));
 }
 
 test "S2 native Value lexemes, truncations and exact policies" {
     const input = "{\"a\":[1e9999,true,null,\"x\\n\"]}";
-    var value = try json.parse(json.Value, std.testing.allocator, input, .{}, .{});
+    var value = try json.parse(json.Value, std.testing.allocator, input, .{});
     defer value.deinit();
     try std.testing.expectEqualStrings("1e9999", value.value.object[0].value.array[0].number);
     for (0..input.len) |n| {
-        if (json.parse(json.Value, std.testing.allocator, input[0..n], .{}, .{})) |result| {
+        if (json.parse(json.Value, std.testing.allocator, input[0..n], .{})) |result| {
             var owner = result;
             owner.deinit();
             return error.TestUnexpectedResult;
@@ -62,18 +62,18 @@ test "S2 exact IEEE numbers" {
         n: f64,
         pub const strand = .{ .fields = .{ .n = .{ .exact = true } } };
     };
-    var value = try json.parse(T, std.testing.allocator, "{\"n\":0.5}", .{}, .{});
+    var value = try json.parse(T, std.testing.allocator, "{\"n\":0.5}", .{});
     defer value.deinit();
     try std.testing.expectEqual(@as(f64, 0.5), value.value.n);
-    try std.testing.expectError(error.InexactNumber, json.parse(T, std.testing.allocator, "{\"n\":0.1}", .{}, .{}));
-    try std.testing.expectError(error.NumberOutOfRange, json.parse(f64, std.testing.allocator, "1e9999", .{}, .{}));
+    try std.testing.expectError(error.InexactNumber, json.parse(T, std.testing.allocator, "{\"n\":0.1}", .{}));
+    try std.testing.expectError(error.NumberOutOfRange, json.parse(f64, std.testing.allocator, "1e9999", .{}));
 }
 
 test "S2 JSONL every chunk boundary and independent keep" {
     const T = struct { text: []const u8 };
     const input = "\xef\xbb\xbf{\"text\":\"a\\nç\"}\r\n\n{\"text\":\"b\"}\n";
     for (0..input.len + 1) |split| {
-        var decoder = jsonl.Decoder(T, .{}).init(std.testing.allocator, .{});
+        var decoder = jsonl.Decoder(T).init(std.testing.allocator, .{});
         defer decoder.deinit();
         var count: usize = 0;
         for ([_][]const u8{ input[0..split], input[split..] }) |chunk| {
@@ -99,7 +99,7 @@ test "S2 JSONL every chunk boundary and independent keep" {
     }
 }
 test "S2 JSONL drain cap across calls and final policy" {
-    var decoder = jsonl.Decoder(u8, .{}).init(std.testing.allocator, .{ .max_line_bytes = .fromRaw(2), .recovery_bytes = .fromRaw(3) });
+    var decoder = jsonl.Decoder(u8).init(std.testing.allocator, .{ .max_line_bytes = .fromRaw(2), .recovery_bytes = .fromRaw(3) });
     defer decoder.deinit();
     const input = "123456789\n7\n";
     var result = decoder.push(input);
@@ -114,7 +114,7 @@ test "S2 JSONL drain cap across calls and final policy" {
     }
     try std.testing.expectEqual(@as(u8, 7), result.status.record.value);
     try std.testing.expectEqual(@as(u64, 2), result.status.record.number);
-    var required = jsonl.Decoder(u8, .{}).init(std.testing.allocator, .{ .final_record = .require_terminator });
+    var required = jsonl.Decoder(u8).init(std.testing.allocator, .{ .final_record = .require_terminator });
     defer required.deinit();
     _ = required.push("7");
     try std.testing.expectEqual(error.TruncatedRecord, required.finish().status.failure);
@@ -122,12 +122,12 @@ test "S2 JSONL drain cap across calls and final policy" {
 
 fn jsonAllocationSweep(gpa: std.mem.Allocator) !void {
     var no_resize: shakedown.alloc.NoResize = .init(gpa);
-    var owner = try json.parseOwned(json.Value, no_resize.allocator(), "{\"escaped\":\"a\\nb\",\"items\":[{\"n\":1.0},null,true]}", .{}, .{});
+    var owner = try json.parseOwned(json.Value, no_resize.allocator(), "{\"escaped\":\"a\\nb\",\"items\":[{\"n\":1.0},null,true]}", .{});
     defer owner.deinit();
 }
 fn decoderAllocationSweep(gpa: std.mem.Allocator) !void {
     var no_resize: shakedown.alloc.NoResize = .init(gpa);
-    var decoder = jsonl.Decoder(json.Value, .{}).init(no_resize.allocator(), .{});
+    var decoder = jsonl.Decoder(json.Value).init(no_resize.allocator(), .{});
     defer decoder.deinit();
     const first = decoder.push("{\"escaped\":\"a\\n");
     if (first.status == .failure) return first.status.failure;
@@ -140,7 +140,7 @@ fn decoderAllocationSweep(gpa: std.mem.Allocator) !void {
 test "S2 NoResize rollback across every JSON and decoder allocation" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, jsonAllocationSweep, .{});
     try std.testing.checkAllAllocationFailures(std.testing.allocator, decoderAllocationSweep, .{});
-    try std.testing.expectError(error.AllocationLimit, json.parseOwned([]const u8, std.testing.allocator, "\"data\"", .{}, .{ .limits = .{ .allocation_bytes = .fromRaw(0) } }));
+    try std.testing.expectError(error.AllocationLimit, json.parseOwned([]const u8, std.testing.allocator, "\"data\"", .{ .limits = .{ .allocation_bytes = .fromRaw(0) } }));
 }
 
 test "S2 constructed Value emission validates lexemes and duplicate keys" {
@@ -154,7 +154,7 @@ test "S2 constructed Value emission validates lexemes and duplicate keys" {
     try std.testing.expectError(error.DuplicateField, json.write(&output, object, .{}));
 }
 test "S2 std Value bridge uses bounded context and standard numeric alternatives" {
-    var owner = try json.parseStdValue(std.testing.allocator, "{\"n\":1e9999,\"a\":[1,0.5]}", .{}, .{});
+    var owner = try json.parseStdValue(std.testing.allocator, "{\"n\":1e9999,\"a\":[1,0.5]}", .{});
     defer owner.deinit();
     try std.testing.expectEqualStrings("1e9999", owner.value.object.get("n").?.number_string);
     try owner.value.object.getPtr("a").?.array.append(.{ .integer = 2 });
@@ -162,10 +162,10 @@ test "S2 std Value bridge uses bounded context and standard numeric alternatives
     var scratch: [8192]u8 = undefined;
     var output = std.Io.Writer.fixed(&buffer);
     try json.write(&output, owner.value, .{ .scratch = &scratch });
-    var round = try json.parseStdValue(std.testing.allocator, output.buffered(), .{}, .{});
+    var round = try json.parseStdValue(std.testing.allocator, output.buffered(), .{});
     defer round.deinit();
     try std.testing.expectEqual(@as(i64, 1), round.value.object.get("a").?.array.items[0].integer);
-    try std.testing.expectError(error.AllocationLimit, json.parseStdValue(std.testing.allocator, "[1]", .{}, .{ .limits = .{ .allocation_bytes = .fromRaw(0) } }));
+    try std.testing.expectError(error.AllocationLimit, json.parseStdValue(std.testing.allocator, "[1]", .{ .limits = .{ .allocation_bytes = .fromRaw(0) } }));
 }
 
 test "a union tagged inside its object reads its tag anywhere and writes it first" {
@@ -175,7 +175,7 @@ test "a union tagged inside its object reads its tag anywhere and writes it firs
         other,
         pub const strand = .{ .tag = "kind", .other = "other" };
     };
-    var owner = try json.parse(U, std.testing.allocator, "{\"n\":3,\"kind\":\"a\"}", .{}, .{});
+    var owner = try json.parse(U, std.testing.allocator, "{\"n\":3,\"kind\":\"a\"}", .{});
     defer owner.deinit();
     try std.testing.expectEqual(@as(u8, 3), owner.value.a.n);
     var buffer: [128]u8 = undefined;
@@ -184,7 +184,7 @@ test "a union tagged inside its object reads its tag anywhere and writes it firs
     try std.testing.expectEqualStrings("{\"kind\":\"a\",\"n\":3}", output.buffered());
 }
 fn standardAllocationSweep(gpa: std.mem.Allocator) !void {
-    var owner = try json.parseStdValue(gpa, "{\"x\":[1,\"a\\nb\"]}", .{}, .{});
+    var owner = try json.parseStdValue(gpa, "{\"x\":[1,\"a\\nb\"]}", .{});
     defer owner.deinit();
 }
 test "S2 standard bridge rollback every allocation" {
@@ -192,7 +192,7 @@ test "S2 standard bridge rollback every allocation" {
 }
 
 test "S2 push buffer and arena share the resident allocation cap" {
-    var decoder = jsonl.Decoder(json.Value, .{}).init(std.testing.allocator, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(128) } } });
+    var decoder = jsonl.Decoder(json.Value).init(std.testing.allocator, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(128) } } });
     defer decoder.deinit();
     const result = decoder.push("[\"a\\nb\"]\n");
     try std.testing.expectEqual(error.AllocationLimit, result.status.failure);
@@ -219,7 +219,7 @@ test "S2 every strict limit at zero, exact boundary and one below" {
             var limits: core.Limits = .{};
             const Field = @FieldType(core.Limits, name);
             @field(limits, name) = if (Field == usize) limit else Field.fromRaw(limit);
-            const parsed = json.parse(u8, std.testing.allocator, "1", .{}, .{ .limits = limits });
+            const parsed = json.parse(u8, std.testing.allocator, "1", .{ .limits = limits });
             if (limit == boundary) {
                 var owner = try parsed;
                 owner.deinit();
@@ -232,17 +232,17 @@ test "S2 every strict limit at zero, exact boundary and one below" {
     }
     for ([_]usize{ 0, 1, 2 }) |limit| {
         if (limit == 2) {
-            var owner = try json.parse(json.Raw, std.testing.allocator, "[[1,2]]", .{}, .{ .limits = .{ .depth = limit, .container_items = limit } });
+            var owner = try json.parse(json.Raw, std.testing.allocator, "[[1,2]]", .{ .limits = .{ .depth = limit, .container_items = limit } });
             owner.deinit();
-            var text = try json.parse([]const u8, std.testing.allocator, "\"ab\"", .{}, .{ .limits = .{ .string_bytes = .fromRaw(limit) } });
+            var text = try json.parse([]const u8, std.testing.allocator, "\"ab\"", .{ .limits = .{ .string_bytes = .fromRaw(limit) } });
             text.deinit();
-            var key = try json.parse(struct {}, std.testing.allocator, "{\"ab\":1}", .{ .ignore_unknown_fields = true }, .{ .limits = .{ .key_bytes = .fromRaw(limit) } });
+            var key = try json.parse(struct {}, std.testing.allocator, "{\"ab\":1}", .{ .ignore_unknown_fields = true, .limits = .{ .key_bytes = .fromRaw(limit) } });
             key.deinit();
         } else {
-            try std.testing.expectError(error.DepthLimit, json.parse(json.Raw, std.testing.allocator, "[[1,2]]", .{}, .{ .limits = .{ .depth = limit } }));
-            try std.testing.expectError(error.ItemLimit, json.parse(json.Raw, std.testing.allocator, "[1,2]", .{}, .{ .limits = .{ .container_items = limit } }));
-            try std.testing.expectError(error.LengthLimit, json.parse([]const u8, std.testing.allocator, "\"ab\"", .{}, .{ .limits = .{ .string_bytes = .fromRaw(limit) } }));
-            try std.testing.expectError(error.LengthLimit, json.parse(struct {}, std.testing.allocator, "{\"ab\":1}", .{ .ignore_unknown_fields = true }, .{ .limits = .{ .key_bytes = .fromRaw(limit) } }));
+            try std.testing.expectError(error.DepthLimit, json.parse(json.Raw, std.testing.allocator, "[[1,2]]", .{ .limits = .{ .depth = limit } }));
+            try std.testing.expectError(error.ItemLimit, json.parse(json.Raw, std.testing.allocator, "[1,2]", .{ .limits = .{ .container_items = limit } }));
+            try std.testing.expectError(error.LengthLimit, json.parse([]const u8, std.testing.allocator, "\"ab\"", .{ .limits = .{ .string_bytes = .fromRaw(limit) } }));
+            try std.testing.expectError(error.LengthLimit, json.parse(struct {}, std.testing.allocator, "{\"ab\":1}", .{ .ignore_unknown_fields = true, .limits = .{ .key_bytes = .fromRaw(limit) } }));
         }
     }
     var memory: [8]u8 = undefined;
@@ -258,10 +258,10 @@ fn generatedJson(_: void, case: *shakedown.Case) anyerror!void {
     var memory: [256]u8 = undefined;
     var output = std.Io.Writer.fixed(&memory);
     try json.write(&output, value, .{});
-    var parsed = try json.parseOwned(Generated, std.testing.allocator, output.buffered(), .{}, .{});
+    var parsed = try json.parseOwned(Generated, std.testing.allocator, output.buffered(), .{});
     defer parsed.deinit();
     try std.testing.expectEqualDeep(value, parsed.value);
-    var decoder = jsonl.Decoder(Generated, .{}).init(std.testing.allocator, .{});
+    var decoder = jsonl.Decoder(Generated).init(std.testing.allocator, .{});
     defer decoder.deinit();
     var rest = output.buffered();
     while (rest.len != 0) {
@@ -295,26 +295,26 @@ test "S2 fixed hundred-field schema needs no heap or caller scratch" {
     var memory: [4096]u8 = undefined;
     var output = std.Io.Writer.fixed(&memory);
     try json.write(&output, value, .{});
-    var owner = try json.parse(T, std.testing.failing_allocator, output.buffered(), .{}, .{});
+    var owner = try json.parse(T, std.testing.failing_allocator, output.buffered(), .{});
     defer owner.deinit();
     try std.testing.expectEqualDeep(value, owner.value);
     try std.testing.expectEqual(@as(usize, 0), owner.retained_bytes);
 }
 
 test "S2 wide integers, exponents and direct IEEE destination rounding" {
-    var minimum = try json.parse(i128, std.testing.allocator, "-170141183460469231731687303715884105728.0", .{}, .{});
+    var minimum = try json.parse(i128, std.testing.allocator, "-170141183460469231731687303715884105728.0", .{});
     defer minimum.deinit();
     try std.testing.expectEqual(std.math.minInt(i128), minimum.value);
-    var exponent = try json.parse(u128, std.testing.allocator, "3402823669209384634633746074317682114550e-1", .{}, .{});
+    var exponent = try json.parse(u128, std.testing.allocator, "3402823669209384634633746074317682114550e-1", .{});
     defer exponent.deinit();
     try std.testing.expectEqual(std.math.maxInt(u128), exponent.value);
-    var wide = try json.parse(f128, std.testing.allocator, "1267650600228229401496703205377", .{}, .{});
+    var wide = try json.parse(f128, std.testing.allocator, "1267650600228229401496703205377", .{});
     defer wide.deinit();
     try std.testing.expectEqual(@as(f128, 0x10000000000000000000000001), wide.value);
     const above_half: f128 = 1 + 0x1p-24 + 0x1p-54;
     var memory: [256]u8 = undefined;
     const spelling = try std.mem.print(&memory, "{d:.80}", .{above_half});
-    var rounded = try json.parse(f32, std.testing.allocator, spelling, .{}, .{});
+    var rounded = try json.parse(f32, std.testing.allocator, spelling, .{});
     defer rounded.deinit();
     try std.testing.expectEqual(@as(f32, 1 + 0x1p-23), rounded.value);
     try std.testing.expectEqual(@as(f32, 1), @as(f32, @floatCast(try std.fmt.parseFloat(f64, spelling))));
@@ -323,16 +323,16 @@ test "S2 wide integers, exponents and direct IEEE destination rounding" {
             n: F,
             pub const strand = .{ .fields = .{ .n = .{ .exact = true } } };
         };
-        var owner = try json.parse(Exact, std.testing.allocator, "{\"n\":0.5}", .{}, .{});
+        var owner = try json.parse(Exact, std.testing.allocator, "{\"n\":0.5}", .{});
         defer owner.deinit();
         try std.testing.expectEqual(@as(F, 0.5), owner.value.n);
-        try std.testing.expectError(error.InexactNumber, json.parse(Exact, std.testing.allocator, "{\"n\":0.1}", .{}, .{}));
+        try std.testing.expectError(error.InexactNumber, json.parse(Exact, std.testing.allocator, "{\"n\":0.1}", .{}));
     }
 }
 test "S2 push final and skip policies at every byte boundary" {
     const input = "1\nnope\n2";
     for (0..input.len + 1) |split| {
-        var decoder = jsonl.Decoder(u8, .{}).init(std.testing.allocator, .{ .on_malformed = .skip });
+        var decoder = jsonl.Decoder(u8).init(std.testing.allocator, .{ .on_malformed = .skip });
         defer decoder.deinit();
         var count: usize = 0;
         for ([_][]const u8{ input[0..split], input[split..] }) |chunk| {
@@ -349,7 +349,7 @@ test "S2 push final and skip policies at every byte boundary" {
         try std.testing.expectEqual(@as(u64, 1), decoder.skipped);
         try std.testing.expectEqual(error.Finished, decoder.push("3\n").status.failure);
     }
-    var drop = jsonl.Decoder(u8, .{}).init(std.testing.allocator, .{ .final_record = .drop });
+    var drop = jsonl.Decoder(u8).init(std.testing.allocator, .{ .final_record = .drop });
     defer drop.deinit();
     _ = drop.push("2");
     try std.testing.expect(drop.finish().status == .need_input);
@@ -357,7 +357,7 @@ test "S2 push final and skip policies at every byte boundary" {
 test "S2 warmed fixed push decoder makes no backing allocation" {
     var counting: shakedown.alloc.Counting = .init(std.testing.allocator);
     var no_resize: shakedown.alloc.NoResize = .init(counting.allocator());
-    var decoder = jsonl.Decoder(Generated, .{}).init(no_resize.allocator(), .{});
+    var decoder = jsonl.Decoder(Generated).init(no_resize.allocator(), .{});
     defer decoder.deinit();
     const record = "{\"n\":9,\"text\":\"plain\"}\n";
     try std.testing.expect(decoder.push(record).status == .record);
@@ -371,7 +371,7 @@ test "S2 push BOM stays at stream start after oversized recovery" {
     const input = "222222222222222222222\n\xef\xbb\xbf2\n";
     for (0..input.len + 1) |split| {
         var no_resize: shakedown.alloc.NoResize = .init(std.testing.allocator);
-        var decoder = jsonl.Decoder(u8, .{}).init(no_resize.allocator(), .{ .max_line_bytes = .fromRaw(16) });
+        var decoder = jsonl.Decoder(u8).init(no_resize.allocator(), .{ .max_line_bytes = .fromRaw(16) });
         defer decoder.deinit();
         var oversized: usize = 0;
         var malformed: usize = 0;
@@ -404,16 +404,16 @@ test "S2 caller-arena JSON diagnostics reset across operations and early limits"
     defer arena.deinit();
     var diagnostics: core.Diagnostics = .{ .format = "stale" };
     const options: json.ParseOptions = .{ .diagnostics = &diagnostics };
-    try std.testing.expectError(error.UnknownField, json.parseLeaky(T, arena.allocator(), "{\"old\":1}", .{}, options));
+    try std.testing.expectError(error.UnknownField, json.parseLeaky(T, arena.allocator(), "{\"old\":1}", options));
     try std.testing.expectEqualStrings("json", diagnostics.format);
     try std.testing.expectEqual(@as(usize, 1), diagnostics.path.len);
-    const value = try json.parseLeaky(T, arena.allocator(), "{\"id\":2}", .{}, options);
+    const value = try json.parseLeaky(T, arena.allocator(), "{\"id\":2}", options);
     try std.testing.expectEqual(@as(u8, 2), value.id);
     try std.testing.expectEqual(@as(usize, 0), diagnostics.path.len);
-    try std.testing.expectError(error.UnknownField, json.parseLeaky(T, arena.allocator(), "{\"again\":1}", .{}, options));
+    try std.testing.expectError(error.UnknownField, json.parseLeaky(T, arena.allocator(), "{\"again\":1}", options));
     var limited = options;
     limited.limits.input_bytes = .fromRaw(0);
-    try std.testing.expectError(error.InputLimit, json.parseLeaky(T, arena.allocator(), "{}", .{}, limited));
+    try std.testing.expectError(error.InputLimit, json.parseLeaky(T, arena.allocator(), "{}", limited));
     try std.testing.expectEqualStrings("json", diagnostics.format);
     try std.testing.expectEqual(@as(usize, 0), diagnostics.path.len);
     try std.testing.expectEqual(@as(usize, 0), diagnostics.offset);
@@ -431,9 +431,9 @@ test "a struct's comptime fields are written, and read back only as the constant
     const Document = struct { comptime fmt: u32 = 1, seq: u64 };
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectEqual(@as(u64, 7), (try json.parseLeaky(Document, arena.allocator(), "{\"fmt\":1,\"seq\":7}", .{}, .{})).seq);
-    try std.testing.expectEqual(@as(u64, 7), (try json.parseLeaky(Document, arena.allocator(), "{\"seq\":7}", .{}, .{})).seq);
-    try std.testing.expectError(error.UnexpectedType, json.parseLeaky(Document, arena.allocator(), "{\"fmt\":2,\"seq\":7}", .{}, .{}));
+    try std.testing.expectEqual(@as(u64, 7), (try json.parseLeaky(Document, arena.allocator(), "{\"fmt\":1,\"seq\":7}", .{})).seq);
+    try std.testing.expectEqual(@as(u64, 7), (try json.parseLeaky(Document, arena.allocator(), "{\"seq\":7}", .{})).seq);
+    try std.testing.expectError(error.UnexpectedType, json.parseLeaky(Document, arena.allocator(), "{\"fmt\":2,\"seq\":7}", .{}));
 }
 
 test "a float is written in its shortest spelling, an exponent where decimals would run long" {
@@ -453,7 +453,7 @@ test "a float is written in its shortest spelling, an exponent where decimals wo
         var out = std.Io.Writer.fixed(&buffer);
         try json.write(&out, case[0], .{});
         try std.testing.expectEqualStrings(case[1], out.buffered());
-        try std.testing.expectEqual(case[0], try json.parseLeaky(f64, arena.allocator(), out.buffered(), .{}, .{}));
+        try std.testing.expectEqual(case[0], try json.parseLeaky(f64, arena.allocator(), out.buffered(), .{}));
     }
 }
 
@@ -482,9 +482,9 @@ test "fuzz: a value read from the front of any bytes ends inside them, and alone
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
             const a = arena.allocator();
-            const prefix = @import("json/api.zig").parsePrefixLeaky(json.Value, a, input, .{}, .{}) catch return;
+            const prefix = @import("json/api.zig").parsePrefixLeaky(json.Value, a, input, .{}) catch return;
             try std.testing.expect(prefix.end <= input.len);
-            _ = try json.parseLeaky(json.Value, a, input[0..prefix.end], .{}, .{});
+            _ = try json.parseLeaky(json.Value, a, input[0..prefix.end], .{});
         }
         fn body(_: void, c: *shakedown.Case) !void {
             var buffer: [128]u8 = undefined;
@@ -500,8 +500,8 @@ test "fuzz: std's value of any bytes is read exactly when strand's is" {
         fn holds(input: []const u8) !void {
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
-            const own = if (json.parseLeaky(json.Value, arena.allocator(), input, .{}, .{})) |_| true else |_| false;
-            const standard = json.parseStdValue(std.testing.allocator, input, .{}, .{}) catch {
+            const own = if (json.parseLeaky(json.Value, arena.allocator(), input, .{})) |_| true else |_| false;
+            const standard = json.parseStdValue(std.testing.allocator, input, .{}) catch {
                 try std.testing.expect(!own);
                 return;
             };
@@ -545,18 +545,18 @@ test "text_or_bytes writes text when the bytes are UTF-8 and their byte values o
         var again = std.Io.Writer.fixed(buffer[out.end..]);
         try json.write(&again, case, .{});
         try std.testing.expectEqualStrings(out.buffered(), again.buffered());
-        const read = try json.parseLeaky(OsName, a, out.buffered(), .{}, .{});
+        const read = try json.parseLeaky(OsName, a, out.buffered(), .{});
         try std.testing.expectEqualSlices(u8, case.name, read.name);
         try std.testing.expectEqualSlices(u8, &case.id, &read.id);
         try std.testing.expectEqual(case.others.len, read.others.len);
         for (case.others, read.others) |want, got| try std.testing.expectEqualSlices(u8, want, got);
     }
     // Either spelling reads; text that is not UTF-8 never does.
-    const spelled = try json.parseLeaky(OsName, a, "{\"name\":[104,105],\"id\":\"abcd\"}", .{}, .{});
+    const spelled = try json.parseLeaky(OsName, a, "{\"name\":[104,105],\"id\":\"abcd\"}", .{});
     try std.testing.expectEqualStrings("hi", spelled.name);
-    try std.testing.expectError(error.SyntaxError, json.parseLeaky(OsName, a, "{\"name\":\"\xff\"}", .{}, .{}));
-    try std.testing.expectError(error.UnexpectedType, json.parseLeaky(OsName, a, "{\"name\":\"x\",\"id\":[1,2,3]}", .{}, .{}));
-    try std.testing.expectError(error.NumberOutOfRange, json.parseLeaky(OsName, a, "{\"name\":[256]}", .{}, .{}));
+    try std.testing.expectError(error.SyntaxError, json.parseLeaky(OsName, a, "{\"name\":\"\xff\"}", .{}));
+    try std.testing.expectError(error.UnexpectedType, json.parseLeaky(OsName, a, "{\"name\":\"x\",\"id\":[1,2,3]}", .{}));
+    try std.testing.expectError(error.NumberOutOfRange, json.parseLeaky(OsName, a, "{\"name\":[256]}", .{}));
 }
 
 test "writeString writes a string as write writes it, for any UTF-8" {

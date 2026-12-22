@@ -20,9 +20,10 @@ const shared = struct {
         /// The bounds a record is written under: every byte, string and
         /// level of it is counted, and a record past one is refused.
         limits: core.Limits = .{},
-        /// Scratch for checking a `json.Raw` and converting a
-        /// `std.json.Value`; a fixed schema needs none.
-        scratch: []u8 = &.{},
+        /// What writing a record holds past its own storage, given back
+        /// before the record is done; see `json.WriteOptions.gpa`. A fixed
+        /// schema needs none.
+        gpa: ?std.mem.Allocator = null,
         /// What a null optional field is, written or left out; see
         /// `json.WriteOptions.nulls`.
         nulls: json.WriteOptions.Nulls = .write,
@@ -381,7 +382,7 @@ pub fn Writer(comptime T: type) type {
         fn encoding(self: *const Self) json.WriteOptions {
             return .{
                 .limits = self.options.limits,
-                .scratch = self.options.scratch,
+                .gpa = self.options.gpa,
                 .nulls = self.options.nulls,
                 .whitespace = switch (self.options.format) {
                     .minified => .minified,

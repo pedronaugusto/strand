@@ -162,7 +162,7 @@ test "a vector holds exactly its lanes" {
     }
 }
 
-test "a raw value is written as one checked line, escapes and all, with no scratch" {
+test "a raw value is written as one checked line, escapes and all, with no allocator" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

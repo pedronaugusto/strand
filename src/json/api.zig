@@ -37,14 +37,14 @@ pub const Raw = struct {
 
     /// `value` written by `write`, as a `Raw` on `gpa`. The bytes are one
     /// allocation of exactly their length: `gpa.free(raw.bytes)` returns it.
+    /// What writing holds beside them, a `std.json.Value`'s conversion among
+    /// it, is on `options.gpa`, or on `gpa` where that is null.
     pub fn encode(gpa: std.mem.Allocator, value: anytype, options: WriteOptions) (WriteError(@TypeOf(value)) || std.mem.Allocator.Error)!Raw {
-        // What writing holds beside the bytes, a `std.json.Value`'s conversion
-        // among it, is given back whole.
-        var held: std.heap.ArenaAllocator = .init(gpa);
-        defer held.deinit();
+        var with = options;
+        with.gpa = options.gpa orelse gpa;
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
-        _ = emitOn(false, held.allocator(), &out.writer, value, options, false) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+        _ = emit(false, &out.writer, value, with, false) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
         return .{ .bytes = try out.toOwnedSlice() };
     }
 
@@ -455,10 +455,12 @@ pub fn Prefix(comptime T: type) type {
 pub const Whitespace = enum { minified, indent_1, indent_2, indent_3, indent_4, indent_8, indent_tab };
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
-    /// Scratch for checking a `Raw` and converting a `std.json.Value`, and,
-    /// past 128 keys or 4 KiB of key bytes in open maps, for the keys held to
-    /// refuse one given twice (`OutOfMemory` where it runs out).
-    scratch: []u8 = &.{},
+    /// What a write holds past its own storage; all of it is given back before
+    /// the call returns. With none, a value that needs it is refused
+    /// (`error.OutOfMemory`): a `std.json.Value`, which is converted first,
+    /// containers nested past 128 levels, and more than 128 keys or 4 KiB of
+    /// key bytes in open maps, held to refuse one given twice.
+    gpa: ?std.mem.Allocator = null,
     whitespace: Whitespace = .minified,
     /// What a null optional field is: written as `null`, or left out of its
     /// record. A log that is read by a reader with defaults is smaller left out,
@@ -503,12 +505,9 @@ fn unit(whitespace: Whitespace) []const u8 {
 /// top is left without its closing brace, and whether it has members is
 /// returned.
 fn emit(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, options: WriteOptions, open: bool) WriteErrorOf(@TypeOf(value), json5_text)!bool {
-    var fixed: std.heap.FixedBufferAllocator = .init(options.scratch);
-    return emitOn(json5_text, fixed.allocator(), output, value, options, open);
-}
-/// `emit` with `storage` for what writing needs beyond the stack.
-fn emitOn(comptime json5_text: bool, storage: std.mem.Allocator, output: *std.Io.Writer, value: anytype, options: WriteOptions, open: bool) WriteErrorOf(@TypeOf(value), json5_text)!bool {
-    var c = core.Context.init(storage, options.limits, .borrowed);
+    var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
+    defer held.deinit();
+    var c = core.Context.init(held.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var encoder: encoding.Dialect(json5_text) = undefined;

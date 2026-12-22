@@ -159,9 +159,8 @@ test "S2 std Value bridge uses bounded context and standard numeric alternatives
     try std.testing.expectEqualStrings("1e9999", owner.value.object.get("n").?.number_string);
     try owner.value.object.getPtr("a").?.array.append(.{ .integer = 2 });
     var buffer: [128]u8 = undefined;
-    var scratch: [8192]u8 = undefined;
     var output = std.Io.Writer.fixed(&buffer);
-    try json.write(&output, owner.value, .{ .scratch = &scratch });
+    try json.write(&output, owner.value, .{ .gpa = std.testing.allocator });
     var round = try json.parseStdValue(std.testing.allocator, output.buffered(), .{});
     defer round.deinit();
     try std.testing.expectEqual(@as(i64, 1), round.value.object.get("a").?.array.items[0].integer);
@@ -288,7 +287,7 @@ fn HundredFields() type {
     _ = &types;
     return @Struct(.auto, null, &names, &types, &attrs);
 }
-test "S2 fixed hundred-field schema needs no heap or caller scratch" {
+test "S2 fixed hundred-field schema needs no heap, reading or writing" {
     const T = HundredFields();
     var value: T = undefined;
     inline for (@typeInfo(T).@"struct".field_names) |name| @field(value, name) = 1;
@@ -631,7 +630,7 @@ const TextKeyed = struct {
         try access.writePairs(self.pairs);
     }
 };
-test "a map's keys are held inline to 4 KiB of their bytes, past which a write needs scratch" {
+test "a map's keys are held inline to 4 KiB of their bytes, past which a write needs an allocator" {
     const a: [2048]u8 = @splat('a');
     const b: [2049]u8 = @splat('b');
     var sink: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -639,10 +638,9 @@ test "a map's keys are held inline to 4 KiB of their bytes, past which a write n
     try json.write(&sink.writer, TextKeyed{ .pairs = &.{ .{ .key = &a, .value = 1 }, .{ .key = b[0..2048], .value = 2 } } }, .{});
     const over: TextKeyed = .{ .pairs = &.{ .{ .key = &a, .value = 1 }, .{ .key = &b, .value = 2 } } };
     try testing.expectError(error.OutOfMemory, json.write(&sink.writer, over, .{}));
-    var scratch: [16384]u8 = undefined;
-    try json.write(&sink.writer, over, .{ .scratch = &scratch });
+    try json.write(&sink.writer, over, .{ .gpa = testing.allocator });
 }
-test "a map's first 128 keys are held inline, past which a write needs scratch" {
+test "a map's first 128 keys are held inline, past which a write needs an allocator" {
     var names: [129][3]u8 = undefined;
     var pairs: [129]core.Pair([]const u8, u8) = undefined;
     for (&names, &pairs, 0..) |*name, *pair, i| {
@@ -653,6 +651,5 @@ test "a map's first 128 keys are held inline, past which a write needs scratch" 
     defer sink.deinit();
     try json.write(&sink.writer, TextKeyed{ .pairs = pairs[0..128] }, .{});
     try testing.expectError(error.OutOfMemory, json.write(&sink.writer, TextKeyed{ .pairs = &pairs }, .{}));
-    var scratch: [16384]u8 = undefined;
-    try json.write(&sink.writer, TextKeyed{ .pairs = &pairs }, .{ .scratch = &scratch });
+    try json.write(&sink.writer, TextKeyed{ .pairs = &pairs }, .{ .gpa = testing.allocator });
 }

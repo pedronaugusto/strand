@@ -66,7 +66,7 @@ fn outcome(comptime T: type, comptime grammar: Grammar, comptime shape: json.Sha
         return .{ .err = err, .diagnostics = out.written() };
     };
     var out: std.Io.Writer.Allocating = .init(arena);
-    json.json5.write(&out.writer, value, .{ .scratch = try arena.alloc(u8, 1 << 16) }) catch |err| return .{ .err = err, .text = "unwritable" };
+    json.json5.write(&out.writer, value, .{ .gpa = arena }) catch |err| return .{ .err = err, .text = "unwritable" };
     return .{ .text = out.written() };
 }
 

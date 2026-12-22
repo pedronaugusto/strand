@@ -116,6 +116,47 @@ pub fn unescapedLength(token: []const u8) error{SyntaxError}!usize {
     }
 }
 
+/// `unescapedLength` of a literal nothing will read: its bytes are held to UTF-8 as they are
+/// spelled, and none is kept.
+pub fn checkedLength(token: []const u8) error{ SyntaxError, InvalidUtf8 }!usize {
+    var buffer: [64]u8 = undefined;
+    var checked: Checked = .{ .writer = .{ .buffer = &buffer, .vtable = &.{ .drain = Checked.drain } } };
+    switch (literal.parseWrite(&checked.writer, token) catch return error.SyntaxError) {
+        .success => {},
+        .failure => return error.SyntaxError,
+    }
+    const rest = checked.writer.buffered();
+    if (!checked.valid or !std.unicode.utf8ValidateSlice(rest)) return error.InvalidUtf8;
+    return checked.passed + rest.len;
+}
+const Checked = struct {
+    writer: std.Io.Writer,
+    /// The bytes checked and let go.
+    passed: usize = 0,
+    valid: bool = true,
+
+    fn drain(w: *std.Io.Writer, _: []const []const u8, _: usize) std.Io.Writer.Error!usize {
+        const self: *Checked = @alignCast(@fieldParentPtr("writer", w));
+        const whole = wholeEnd(w.buffered());
+        if (!std.unicode.utf8ValidateSlice(w.buffered()[0..whole])) self.valid = false;
+        self.passed += whole;
+        // Room was made in the buffer, for the caller's own bytes to go there next: `parseWrite`
+        // writes a character at a time, where a write longer than the buffer would never fit.
+        return w.consume(whole);
+    }
+    /// Where `bytes` end without a sequence the end cuts, which the next bytes may complete.
+    fn wholeEnd(bytes: []const u8) usize {
+        var back: usize = 1;
+        while (back <= 3 and back <= bytes.len) : (back += 1) {
+            const lead = bytes[bytes.len - back];
+            if (lead & 0xc0 == 0x80) continue;
+            const length = std.unicode.utf8ByteSequenceLength(lead) catch return bytes.len;
+            return if (length > back) bytes.len - back else bytes.len;
+        }
+        return bytes.len;
+    }
+};
+
 /// The bytes a string literal means into `out`, as long as `unescapedLength`
 /// measured them. What is no string literal is a syntax error, as it is
 /// there, and so is a literal that outgrows `out`.

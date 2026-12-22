@@ -84,8 +84,9 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// Scratch for what writing needs beyond the stack: nesting past 128
-    /// levels, and the keys held to refuse one given twice past 128 keys or
-    /// 4 KiB of key bytes in open maps (`OutOfMemory` where it runs out).
+    /// levels, the keys held to refuse one given twice past 128 keys or
+    /// 4 KiB of key bytes in open maps, and the field names a `Raw` spells
+    /// with an escape (`OutOfMemory` where it runs out).
     scratch: []u8 = &.{},
     /// std's layout, or only the whitespace the syntax needs.
     whitespace: bool = true,

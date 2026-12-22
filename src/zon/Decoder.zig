@@ -45,6 +45,11 @@ pending: Pending,
 /// Where the last token ended, before the trivia after it.
 last_end: usize,
 root_done: bool,
+/// Whether the input is only being checked, as a value about to be written as
+/// it is: a value nothing will read is held to its rules and limits and not
+/// built, so the check needs no storage for it. A field's name is, to tell it
+/// from the others.
+checking: bool,
 /// A character literal's code point spelled as a number: as long as the
 /// widest code point's spelling, so any fits.
 digits: [std.fmt.count("{d}", .{std.math.maxInt(@FieldType(text.Character, "value"))})]u8 = undefined,
@@ -66,6 +71,7 @@ fn begin(self: *Self, bytes: []const u8, at: usize, allocator: std.mem.Allocator
     self.pending = .none;
     self.last_end = 0;
     self.root_done = false;
+    self.checking = false;
 }
 pub fn deinit(self: *Self) void {
     self.extra.deinit(self.allocator);
@@ -294,6 +300,11 @@ fn negative(self: *Self, c: *core.Context) Error!core.Event {
             self.at = end;
             return self.numberEvent(self.input[start..end], .borrowed);
         }
+        if (self.checking) {
+            const digits = self.input[self.at..end];
+            self.at = end;
+            return self.numberEvent(digits, .borrowed);
+        }
         const spelling = try c.alloc(u8, end - self.at + 1);
         spelling[0] = '-';
         @memcpy(spelling[1..], self.input[self.at..end]);
@@ -342,6 +353,15 @@ fn quoted(self: *Self, c: *core.Context, is_key: bool) Error!core.Span {
         return .{ .bytes = body, .lifetime = .borrowed };
     }
     const token = self.input[open_at .. end + 1];
+    if (self.checking and !is_key) {
+        const checked = text.checkedLength(token) catch |err| return switch (err) {
+            error.InvalidUtf8 => |e| e,
+            error.SyntaxError => |e| failure(c, e),
+        };
+        try c.span(checked, false);
+        try c.chargeWork(body.len);
+        return .{ .bytes = "", .lifetime = .borrowed };
+    }
     const length = text.unescapedLength(token) catch |err| return failure(c, err);
     try c.span(length, is_key);
     try c.chargeWork(body.len);
@@ -370,9 +390,18 @@ fn multiline(self: *Self, c: *core.Context) Error!core.Span {
     try c.span(total, false);
     if (lines == 1) return .{ .bytes = text.multilineLine(self.input, first).?.content, .lifetime = .borrowed };
     try c.chargeWork(total);
+    var scan_again = first;
+    if (self.checking) {
+        // A line ends no sequence begun in it, so each is text on its own.
+        for (0..lines) |_| {
+            const line = text.multilineLine(self.input, scan_again).?;
+            if (!std.unicode.utf8ValidateSlice(line.content)) return error.InvalidUtf8;
+            scan_again = text.skipTrivia(self.input, line.next);
+        }
+        return .{ .bytes = "", .lifetime = .borrowed };
+    }
     const out = try c.alloc(u8, total);
     var written: usize = 0;
-    var scan_again = first;
     for (0..lines) |n| {
         const line = text.multilineLine(self.input, scan_again).?;
         if (n != 0) {

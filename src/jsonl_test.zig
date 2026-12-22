@@ -2337,8 +2337,8 @@ test "only a file writer takes a sync policy" {
     // is `initFile`'s alone.
     try testing.expect(!@hasField(Log.Options, "sync"));
     try testing.expect(@hasField(Log.FileOptions, "sync"));
-    try testing.expect(@typeInfo(@TypeOf(Log.init)).@"fn".param_types[1] == Log.Options);
-    try testing.expect(@typeInfo(@TypeOf(Log.initFile)).@"fn".param_types[1] == Log.FileOptions);
+    try testing.expect(@typeInfo(@TypeOf(Log.init)).@"fn".param_types[1].? == Log.Options);
+    try testing.expect(@typeInfo(@TypeOf(Log.initFile)).@"fn".param_types[1].? == Log.FileOptions);
 }
 
 test "a writer whose sync has failed is not written to again" {

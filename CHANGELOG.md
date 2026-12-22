@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `csv.Reader` gives a line of only tabs or spaces as a row, as `csv.parse` does, where it passed over it: a tab-separated row of empty fields, or a field of spaces. In a file of several columns such a line can be an error. Where these lines are spacing and not data, take them out of the input first. Empty lines are passed over as before.
+- `csv.write` and `csv.Writer` refuse a row whose line would be empty (its one column a null, or no columns) with `error.UnsupportedValue`, where they wrote an empty line that readers pass over. Leave the row out, or give the column empty text, which is written `""`.
+- `xml.write` refuses a value whose root has an attribute declaring a prefix that `WriteOptions.namespaces` gives too, with `error.DuplicateField`. Declare each prefix in one of the two.
+
 ### Added
 
 - `jsonl.LineReader` counts a byte the caller names in a line it refuses as too long (`Options.oversized_count`, `oversizedCount`), for a format whose records run on across line breaks between quotes.
@@ -24,16 +30,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A YAML document's `%TAG` directives are charged as work where they are looked at: each one compared with a new directive's handle, and with each tag's.
 - A TOML table's keys, a YAML mapping's keys, a document's anchors, an XML document's entities, and an INI or .env document's keys and sections are told apart in work that grows with their number, whatever they are: a key is found among those before it in at most 64 steps of its hash, and where two keys have one hash the comparison is charged as work.
 - A map of any number of keys the reader takes can be written to JSON, ZON, YAML, TOML, INI, .env and XML's attributes: checking that a key is given once costs its own bytes, where each key was compared with every one before it and a map of a few thousand was refused with `WorkLimit`.
-- `xml.WriteOptions.namespaces` are declared on the root whatever it is written from: an `xml.Element` and a union as a struct is. A value whose root has an attribute declaring one of those prefixes itself is refused with `DuplicateField`.
+- `xml.WriteOptions.namespaces` are declared on the root whatever it is written from: an `xml.Element` and a union as a struct is.
 - An XML element read as nothing, such as a union's arm with no payload, may declare namespaces: `<none xmlns="u"/>` was refused with `UnexpectedType`, as if the declaration were an attribute of its own.
 - XML written indented reads back as the value it was written from where an element holds text after a child: such an element keeps all its children on its line, not only those after its text.
 - `yaml.Edit` could change the value of a block scalar beside an edit, without an error. Removing the member after a `|` or `>` scalar could give the scalar the more indented comment or line of spaces below that member as text, or the empty lines there after `|+` or `>+`; adding a member after a `|+` or `>+` scalar that ends in empty lines took those from it. Now the scalar keeps its value: a member added goes after its empty lines, one removed takes the empty lines below it along, and the comment moves to the members' column.
 - `yaml.Edit` could turn a block sequence into one string, without an error, when a `u8` was inserted: it was written as text of one byte with no dash, which went unnoticed where the byte was a letter and the entry was put before the first of a sequence indented under its key. Otherwise the edit was refused with `SyntaxError`, appending one always. Now a `u8` is added as the number it is, as every other integer was.
+- `yaml.Edit` adds a member after a `?` with no key in a flow collection (`{a: 1, ?}`), where the edit was refused with `SyntaxError`.
 - A URL-encoded form's work limit counts every pair a record or a sequence passes over, one another member took among them.
-- `csv.Reader` reads a line of only tabs or spaces as the row it is, as `csv.parse` does: a tab-separated row of empty fields, or a field of spaces. Empty lines alone are passed over.
 - `csv.Reader`'s time is linear in the bytes of a row, however many lines its quoted fields span.
 - `csv.Reader` passes over the whole of a row longer than `max_row_bytes`, to the end of its quoted field where one is open: the row after `error.LineTooLong` is the next row. A header refused so is not replaced by the row after it.
-- `csv.write` and `csv.Writer` refuse a row whose line would be empty, its one column a null or a row of no columns, with `error.UnsupportedValue`: a reader passes over an empty line, so the row had no spelling that reads back. After a row refused, `csv.Writer` does not write the header again.
+- `csv.Writer` writes its header once, whether the row after it is written or refused.
 - `toml.Edit.set` on an element of an array of tables writes that element's section again where it is and leaves every other element as it was.
 - `toml.Edit.set` over a table leaves the text as it was when the new value is refused or memory runs out.
 - `toml.Edit` keeps the comments after a section that is removed or replaced, and puts a section, an element or a key above the comment lines right above the next header, not between them and it. An element added at the end of an array of tables goes after the sections under the last one, which stay that element's.

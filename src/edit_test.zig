@@ -506,6 +506,9 @@ test "YAML: a block scalar beside what is added or removed keeps its value" {
         .{ .text = "p: |+\n  y\n# c\nq: 1\n\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |+\n  y\n# c\n\nr: 2\n" },
         .{ .text = "p: |\n  y\nq: 1\n\n  # c\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |\n  y\n\n# c\nr: 2\n" },
         .{ .text = "p: |\n  y\nq: 1\n     \nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |\n  y\nr: 2\n" },
+        // One with no text takes none.
+        .{ .text = "a: > # one\nb:\n  - x\n  #\n", .edit = .remove, .path = "/b", .want = "a: > # one\n#\n" },
+        .{ .text = "a: |+\nb: 1\n\n  # c\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: |+\n# c\nc: 2\n" },
         // The scalar removed, the empty lines it keeps with it.
         .{ .text = "a: 1\nb: |+\n  x\n\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: 1\nc: 2\n" },
         .{ .text = "a: |+\n  w\nb: |+\n  x\n\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: |+\n  w\nc: 2\n" },
@@ -520,6 +523,18 @@ test "YAML: a block scalar beside what is added or removed keeps its value" {
         }
         try std.testing.expectEqualStrings(case.want, e.bytes());
     }
+}
+
+test "YAML: a byte added to a block sequence is an entry, a number as any integer is" {
+    // It was written as text of one byte, with no dash: refused, or, where that byte is a letter
+    // and the entry goes before one indented past its key, read back as part of one string.
+    var e = try yaml.Edit.init(gpa, "b:\n  - 1\n  - 2\n", .{});
+    defer e.deinit();
+    try e.insert("/b/0", @as(u8, 'a'));
+    try std.testing.expectEqualStrings("b:\n  - 97\n  - 1\n  - 2\n", e.bytes());
+    try e.set("/b/-", @as(u8, 7));
+    try e.insert("/b/1", @as(u8, 'b'));
+    try std.testing.expectEqualStrings("b:\n  - 97\n  - 98\n  - 1\n  - 2\n  - 7\n", e.bytes());
 }
 
 test "YAML: a carriage return alone ends a line, as the reader reads it" {

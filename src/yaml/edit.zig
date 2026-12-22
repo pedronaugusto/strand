@@ -224,7 +224,7 @@ pub const Edit = struct {
         const members = try r.members(a, parent);
         const flow = r.span(parent).flow;
         const spelled = switch (p.kind) {
-            .sequence => if (flow) trimLine(try self.spell(a, value, true)) else try self.spell(a, @as([]const @TypeOf(value), &.{value}), false),
+            .sequence => if (flow) trimLine(try self.spell(a, value, true)) else try self.spell(a, struct { @TypeOf(value) }{value}, false), // A tuple: a slice of bytes is text.
             .mapping => try self.spellPair(a, token.unescape(try a.alloc(u8, token.written.len)), value, flow),
             else => return error.PathNotFound,
         };

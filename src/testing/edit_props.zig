@@ -293,8 +293,8 @@ fn property(comptime F: type, name: []const u8, text: []const u8, tally: *Tally)
 }
 
 /// An addition to each collection of one YAML document: a new key set in a
-/// mapping, an entry appended to a sequence, read back as the value with it
-/// last and every other as it was.
+/// mapping, an entry appended to a sequence and one put before its first,
+/// read back as the value with it there and every other as it was.
 fn additions(name: []const u8, text: []const u8, tally: *Tally) !void {
     // What an alias repeats changes where the alias is too.
     if (Yaml.aliases(text)) return;
@@ -306,29 +306,39 @@ fn additions(name: []const u8, text: []const u8, tally: *Tally) !void {
     try Yaml.M.collections(a, old, "", &list);
     for (list.items[0..@min(list.items.len, per_document)]) |path| {
         const tokens = try tokensOf(a, path);
-        const new: yaml.Value = switch (try Yaml.M.reached(old, tokens)) {
-            .sequence => |items| .{ .sequence = try std.mem.concat(a, yaml.Value, &.{ items, &.{Yaml.seven} }) },
-            .mapping => |entries| .{ .mapping = try std.mem.concat(a, Yaml.M.Entry, &.{ entries, &.{.{ .key = .{ .string = "a new key" }, .value = Yaml.seven }} }) },
+        switch (try Yaml.M.reached(old, tokens)) {
+            .sequence => |items| {
+                const last: yaml.Value = .{ .sequence = try std.mem.concat(a, yaml.Value, &.{ items, &.{Yaml.seven} }) };
+                try addition(a, name, text, try std.mem.concat(a, u8, &.{ path, "/-" }), try Yaml.M.changed(a, old, tokens, last), tally);
+                const first: yaml.Value = .{ .sequence = try std.mem.concat(a, yaml.Value, &.{ &.{Yaml.seven}, items }) };
+                try addition(a, name, text, try std.mem.concat(a, u8, &.{ path, "/0" }), try Yaml.M.changed(a, old, tokens, first), tally);
+            },
+            .mapping => |entries| {
+                const more: yaml.Value = .{ .mapping = try std.mem.concat(a, Yaml.M.Entry, &.{ entries, &.{.{ .key = .{ .string = "a new key" }, .value = Yaml.seven }} }) };
+                try addition(a, name, text, try std.mem.concat(a, u8, &.{ path, "/a new key" }), try Yaml.M.changed(a, old, tokens, more), tally);
+            },
             else => unreachable, // unreachable: only collections are listed
-        };
-        const added = try std.mem.concat(a, u8, &.{ path, if (new == .sequence) "/-" else "/a new key" });
-        var e = try yaml.Edit.init(gpa, text, .{});
-        defer e.deinit();
-        e.set(added, @as(u8, 7)) catch |err| {
-            std.log.err("YAML: {s} add {s}: {t}:\n{s}", .{ name, added, err, text });
-            tally.failures += 1;
-            continue;
-        };
-        tally.adds += 1;
-        const now = Yaml.read(a, e.bytes()) catch |err| {
-            std.log.err("YAML: {s} add {s}: reads back {t}:\n{s}", .{ name, added, err, e.bytes() });
-            tally.failures += 1;
-            continue;
-        };
-        if (!eql(try Yaml.M.changed(a, old, tokens, new), now)) {
-            std.log.err("YAML: {s} add {s}:\n{s}\n---\n{s}", .{ name, added, text, e.bytes() });
-            tally.failures += 1;
         }
+    }
+}
+/// 7 put into `text` at `path`, which then reads as `expected`.
+fn addition(a: std.mem.Allocator, name: []const u8, text: []const u8, path: []const u8, expected: yaml.Value, tally: *Tally) !void {
+    var e = try yaml.Edit.init(gpa, text, .{});
+    defer e.deinit();
+    e.insert(path, @as(u8, 7)) catch |err| {
+        std.log.err("YAML: {s} add {s}: {t}:\n{s}", .{ name, path, err, text });
+        tally.failures += 1;
+        return;
+    };
+    tally.adds += 1;
+    const now = Yaml.read(a, e.bytes()) catch |err| {
+        std.log.err("YAML: {s} add {s}: reads back {t}:\n{s}", .{ name, path, err, e.bytes() });
+        tally.failures += 1;
+        return;
+    };
+    if (!eql(expected, now)) {
+        std.log.err("YAML: {s} add {s}:\n{s}\n---\n{s}", .{ name, path, text, e.bytes() });
+        tally.failures += 1;
     }
 }
 
@@ -506,7 +516,54 @@ test "fuzz: a table set in any TOML document read" {
     try shakedown.check(gpa, {}, body.run, .{ .cases = 600 });
 }
 test "fuzz: YAML editing of any document read" {
-    try shakedown.check(gpa, {}, anyDocument(Yaml), .{ .cases = 600 });
+    try shakedown.check(gpa, {}, anyDocument(Yaml), .{
+        .cases = 600,
+        .regressions = &.{
+            // `b` removed from between `a: >`, which has no text, and a comment indented past it.
+            "0:0:2:0:9:3e:4:39",
+        },
+    });
+}
+/// A YAML mapping or sequence of block scalars, with text or none, and plain
+/// values, empty lines and comments of any depth after each. Its indentation
+/// and its chomping alone say which of those lines are a block scalar's, so
+/// an edit beside one can give it a line or take one.
+fn besideBlockScalars(_: void, case: *shakedown.Case) anyerror!void {
+    const gen = shakedown.gen;
+    const s = case.source;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const w = &out.writer;
+    const indent: usize = if (gen.boolean(s)) 2 else 0;
+    if (indent != 0) try w.writeAll("o:\n");
+    const entries = gen.boolean(s);
+    var followed = false;
+    for ("abcd"[0..gen.intRange(s, usize, 2, 4)]) |name| {
+        try w.splatByteAll(' ', indent);
+        if (entries) try w.writeAll("-") else try w.print("{c}:", .{name});
+        const block = gen.weighted(s, &.{ 2, 1 }) == 0;
+        if (block) {
+            try w.print(" {s}{s}\n", .{ gen.oneOf(s, []const u8, &.{ "|", ">" }), gen.oneOf(s, []const u8, &.{ "", "+", "-" }) });
+            for (0..gen.intRange(s, usize, 0, 2)) |_| {
+                try w.splatByteAll(' ', indent + 2);
+                try w.writeAll("text\n");
+            }
+        } else try w.writeAll(" 1\n");
+        for (0..gen.intRange(s, usize, 0, 2)) |_| {
+            try w.splatByteAll(' ', gen.intRange(s, usize, 0, 5));
+            try w.writeAll(if (gen.boolean(s)) "# c\n" else "\n");
+            followed = followed or block;
+        }
+    }
+    case.note("input: {s}", .{out.written()});
+    var tally: Tally = .{};
+    try property(Yaml, "block scalars", out.written(), &tally);
+    try additions("block scalars", out.written(), &tally);
+    try std.testing.expectEqual(0, tally.failures);
+    if (followed and tally.removes != 0) case.reached("a line after a block scalar");
+}
+test "fuzz: YAML editing beside block scalars" {
+    try shakedown.check(gpa, {}, besideBlockScalars, .{ .cases = 2000, .reach = &.{"a line after a block scalar"} });
 }
 test "fuzz: JSONC editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Jsonc), .{ .cases = 600 });

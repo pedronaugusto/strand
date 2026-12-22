@@ -441,7 +441,11 @@ acquisition at compile time and fails when a borrow is unavailable at runtime.
 live owner exactly once; do not separately deinitialize arena-backed field
 containers. Acquisition uses errdefer to release all arena storage on failure.
 Requested storage, retained reservations and actual backing residency are
-reported separately. `acquireLeaky` uses a caller arena: failed allocations remain
+reported separately. For an owned parse or copy, a `std.json` value taken from one,
+`jsonl.Decoder` and `Tail.last`, the residency counted and reported is the same for one
+input wherever the caller's allocator puts its blocks: their arena is `core.Arena`,
+which asks std's for a block aligned above a word with room to align it inside, so no
+address decides whether it fits. `acquireLeaky` uses a caller arena: failed allocations remain
 until the caller resets it. Checked `clone` copies reflected plain data into a
 new owner, excludes resource owners and bounds cycles by depth. It counts items and
 depth no higher than a parse does (a string is one item, an option or a pointer none),

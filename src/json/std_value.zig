@@ -4,7 +4,8 @@ const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
 const native = @import("Value.zig");
-pub fn fromNative(value: native.Value, c: *core.Context) core.DecodeError!std.json.Value {
+/// `growth` is the allocator an array of the value keeps for growing later.
+pub fn fromNative(value: native.Value, c: *core.Context, growth: std.mem.Allocator) core.DecodeError!std.json.Value {
     try c.chargeWork(1);
     const container = value == .array or value == .object;
     if (container) try c.enter();
@@ -19,15 +20,15 @@ pub fn fromNative(value: native.Value, c: *core.Context) core.DecodeError!std.js
         },
         .array => |v| blk: {
             const values = try c.alloc(std.json.Value, v.len);
-            for (values, v) |*dest, item| dest.* = try fromNative(item, c);
-            break :blk .{ .array = .{ .allocator = c.storage, .items = values, .capacity = values.len, .pointer_stability = .{} } };
+            for (values, v) |*dest, item| dest.* = try fromNative(item, c, growth);
+            break :blk .{ .array = .{ .allocator = growth, .items = values, .capacity = values.len, .pointer_stability = .{} } };
         },
         .object => |v| blk: {
             var object: std.json.ObjectMap = .empty;
             try object.ensureTotalCapacity(c.allocator(), v.len);
             for (v) |member| {
                 try c.chargeWork(member.key.len);
-                object.putAssumeCapacity(member.key, try fromNative(member.value, c));
+                object.putAssumeCapacity(member.key, try fromNative(member.value, c, growth));
             }
             break :blk .{ .object = object };
         },
@@ -84,11 +85,11 @@ pub fn take(source: *core.Parsed(native.Value), limits: core.Limits) core.Decode
     // unreachable: overhead is within what the peak left of the limit, checked above
     var backing: core.Backing = .{ .gpa = gpa, .limit = (limit.left(limits.allocation_bytes, overhead) orelse unreachable).raw(), .live = source.allocator_resident_bytes };
     const moved = source.take();
-    arena.* = moved.state.?.promote(backing.allocator());
-    errdefer arena.deinit();
-    var c: core.Context = .init(arena.allocator(), limits, .owned);
+    var held: core.Arena = .{ .inner = moved.state.?.promote(backing.allocator()) };
+    errdefer held.deinit();
+    var c: core.Context = .init(held.allocator(), limits, .owned);
     try c.adopt(moved.work_used, moved.requested_peak + overhead);
-    const value = fromNative(moved.value, &c) catch |err| return if (backing.limited or c.allocation_limited) error.AllocationLimit else err;
-    arena.child_allocator = gpa;
+    const value = fromNative(moved.value, &c, arena.allocator()) catch |err| return if (backing.limited or c.allocation_limited) error.AllocationLimit else err;
+    arena.* = held.inner.state.promote(gpa);
     return .{ .arena = arena, .value = value };
 }

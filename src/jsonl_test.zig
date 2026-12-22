@@ -3330,3 +3330,77 @@ test "policy types are the same for every record type" {
         aegis.assert.invariant(jsonl.Follower(A, .{}).Checkpoint == jsonl.Follower(B, .{}).Checkpoint, "Follower's checkpoint");
     }
 }
+
+/// Lines that are each a record of four texts aligned to 32.
+const aligned_lines = struct {
+    const T = struct {
+        a: []align(32) const u8,
+        b: []align(32) const u8,
+        c: []align(32) const u8,
+        d: []align(32) const u8,
+    };
+    const text = "twenty-four bytes of it.";
+    const record = "{\"a\":\"" ++ text ++ "\",\"b\":\"" ++ text ++ "\",\"c\":\"" ++ text ++ "\",\"d\":\"" ++ text ++ "\"}\n";
+
+    /// What the decoder holds for two lines, or why it refused one.
+    fn decode(gpa: std.mem.Allocator, limit: usize) !usize {
+        const input: []const u8 = record ++ record;
+        var decoder: jsonl.Decoder(T, .{}) = .init(gpa, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(limit) } } });
+        defer decoder.deinit();
+        var at: usize = 0;
+        for (0..2) |_| {
+            const pushed = decoder.push(input[at..]);
+            at += pushed.consumed;
+            switch (pushed.status) {
+                .record => |line| try testing.expectEqualStrings(text, line.value.d),
+                .failure => |err| return err,
+                .need_input => return error.TestUnexpectedResult,
+            }
+        }
+        return decoder.buffer.len + decoder.arena_resident_bytes;
+    }
+    /// What the owner of the last `n` lines of a file of them holds.
+    fn last(gpa: std.mem.Allocator, n: usize) !usize {
+        var lines: std.ArrayList(u8) = .empty;
+        defer lines.deinit(testing.allocator);
+        for (0..n) |_| try lines.appendSlice(testing.allocator, record);
+        var fixture = try fixtures.Fixture.init(lines.items, 64);
+        defer fixture.deinit();
+        var tail: jsonl.Tail(T, .{}) = try .init(testing.allocator, &fixture.reader, .{});
+        defer tail.deinit();
+        var batch = try tail.last(gpa, n);
+        defer batch.deinit();
+        try testing.expectEqual(n, batch.value.len);
+        for (batch.value) |value| try testing.expectEqualStrings(text, value.d);
+        return batch.allocator_resident_bytes;
+    }
+};
+test "a Decoder holds the same and is refused the same wherever the allocator's blocks lie" {
+    var even: fixtures.Placed = .{ .offset = 0 };
+    defer even.deinit();
+    var odd: fixtures.Placed = .{ .offset = 8 };
+    defer odd.deinit();
+    var refused: usize = 0;
+    var read: usize = 0;
+    for (0..2048) |limit| {
+        const held = aligned_lines.decode(even.allocator(), limit) catch |err| {
+            try testing.expectEqual(error.AllocationLimit, err);
+            try testing.expectError(err, aligned_lines.decode(odd.allocator(), limit));
+            refused += 1;
+            continue;
+        };
+        try testing.expectEqual(held, try aligned_lines.decode(odd.allocator(), limit));
+        read += 1;
+    }
+    try testing.expect(refused != 0 and read != 0);
+    try testing.expectEqualSlices(usize, even.sizes.items, odd.sizes.items);
+}
+test "Tail.last holds the same wherever the allocator's blocks lie" {
+    var even: fixtures.Placed = .{ .offset = 0 };
+    defer even.deinit();
+    var odd: fixtures.Placed = .{ .offset = 8 };
+    defer odd.deinit();
+    // How many records it takes for an address to matter is the arena's to say.
+    for (1..17) |n| try testing.expectEqual(try aligned_lines.last(even.allocator(), n), try aligned_lines.last(odd.allocator(), n));
+    try testing.expectEqualSlices(usize, even.sizes.items, odd.sizes.items);
+}

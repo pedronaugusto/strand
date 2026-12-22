@@ -168,3 +168,64 @@ pub fn stackKeyed(comptime prefix: []const u8) [2]StackKeyed(u8) {
         .{ .pairs = &.{ .{ .key = .{ .name = prefix ++ "a" }, .value = 1 }, .{ .key = .{ .name = prefix ++ "a" }, .value = 2 } } },
     };
 }
+
+/// An allocator whose blocks start `offset` bytes past a multiple of 64, for
+/// what must come out the same wherever memory lies. A block asked for at an
+/// alignment `offset` does not give starts at the multiple itself. Nothing
+/// grows in place, and the size of every request is kept, in order.
+pub const Placed = struct {
+    offset: usize,
+    sizes: std.ArrayList(usize) = .empty,
+
+    const base: std.mem.Alignment = .@"64";
+
+    pub fn deinit(self: *Placed) void {
+        self.sizes.deinit(testing.allocator);
+    }
+    pub fn allocator(self: *Placed) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = allocate, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = release } };
+    }
+    fn skipped(self: *const Placed, alignment: std.mem.Alignment) usize {
+        return if (alignment.check(self.offset)) self.offset else 0;
+    }
+    fn allocate(raw: *anyopaque, n: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
+        const self: *Placed = @ptrCast(@alignCast(raw)); // allocator's pointer is its live Placed.
+        self.sizes.append(testing.allocator, n) catch return null;
+        const skip = self.skipped(alignment);
+        const whole = testing.allocator.rawAlloc(n + skip, alignment.max(base), address) orelse return null;
+        return whole + skip;
+    }
+    fn release(raw: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
+        const self: *Placed = @ptrCast(@alignCast(raw)); // allocator's pointer is its live Placed.
+        const skip = self.skipped(alignment);
+        testing.allocator.rawFree((memory.ptr - skip)[0 .. memory.len + skip], alignment.max(base), address);
+    }
+};
+
+/// What an owner reports of the memory it took.
+const Use = struct { requested_peak: usize, retained_bytes: usize, allocator_resident_bytes: usize };
+
+fn useOf(comptime make: anytype, placed: *Placed, limits: core.Limits) !Use {
+    var owner = try make(placed.allocator(), limits);
+    defer owner.deinit();
+    return .{ .requested_peak = owner.requested_peak, .retained_bytes = owner.retained_bytes, .allocator_resident_bytes = owner.allocator_resident_bytes };
+}
+
+/// Holds `make`, which gives an owner on the allocator under the limits, to
+/// the same requests and the same report over blocks at 0 and at 8 past a
+/// multiple of 16; and to an allocation limit of exactly what it used passing
+/// over both, and one byte less refused over both.
+pub fn expectPlacedAlike(comptime make: anytype) !void {
+    var even: Placed = .{ .offset = 0 };
+    defer even.deinit();
+    var odd: Placed = .{ .offset = 8 };
+    defer odd.deinit();
+    const used = try useOf(make, &even, .{});
+    try testing.expectEqual(used, try useOf(make, &odd, .{}));
+    try testing.expectEqualSlices(usize, even.sizes.items, odd.sizes.items);
+    const most = @max(used.requested_peak, used.allocator_resident_bytes);
+    for ([_]*Placed{ &even, &odd }) |placed| {
+        try testing.expectEqual(used, try useOf(make, placed, .{ .allocation_bytes = .fromRaw(most) }));
+        try testing.expectError(error.AllocationLimit, useOf(make, placed, .{ .allocation_bytes = .fromRaw(most - 1) }));
+    }
+}

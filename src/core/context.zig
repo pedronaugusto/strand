@@ -469,6 +469,85 @@ pub const Scratch = struct {
     }
 };
 
+/// An operation's arena: std's, asked for the same sizes wherever its nodes
+/// lie. std's arena finds a block aligned above a node by the node's address,
+/// so whether the block fits what is left of one would depend on where the
+/// caller's allocator put it. Such a block is asked for here at a node's own
+/// alignment, with room to align it, and aligned inside. Every other request
+/// is std's as it is. For one thread at a time: std's arena may be shared
+/// between threads, and `last` may not.
+pub const Arena = struct {
+    /// Holds the memory: its state alone releases it.
+    inner: std.heap.ArenaAllocator,
+    /// The last block another is aligned inside, whole: the only one of them
+    /// that can still grow in place or be taken back. Empty for none.
+    last: []u8 = &.{},
+
+    /// A node's alignment: its fields are words.
+    const node_alignment: std.mem.Alignment = .of(usize);
+
+    pub fn init(child: std.mem.Allocator) Arena {
+        return .{ .inner = .init(child) };
+    }
+    pub fn deinit(self: *Arena) void {
+        self.inner.deinit();
+    }
+    pub fn reset(self: *Arena, mode: std.heap.ArenaAllocator.ResetMode) bool {
+        self.last = &.{};
+        return self.inner.reset(mode);
+    }
+    pub fn allocator(self: *Arena) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = allocate, .resize = resize, .remap = remap, .free = release } };
+    }
+    /// What a block of `n` bytes at `alignment`, above a node's, is asked
+    /// for as, or null past what a size can say.
+    fn padded(n: usize, alignment: std.mem.Alignment) ?usize {
+        const room = alignment.toByteUnits() - node_alignment.toByteUnits();
+        const size = int.Checked(usize).init(n).add(room) catch return null;
+        return size.raw();
+    }
+    fn allocate(raw: *anyopaque, n: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
+        const self: *Arena = @ptrCast(@alignCast(raw)); // allocator's pointer is its live Arena.
+        const inner = self.inner.allocator();
+        if (alignment.compare(.lte, node_alignment)) return inner.rawAlloc(n, alignment, address);
+        const size = padded(n, alignment) orelse return null;
+        const whole = inner.alignedAlloc(u8, node_alignment, size) catch |e| switch (e) {
+            error.OutOfMemory => return null,
+        };
+        self.last = whole;
+        const skipped = alignment.forward(@intFromPtr(whole.ptr)) - @intFromPtr(whole.ptr);
+        return whole[skipped..][0..n].ptr;
+    }
+    /// Whether `memory` is the block aligned inside the last one.
+    fn isLast(self: *const Arena, memory: []u8, alignment: std.mem.Alignment) bool {
+        return self.last.len != 0 and alignment.forward(@intFromPtr(self.last.ptr)) == @intFromPtr(memory.ptr);
+    }
+    fn resize(raw: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, address: usize) bool {
+        const self: *Arena = @ptrCast(@alignCast(raw)); // allocator's pointer is its live Arena.
+        const inner = self.inner.allocator();
+        if (alignment.compare(.lte, node_alignment)) return inner.rawResize(memory, alignment, new_len, address);
+        // A block that is not the last stays where it is, as in std's arena:
+        // it may be made smaller and never larger.
+        if (!self.isLast(memory, alignment)) return new_len <= memory.len;
+        const size = padded(new_len, alignment) orelse return false;
+        if (!inner.rawResize(self.last, node_alignment, size, address)) return false;
+        self.last.len = size;
+        return true;
+    }
+    fn remap(raw: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, address: usize) ?[*]u8 {
+        return if (resize(raw, memory, alignment, new_len, address)) memory.ptr else null;
+    }
+    fn release(raw: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
+        const self: *Arena = @ptrCast(@alignCast(raw)); // allocator's pointer is its live Arena.
+        const inner = self.inner.allocator();
+        if (alignment.compare(.lte, node_alignment)) return inner.rawFree(memory, alignment, address);
+        if (!self.isLast(memory, alignment)) return;
+        const whole = self.last;
+        self.last = &.{};
+        inner.rawFree(whole, node_alignment, address);
+    }
+};
+
 /// Bounds arena capacity, not merely the lengths of values stored in that arena.
 /// The allocator is used only during acquisition, while its address is stable.
 /// `live` rises on allocation and falls by the size of whatever is freed, not by

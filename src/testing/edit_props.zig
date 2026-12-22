@@ -346,6 +346,7 @@ const Toml = struct {
     const name = "TOML";
     const Edit = toml.Edit;
     const M = Model(toml.Value, "array", "table");
+    const list = "array";
     const seven: toml.Value = .{ .integer = 7 };
     const comment = "#";
     fn read(a: std.mem.Allocator, text: []const u8) !toml.Value {
@@ -364,6 +365,7 @@ const Yaml = struct {
     const name = "YAML";
     const Edit = yaml.Edit;
     const M = Model(yaml.Value, "sequence", "mapping");
+    const list = "sequence";
     const seven: yaml.Value = .{ .integer = 7 };
     const comment = "#";
     fn read(a: std.mem.Allocator, text: []const u8) !yaml.Value {
@@ -383,6 +385,7 @@ const Jsonc = struct {
     const name = "JSONC";
     const Edit = json.jsonc.Edit;
     const M = Model(json.Value, "array", "object");
+    const list = "array";
     const seven: json.Value = .{ .number = "7" };
     const comment = "//";
     fn read(a: std.mem.Allocator, text: []const u8) !json.Value {
@@ -480,6 +483,43 @@ test "JSONC editing over JSONTestSuite and yaml-test-suite's JSON: each leaf set
     for (yaml_suite.cases) |case| if (case.json) |text| try property(Jsonc, case.path, text, &tally);
     try expectNone(Jsonc, tally);
     try std.testing.expect(tally.documents > 200 and tally.sets > 500 and tally.removes > 500);
+}
+
+/// An entry added to the list `l` of each of `texts`, at its end and before
+/// its first, reads as that value does in a list written whole.
+fn entryAdded(comptime F: type, comptime format: type, texts: []const []const u8, value: anytype) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var whole: std.Io.Writer.Allocating = .init(a);
+    try format.write(&whole.writer, .{ .l = .{value} }, if (comptime F == Jsonc) .{} else .{ .allocator = a });
+    const expected = try F.M.reached(try F.read(a, whole.written()), &.{ "l", "0" });
+    for (texts) |text| for ([_][]const u8{ "/l/-", "/l/0" }) |path| {
+        errdefer std.debug.print("{s}: {s} added at {s} of:\n{s}\n", .{ F.name, @typeName(@TypeOf(value)), path, text });
+        const before = @field(try F.M.reached(try F.read(a, text), &.{"l"}), F.list);
+        var e = try F.Edit.init(gpa, text, .{});
+        defer e.deinit();
+        try e.insert(path, value);
+        const after = @field(try F.M.reached(try F.read(a, e.bytes()), &.{"l"}), F.list);
+        try std.testing.expectEqual(before.len + 1, after.len);
+        const at_end = std.mem.endsWith(u8, path, "-");
+        try std.testing.expect(eql(expected, after[if (at_end) before.len else 0]));
+        try std.testing.expect(eql(before, if (at_end) after[0..before.len] else after[1..]));
+    };
+}
+test "an entry added to a list reads back as itself, a u8 as a number, in every format edited" {
+    const Point = struct { x: u8, name: []const u8 };
+    const values = .{
+        @as(u8, 'a'),                 @as(u8, 7),                                 @as(i8, -3),
+        @as(u16, 300),                @as(?u8, 'b'),                              true,
+        @as(f64, 1.5),                @as([]const u8, "a"),                       [2]u8{ 'a', 'b' },
+        @as([]const u16, &.{ 1, 2 }), @as([]const []const u8, &.{ "a", "b: c" }), Point{ .x = 'a', .name = "p" },
+    };
+    inline for (values) |value| {
+        try entryAdded(Yaml, yaml, &.{ "l:\n  - x\n  - y\n", "l:\n- x\n- y\nm: 1\n", "l: [x, y]\n", "l: []\n" }, value);
+        try entryAdded(Toml, toml, &.{ "l = [1, 2]\n", "l = [\n  1, # one\n  2,\n]\n", "l = []\n" }, value);
+        try entryAdded(Jsonc, json, &.{ "{\"l\": [1, 2]}", "{\n  \"l\": [\n    1, // one\n    2\n  ]\n}\n", "{\"l\": []}" }, value);
+    }
 }
 
 /// Documents mutated from each format's examples, commented and nested, are

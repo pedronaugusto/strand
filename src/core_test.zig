@@ -239,6 +239,70 @@ test "S1 NoResize allocation fault sweep covers aligned sentinel trees" {
     }.run, .{});
 }
 
+/// With 24 bytes in each, std's arena alone fits the four in one node at 8
+/// past a multiple of 32, and takes a second at the multiple itself.
+const AlignedTexts = struct {
+    a: []align(32) const u8,
+    b: []align(32) const u8,
+    c: []align(32) const u8,
+    d: []align(32) const u8,
+};
+test "a record aligned to 32 takes the same memory wherever the allocator's blocks lie, parsed and copied" {
+    const text = "twenty-four bytes of it.";
+    const input: []const u8 = "\x06\x04" ++ "\x03\x01a\x03\x18" ++ text ++ "\x03\x01b\x03\x18" ++ text ++
+        "\x03\x01c\x03\x18" ++ text ++ "\x03\x01d\x03\x18" ++ text ++ "\x00";
+    const make = struct {
+        fn decode(c: *core.Context, bytes: []const u8) core.DecodeError!AlignedTexts {
+            return decoded(AlignedTexts, c, bytes);
+        }
+        fn parse(gpa: std.mem.Allocator, limits: core.Limits) !core.Parsed(AlignedTexts) {
+            return core.acquire(AlignedTexts, .owned, gpa, input, .{ .limits = limits }, decode);
+        }
+        fn copy(gpa: std.mem.Allocator, limits: core.Limits) !core.Parsed(AlignedTexts) {
+            const bytes: [text.len]u8 align(32) = text.*;
+            return core.clone(gpa, AlignedTexts{ .a = &bytes, .b = &bytes, .c = &bytes, .d = &bytes }, limits);
+        }
+    };
+    try fixtures.expectPlacedAlike(make.parse);
+    try fixtures.expectPlacedAlike(make.copy);
+}
+test "an arena's last aligned block grows in place and is taken back, wherever the node lies" {
+    for ([_]usize{ 0, 8 }) |offset| {
+        var placed: fixtures.Placed = .{ .offset = offset };
+        defer placed.deinit();
+        var arena: core.Arena = .init(placed.allocator());
+        defer arena.deinit();
+        const a = arena.allocator();
+        // Room for all that follows: one node.
+        _ = try a.alloc(u8, 1024);
+        const first = try a.alignedAlloc(u8, .@"32", 10);
+        try std.testing.expect(std.mem.isAligned(@intFromPtr(first.ptr), 32));
+        @memset(first, 1);
+        try std.testing.expect(a.resize(first, 100));
+        const grown: []align(32) u8 = first.ptr[0..100];
+        @memset(grown[10..], 2);
+        // A block after it is past its end, and holds it where it is.
+        const after = try a.alloc(u8, 8);
+        try std.testing.expect(@intFromPtr(after.ptr) >= @intFromPtr(grown.ptr) + grown.len);
+        try std.testing.expect(!a.resize(grown, 101));
+        try std.testing.expect(a.resize(grown, 50));
+        const kept: []align(32) u8 = grown[0..50];
+        for (kept, 0..) |byte, i| try std.testing.expectEqual(@as(u8, if (i < 10) 1 else 2), byte);
+        // The last one is given back whole, and the next lies where it did.
+        const last = try a.alignedAlloc(u8, .@"64", 24);
+        const place = @intFromPtr(last.ptr);
+        a.free(last);
+        const next = try a.alignedAlloc(u8, .@"64", 24);
+        try std.testing.expectEqual(place, @intFromPtr(next.ptr));
+        // An earlier one is not the arena's to take back.
+        a.free(kept);
+        try std.testing.expect(a.resize(next, 25));
+        // A size that room to align would carry past the largest is refused.
+        try std.testing.expectEqual(@as(?[*]u8, null), a.rawAlloc(std.math.maxInt(usize) - 8, .@"32", @returnAddress()));
+        try std.testing.expectEqual(@as(usize, 1), placed.sizes.items.len);
+    }
+}
+
 fn generatedReference(_: void, case: *shakedown.Case) anyerror!void {
     const labels = [_][]const u8{ "plain", "a\nb", "say \"yes\"", "λ", "" };
     const value: Record = .{ .id = shakedown.gen.int(case.source, u8), .label = shakedown.gen.oneOf(case.source, []const u8, &labels) };

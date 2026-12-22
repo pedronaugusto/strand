@@ -53,13 +53,13 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
         pub fn keep(self: *Self, gpa: std.mem.Allocator, kept: line.Line(T)) core.DecodeError!core.Parsed(T) {
             return core.clone(gpa, kept.value, self.options.parse.limits);
         }
-        fn advance(self: *Self) void {
+        fn advance(self: *Self, arena: *core.Arena) void {
             if (self.ready) {
                 self.used = 0;
                 self.ready = false;
                 self.record_offset = self.consumed;
             }
-            _ = self.arena.reset(.retain_capacity);
+            _ = arena.reset(.retain_capacity);
         }
         /// What the allocation limit leaves a record once the line buffer
         /// holds its share.
@@ -87,7 +87,7 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
             @memcpy(self.buffer[self.used..][0..bytes.len], bytes);
             self.used = needed;
         }
-        fn record(self: *Self, terminated: bool, backing: *const core.Backing) Status {
+        fn record(self: *Self, terminated: bool, backing: *const core.Backing, arena: *core.Arena) Status {
             self.number += 1;
             var bytes = self.buffer[0..self.used];
             if (terminated and self.options.crlf and bytes.len != 0 and bytes[bytes.len - 1] == '\r') bytes = bytes[0 .. bytes.len - 1];
@@ -106,7 +106,7 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
             if (self.options.skip_blank and line.isBlank(bytes)) return .need_input;
             var options = self.options.parse;
             options.limits.allocation_bytes = self.allocationLeft();
-            const value = json.parseLeaky(T, self.arena.allocator(), bytes, accept, options) catch |failure| {
+            const value = json.parseLeaky(T, arena.allocator(), bytes, accept, options) catch |failure| {
                 const err = if (failure == error.OutOfMemory and backing.limited) error.AllocationLimit else failure;
                 self.fault = err;
                 if (self.options.on_malformed == .skip and err != error.OutOfMemory and err != error.AllocationLimit) {
@@ -119,16 +119,18 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
         }
         pub fn push(self: *Self, chunk: []const u8) Result {
             var backing: core.Backing = .{ .gpa = self.gpa, .limit = self.allocationLeft().raw(), .live = self.arena_resident_bytes };
-            self.arena.child_allocator = backing.allocator();
+            // The arena for this call: its nodes are counted, and its state is
+            // the decoder's again when the call ends.
+            var arena: core.Arena = .{ .inner = self.arena.state.promote(backing.allocator()) };
             defer {
-                self.arena.child_allocator = self.gpa;
+                self.arena.state = arena.inner.state;
                 self.arena_resident_bytes = backing.live;
             }
-            return self.pushWith(chunk, &backing);
+            return self.pushWith(chunk, &backing, &arena);
         }
-        fn pushWith(self: *Self, chunk: []const u8, backing: *core.Backing) Result {
+        fn pushWith(self: *Self, chunk: []const u8, backing: *core.Backing, arena: *core.Arena) Result {
             if (self.finished) return .{ .consumed = 0, .status = .{ .failure = error.Finished } };
-            self.advance();
+            self.advance(arena);
             var at: usize = 0;
             var recovery: usize = 0;
             while (at < chunk.len) {
@@ -156,9 +158,9 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
                 at += part.consumed;
                 self.consumed += part.consumed;
                 if (part.terminated) {
-                    const status = self.record(true, backing);
+                    const status = self.record(true, backing, arena);
                     if (status != .need_input) return .{ .consumed = at, .status = status };
-                    self.advance();
+                    self.advance(arena);
                 }
             }
             return .{ .consumed = at, .status = .need_input };
@@ -166,16 +168,18 @@ pub fn Decoder(comptime T: type, comptime accept: json.Accept) type {
         pub fn finish(self: *Self) Result {
             if (self.finished) return .{ .consumed = 0, .status = .need_input };
             var backing: core.Backing = .{ .gpa = self.gpa, .limit = self.allocationLeft().raw(), .live = self.arena_resident_bytes };
-            self.arena.child_allocator = backing.allocator();
+            // The arena for this call: its nodes are counted, and its state is
+            // the decoder's again when the call ends.
+            var arena: core.Arena = .{ .inner = self.arena.state.promote(backing.allocator()) };
             defer {
-                self.arena.child_allocator = self.gpa;
+                self.arena.state = arena.inner.state;
                 self.arena_resident_bytes = backing.live;
             }
-            self.advance();
+            self.advance(&arena);
             self.finished = true;
             if (self.discarding or self.used == 0) return .{ .consumed = 0, .status = .need_input };
             return .{ .consumed = 0, .status = switch (self.options.final_record) {
-                .accept => self.record(false, &backing),
+                .accept => self.record(false, &backing, &arena),
                 .require_terminator => .{ .failure = error.TruncatedRecord },
                 .drop => .need_input,
             } };

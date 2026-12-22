@@ -427,6 +427,23 @@ test "every allocation failure while reading and writing is an error, never a le
     try std.testing.checkAllAllocationFailures(gpa, sweep, .{});
 }
 
+/// The input `sweep` reads: values aligned to 16 among text.
+const placed_input = "t: \"x\\ty\"\na: &a {b: [1, 2.5, {d: null}]}\nc: *a\n? [k]\n: |\n  text\n";
+test "a value takes the same memory wherever the allocator's blocks lie, parsed and copied" {
+    try fixtures.expectPlacedAlike(struct {
+        fn parse(a: std.mem.Allocator, limits: core.Limits) !core.Parsed(Value) {
+            return yaml.parseOwned(Value, a, placed_input, .{ .limits = limits });
+        }
+    }.parse);
+    try fixtures.expectPlacedAlike(struct {
+        fn copy(a: std.mem.Allocator, limits: core.Limits) !core.Parsed(Value) {
+            var source = try yaml.parse(Value, gpa, placed_input, .{});
+            defer source.deinit();
+            return core.clone(a, source.value, limits);
+        }
+    }.copy);
+}
+
 /// A generated value: every kind, nested a few levels, mappings with keys of
 /// any kind.
 fn item(case: *shakedown.Case, depth: u8) error{OutOfMemory}!Value {

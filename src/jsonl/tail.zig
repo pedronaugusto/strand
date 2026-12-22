@@ -362,7 +362,8 @@ pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
         /// span, one copy of each line, and nothing at all for the rest of
         /// the file.
         pub fn last(self: *Self, gpa: Allocator, n: usize) NextError!core.Parsed([]T) {
-            var arena: std.heap.ArenaAllocator = .init(gpa);
+            // Its nodes are what the owner reports it holds.
+            var arena: core.Arena = .init(gpa);
             errdefer arena.deinit();
             var values: std.ArrayList(T) = .empty;
             defer values.deinit(gpa);
@@ -375,7 +376,7 @@ pub fn Tail(comptime T: type, comptime accept: json.Accept) type {
             }
             std.mem.reverse(T, values.items);
             const owned = try arena.allocator().dupe(T, values.items);
-            return core.adopt([]T, gpa, &arena, owned);
+            return core.adopt([]T, gpa, &arena.inner, owned);
         }
 
         /// Frames a separated line while scanning back to its beginning.

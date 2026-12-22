@@ -44,7 +44,11 @@ fn Decode(comptime T: type, comptime root: WireDecoder.Root) type {
         }
     };
 }
-fn parseWith(comptime T: type, comptime root: WireDecoder.Root, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T, root){ .backing = gpa }))).error_union.error_set!Parsed(T) {
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T, .document).Error || core.DecodeError;
+}
+fn parseWith(comptime T: type, comptime root: WireDecoder.Root, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "yaml";
@@ -55,10 +59,10 @@ fn parseWith(comptime T: type, comptime root: WireDecoder.Root, comptime ownersh
         .diagnostics = options.diagnostics,
     }, Decode(T, root){ .backing = gpa });
 }
-fn leaky(comptime T: type, comptime root: WireDecoder.Root, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T, root).Error!T {
+fn leaky(comptime T: type, comptime root: WireDecoder.Root, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     return leakyWith(T, root, .{}, arena, input, options);
 }
-fn leakyWith(comptime T: type, comptime root: WireDecoder.Root, seed: core.SeedOf(T), arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T, root).Error!Decode(T, root).Made {
+fn leakyWith(comptime T: type, comptime root: WireDecoder.Root, seed: core.SeedOf(T), arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Decode(T, root).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "yaml";
@@ -74,43 +78,44 @@ fn leakyWith(comptime T: type, comptime root: WireDecoder.Root, seed: core.SeedO
 /// null), its strings borrowed from `input` where they hold no escape and
 /// no folded line. `input` outlives the result; the result's `deinit`
 /// releases only what it allocated. A second document is refused.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .document, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .document, .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .document, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .document, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T, .document).Error!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     return leaky(T, .document, arena, input, options);
 }
 /// What `seed` makes of the one document of `input`, as `parseLeaky` reads
 /// it: a seed reads with state its type alone cannot carry
 /// (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed)), .document).Error!Decode(core.Seeded(@TypeOf(seed)), .document).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed)), .document).Made {
     return leakyWith(core.Seeded(@TypeOf(seed)), .document, seed, arena, input, options);
 }
 /// Every document of `input`, each a `T`, borrowed as `parse` borrows.
-pub fn parseStream(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith([]const T, .stream, .borrowed, gpa, input, options))).error_union.error_set!Parsed([]const T) {
+pub fn parseStream(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)!Parsed([]const T) {
     return parseWith([]const T, .stream, .borrowed, gpa, input, options);
 }
 /// Every document, independent of `input`.
-pub fn parseStreamOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith([]const T, .stream, .owned, gpa, input, options))).error_union.error_set!Parsed([]const T) {
+pub fn parseStreamOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)!Parsed([]const T) {
     return parseWith([]const T, .stream, .owned, gpa, input, options);
 }
 /// Every document, on the caller's arena.
-pub fn parseStreamLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode([]const T, .stream).Error![]const T {
+pub fn parseStreamLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)![]const T {
     return leaky([]const T, .stream, arena, input, options);
 }
 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
-    /// Where what a write holds past its own storage is held: collections
-    /// nested past 64 levels, and past 128 keys or 4 KiB of key bytes in open
-    /// maps (held to refuse one given twice). With none, a value that needs it
-    /// is refused.
-    allocator: ?std.mem.Allocator = null,
+    /// What a write holds past its own storage; all of it is given back before
+    /// the call returns. With none, a value that needs it is refused:
+    /// collections nested past 64 levels (`error.DepthLimit`), and more than
+    /// 128 keys or 4 KiB of key bytes in open maps, held to refuse one given
+    /// twice (`error.OutOfMemory`).
+    gpa: ?std.mem.Allocator = null,
     /// What a null optional field is: written as `null`, or left out of its
     /// mapping.
     nulls: Nulls = .write,
@@ -118,8 +123,8 @@ pub const WriteOptions = struct {
     flow: bool = false,
     pub const Nulls = enum { write, omit };
 };
-/// The error set of a write of `T`.
-fn WriteError(comptime T: type) type {
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
     return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
 }
 /// Writes `value` as a YAML document. A sink failure may publish a prefix;
@@ -150,7 +155,7 @@ pub fn writeStream(output: *std.Io.Writer, values: anytype, options: WriteOption
 }
 fn document(output: *std.Io.Writer, value: anytype, options: WriteOptions, c: *core.Context) WriteError(@TypeOf(value))!void {
     var encoder: WireEncoder = undefined;
-    encoder.init(output, options.allocator, options.flow);
+    encoder.init(output, options.gpa, options.flow);
     defer encoder.deinit();
     try core.serialize(value, &encoder, c);
     try encoder.finish();

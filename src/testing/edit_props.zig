@@ -492,7 +492,7 @@ fn entryAdded(comptime F: type, comptime format: type, texts: []const []const u8
     defer arena.deinit();
     const a = arena.allocator();
     var whole: std.Io.Writer.Allocating = .init(a);
-    try format.write(&whole.writer, .{ .l = .{value} }, if (comptime F == Jsonc) .{} else .{ .allocator = a });
+    try format.write(&whole.writer, .{ .l = .{value} }, if (comptime F == Jsonc) .{} else .{ .gpa = a });
     const expected = try F.M.reached(try F.read(a, whole.written()), &.{ "l", "0" });
     for (texts) |text| for ([_][]const u8{ "/l/-", "/l/0" }) |path| {
         errdefer std.debug.print("{s}: {s} added at {s} of:\n{s}\n", .{ F.name, @typeName(@TypeOf(value)), path, text });

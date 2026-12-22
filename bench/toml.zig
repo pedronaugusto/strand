@@ -51,7 +51,7 @@ fn document(gpa: std.mem.Allocator, entries: usize) ![]u8 {
     };
     var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
-    try toml.write(&out.writer, Config{ .title = "benchmark document", .entries = list }, .{ .allocator = gpa, .nulls = .omit });
+    try toml.write(&out.writer, Config{ .title = "benchmark document", .entries = list }, .{ .gpa = gpa, .nulls = .omit });
     return out.toOwnedSlice();
 }
 
@@ -93,7 +93,7 @@ fn writeLarge(c: *Context, units: u64) WorkError!void {
     for (0..units) |_| {
         _ = c.arena.reset(.retain_capacity);
         var writer = std.Io.Writer.fixed(c.buffer);
-        try toml.write(&writer, c.value, .{ .allocator = c.arena.allocator(), .nulls = .omit });
+        try toml.write(&writer, c.value, .{ .gpa = c.arena.allocator(), .nulls = .omit });
         sum +%= writer.buffered().len;
         std.mem.doNotOptimizeAway(writer.buffered());
     }
@@ -115,7 +115,7 @@ pub fn main(init: std.process.Init) !void {
     c.value = try toml.parseLeaky(Config, c.fixture.allocator(), c.large, .{});
     // What is read is written back as the same document.
     var again = std.Io.Writer.fixed(c.buffer);
-    try toml.write(&again, c.value, .{ .allocator = c.fixture.allocator(), .nulls = .omit });
+    try toml.write(&again, c.value, .{ .gpa = c.fixture.allocator(), .nulls = .omit });
     if (!std.mem.eql(u8, again.buffered(), c.large)) return error.PolicyMismatch;
     const rows = [_]shakedown.bench.Row(Context, WorkError){
         .{ .name = "toml.typed.4k", .unit = "document", .initial = 64, .run = typedSmall },

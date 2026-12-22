@@ -52,7 +52,11 @@ fn Decode(comptime T: type) type {
         }
     };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T){ .version = .v1_1, .backing = gpa }))).error_union.error_set!Parsed(T) {
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T).Error || core.DecodeError;
+}
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "toml";
@@ -66,15 +70,15 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// The document as a `T`, its strings borrowed from `input` where they hold
 /// no escape. `input` outlives the result; the result's `deinit` releases
 /// only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T).Error!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "toml";
@@ -87,7 +91,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed))).Error!Decode(core.Seeded(@TypeOf(seed))).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "toml";
@@ -101,8 +105,10 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
-    /// What the document is held on until its root closes.
-    allocator: std.mem.Allocator,
+    /// What the document is held on until its root closes; all of it is given
+    /// back before the call returns. Every document is held, so there is no
+    /// default.
+    gpa: std.mem.Allocator,
     /// The table the document is written as, a part of a larger one: its
     /// sections' headers start with this path (`server`, `port` writes a
     /// table under it as `[server.port.x]`). Its own values come first, as a
@@ -113,17 +119,21 @@ pub const WriteOptions = struct {
     nulls: Nulls = .refuse,
     pub const Nulls = enum { refuse, omit };
 };
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
+    return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+}
 /// Writes `value`, a struct, a map or a union, as a TOML document. A sink
 /// failure may publish a prefix; write into a fixed or allocating writer
 /// first where nothing must reach the sink unless all of it does.
-pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(value, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
+pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     var no_scratch: [0]u8 = .{};
     var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
     var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var encoder: WireEncoder = undefined;
-    encoder.init(output, options.allocator, .document, options.path);
+    encoder.init(output, options.gpa, .document, options.path);
     defer encoder.deinit();
     try core.serialize(value, &encoder, &c);
     try encoder.finish();
@@ -131,14 +141,14 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) @typ
 /// Writes `value`, of any kind, as TOML spells a value inline: a scalar, an
 /// array, or a table as `{ key = value, ... }`, on one line. What follows a
 /// key's `=`, or stands in an array.
-pub fn writeValue(output: *std.Io.Writer, value: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(value, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
+pub fn writeValue(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     var no_scratch: [0]u8 = .{};
     var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
     var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var encoder: WireEncoder = undefined;
-    encoder.init(output, options.allocator, .inline_value, &.{});
+    encoder.init(output, options.gpa, .inline_value, &.{});
     defer encoder.deinit();
     try core.serialize(value, &encoder, &c);
     try encoder.finish();

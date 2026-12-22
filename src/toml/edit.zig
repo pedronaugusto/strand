@@ -367,7 +367,7 @@ pub const Edit = struct {
 
     fn spellInline(self: *Edit, a: std.mem.Allocator, value: anytype) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
-        try api.writeValue(&out.writer, value, .{ .limits = self.options.limits, .allocator = a });
+        try api.writeValue(&out.writer, value, .{ .limits = self.options.limits, .gpa = a });
         return out.written();
     }
     /// `name = value` as a line of the table `keys` names, or the sections
@@ -375,7 +375,7 @@ pub const Edit = struct {
     fn spellUnder(self: *Edit, a: std.mem.Allocator, keys: []const []const u8, name: []const u8, value: anytype) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
         const entry = [1]core.Pair([]const u8, @TypeOf(value)){.{ .key = name, .value = value }};
-        try api.write(&out.writer, core.Pairs([]const u8, @TypeOf(value)){ .items = &entry }, .{ .limits = self.options.limits, .allocator = a, .path = keys });
+        try api.write(&out.writer, core.Pairs([]const u8, @TypeOf(value)){ .items = &entry }, .{ .limits = self.options.limits, .gpa = a, .path = keys });
         const written = out.written();
         // A section starts after the line break the writer puts between sections.
         return std.mem.trimStart(u8, written, "\n");

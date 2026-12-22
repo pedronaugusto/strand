@@ -211,7 +211,7 @@ test "each date and time is its own type: never read as another, nor as text" {
     try std.testing.expectEqual(@as(u8, 27), parsed.value.ld.day);
     // A finer fraction than nanoseconds is truncated, never rounded.
     try std.testing.expectEqual(@as(u32, 123_456_789), parsed.value.lt.nanosecond);
-    const out = try written(parsed.value, .{ .allocator = gpa });
+    const out = try written(parsed.value, .{ .gpa = gpa });
     defer gpa.free(out);
     try std.testing.expectEqualStrings("odt = 1979-05-27T00:32:00.999999999-07:00\nldt = 1979-05-27T07:32:00.5\nld = 1979-05-27\nlt = 00:32:00.123456789\n", out);
 
@@ -230,7 +230,7 @@ test "each date and time is its own type: never read as another, nor as text" {
     try json.write(&text.writer, parsed.value, .{});
     try std.testing.expectEqualStrings("{\"odt\":\"1979-05-27T00:32:00.999999999-07:00\",\"ldt\":\"1979-05-27T07:32:00.5\",\"ld\":\"1979-05-27\",\"lt\":\"00:32:00.123456789\"}", text.written());
     // A date that is no date is refused when written.
-    try std.testing.expectError(error.UnsupportedValue, written(struct { d: toml.LocalDate }{ .d = .{ .year = 2001, .month = 2, .day = 29 } }, .{ .allocator = gpa }));
+    try std.testing.expectError(error.UnsupportedValue, written(struct { d: toml.LocalDate }{ .d = .{ .year = 2001, .month = 2, .day = 29 } }, .{ .gpa = gpa }));
 }
 
 test "no null: an optional is absent or refused, unless the write leaves it out" {
@@ -239,8 +239,8 @@ test "no null: an optional is absent or refused, unless the write leaves it out"
     defer parsed.deinit();
     try std.testing.expectEqual(@as(?u32, 3), parsed.value.limit);
     try std.testing.expectEqual(@as(?[]const u8, null), parsed.value.note);
-    try std.testing.expectError(error.UnsupportedValue, written(parsed.value, .{ .allocator = gpa }));
-    const out = try written(parsed.value, .{ .allocator = gpa, .nulls = .omit });
+    try std.testing.expectError(error.UnsupportedValue, written(parsed.value, .{ .gpa = gpa }));
+    const out = try written(parsed.value, .{ .gpa = gpa, .nulls = .omit });
     defer gpa.free(out);
     try std.testing.expectEqualStrings("name = \"x\"\nlimit = 3\n", out);
     // A field's own omission policy is explicit too.
@@ -248,7 +248,7 @@ test "no null: an optional is absent or refused, unless the write leaves it out"
         note: ?[]const u8 = null,
         pub const strand = .{ .fields = .{ .note = .{ .omit = .null_value } } };
     };
-    const declared = try written(Declared{}, .{ .allocator = gpa });
+    const declared = try written(Declared{}, .{ .gpa = gpa });
     defer gpa.free(declared);
     try std.testing.expectEqualStrings("", declared);
 }
@@ -266,8 +266,8 @@ test "numbers: TOML's signed 64 bits, floats as binary64, an integer where a flo
     try std.testing.expectError(error.NumberOutOfRange, toml.parse(Value, gpa, "big = 1e400", .{}));
     try std.testing.expectError(error.UnexpectedType, toml.parse(Numbers, gpa, "small = 1.0", .{}));
     // Past TOML's integers, a write is refused rather than spelled.
-    try std.testing.expectError(error.NumberOutOfRange, written(struct { n: u64 }{ .n = std.math.maxInt(u64) }, .{ .allocator = gpa }));
-    const floats = try written(struct { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f32 }{ .a = 1, .b = -0.0, .c = 1e300, .d = 5e-324, .e = std.math.inf(f64), .f = -std.math.nan(f64), .g = 0.1 }, .{ .allocator = gpa });
+    try std.testing.expectError(error.NumberOutOfRange, written(struct { n: u64 }{ .n = std.math.maxInt(u64) }, .{ .gpa = gpa }));
+    const floats = try written(struct { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f32 }{ .a = 1, .b = -0.0, .c = 1e300, .d = 5e-324, .e = std.math.inf(f64), .f = -std.math.nan(f64), .g = 0.1 }, .{ .gpa = gpa });
     defer gpa.free(floats);
     try std.testing.expectEqualStrings("a = 1.0\nb = -0.0\nc = 1e300\nd = 5e-324\ne = inf\nf = -nan\ng = 0.10000000149011612\n", floats);
 }
@@ -297,7 +297,7 @@ test "a union tagged inside its table is read by walking its part of the documen
     try std.testing.expectEqualStrings("make", parsed.value.steps[0].run.cmd);
     try std.testing.expectEqual(@as(u32, 3), parsed.value.steps[1].wait.seconds);
     try std.testing.expectEqual(.stop, std.meta.activeTag(parsed.value.steps[2]));
-    const out = try written(parsed.value, .{ .allocator = gpa });
+    const out = try written(parsed.value, .{ .gpa = gpa });
     defer gpa.free(out);
     try std.testing.expectEqualStrings("[[steps]]\nkind = \"run\"\ncmd = \"make\"\nretries = 0\n\n[[steps]]\nkind = \"wait\"\nseconds = 3\n\n[[steps]]\nkind = \"stop\"\n", out);
     // A union tagged outside is a table of its one arm.
@@ -320,7 +320,7 @@ test "a document written: values first, then each table under its header, arrays
         mixed: []const Value = &.{ .{ .integer = 1 }, .{ .table = &.{.{ .key = "a b", .value = .{ .string = "q\"\n" } }} } },
         last: bool = true,
     };
-    const out = try written(Doc{}, .{ .allocator = gpa });
+    const out = try written(Doc{}, .{ .gpa = gpa });
     defer gpa.free(out);
     try std.testing.expectEqualStrings(
         \\title = "t"
@@ -350,9 +350,9 @@ test "a document written: values first, then each table under its header, arrays
     try std.testing.expectEqual(@as(i32, 4), back.value.points[1].y);
     // A map's key given twice has no spelling.
     const Pair = core.Pairs([]const u8, u8);
-    try std.testing.expectError(error.DuplicateField, written(Pair{ .items = &.{ .{ .key = "a", .value = 1 }, .{ .key = "a", .value = 2 } } }, .{ .allocator = gpa }));
+    try std.testing.expectError(error.DuplicateField, written(Pair{ .items = &.{ .{ .key = "a", .value = 1 }, .{ .key = "a", .value = 2 } } }, .{ .gpa = gpa }));
     // Nor has a document that is no table.
-    try std.testing.expectError(error.UnsupportedValue, written(@as(u8, 1), .{ .allocator = gpa }));
+    try std.testing.expectError(error.UnsupportedValue, written(@as(u8, 1), .{ .gpa = gpa }));
 }
 
 test "unknown keys are refused unless skipped, and a failure says where it is" {
@@ -407,9 +407,9 @@ test "limits at their edges: a document exactly at a limit is read, one past it 
     try std.testing.expectError(error.AllocationLimit, toml.parse(Value, gpa, four, .{ .limits = .{ .allocation_bytes = .fromRaw(64) } }));
     var buffer: [16]u8 = undefined;
     var fixed: std.Io.Writer = .fixed(&buffer);
-    try std.testing.expectError(error.OutputLimit, toml.write(&fixed, .{ .a = 1 }, .{ .allocator = gpa, .limits = .{ .output_bytes = .fromRaw(5) } }));
+    try std.testing.expectError(error.OutputLimit, toml.write(&fixed, .{ .a = 1 }, .{ .gpa = gpa, .limits = .{ .output_bytes = .fromRaw(5) } }));
     fixed = .fixed(&buffer);
-    try toml.write(&fixed, .{ .a = 1 }, .{ .allocator = gpa, .limits = .{ .output_bytes = .fromRaw(6) } });
+    try toml.write(&fixed, .{ .a = 1 }, .{ .gpa = gpa, .limits = .{ .output_bytes = .fromRaw(6) } });
     try std.testing.expectEqualStrings("a = 1\n", fixed.buffered());
 }
 
@@ -420,7 +420,7 @@ fn sweep(a: std.mem.Allocator) !void {
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
     // The writer's own allocation failing is its write failing.
-    toml.write(&out.writer, parsed.value, .{ .allocator = a }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+    toml.write(&out.writer, parsed.value, .{ .gpa = a }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
 }
 
 test "every allocation failure while reading and writing is an error, never a leak" {
@@ -473,7 +473,7 @@ fn table(case: *shakedown.Case, depth: u8) error{OutOfMemory}!Value {
 fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     const value = try table(case, 3);
     var out: std.Io.Writer.Allocating = .init(case.gpa);
-    try toml.write(&out.writer, value, .{ .allocator = case.gpa });
+    try toml.write(&out.writer, value, .{ .gpa = case.gpa });
     case.note("toml:\n{s}", .{out.written()});
     // Written, it is TOML 1.0 and 1.1, and it reads back as itself.
     for ([_]toml.Version{ .v1_0, .v1_1 }) |version| {
@@ -492,7 +492,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
 fn rewritten(case: *shakedown.Case, value: Value) !void {
     var again: std.Io.Writer.Allocating = .init(case.gpa);
     defer again.deinit();
-    try toml.write(&again.writer, value, .{ .allocator = case.gpa });
+    try toml.write(&again.writer, value, .{ .gpa = case.gpa });
     var back = try toml.parse(Value, case.gpa, again.written(), .{ .version = .v1_0 });
     defer back.deinit();
     try std.testing.expect(back.value.eql(value));
@@ -547,7 +547,7 @@ test "a map of thousands of keys is written, and reads back as itself" {
         _ = try std.mem.print(name, "key-{d:0>12}", .{i});
         pair.* = .{ .key = name, .value = @truncate(i) };
     }
-    const text = try written(core.Pairs([]const u8, u8){ .items = pairs }, .{ .allocator = gpa });
+    const text = try written(core.Pairs([]const u8, u8){ .items = pairs }, .{ .gpa = gpa });
     defer gpa.free(text);
     var back = try toml.parse(core.Pairs([]const u8, u8), gpa, text, .{});
     defer back.deinit();

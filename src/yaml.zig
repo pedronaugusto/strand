@@ -8,6 +8,7 @@ pub const Parsed = api.Parsed;
 pub const Value = api.Value;
 pub const Entry = api.Entry;
 pub const ParseOptions = api.ParseOptions;
+pub const ParseError = api.ParseError;
 pub const parse = api.parse;
 pub const parseOwned = api.parseOwned;
 pub const parseLeaky = api.parseLeaky;
@@ -16,6 +17,7 @@ pub const parseStream = api.parseStream;
 pub const parseStreamOwned = api.parseStreamOwned;
 pub const parseStreamLeaky = api.parseStreamLeaky;
 pub const WriteOptions = api.WriteOptions;
+pub const WriteError = api.WriteError;
 pub const write = api.write;
 pub const writeStream = api.writeStream;
 /// A document edited in place, its comments and layout kept.

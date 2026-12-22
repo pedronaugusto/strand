@@ -13,11 +13,13 @@ pub const LocalDateTime = api.LocalDateTime;
 pub const LocalDate = api.LocalDate;
 pub const LocalTime = api.LocalTime;
 pub const ParseOptions = api.ParseOptions;
+pub const ParseError = api.ParseError;
 pub const parse = api.parse;
 pub const parseOwned = api.parseOwned;
 pub const parseLeaky = api.parseLeaky;
 pub const parseLeakySeeded = api.parseLeakySeeded;
 pub const WriteOptions = api.WriteOptions;
+pub const WriteError = api.WriteError;
 pub const write = api.write;
 pub const writeValue = api.writeValue;
 /// A document edited in place, its comments and layout kept.

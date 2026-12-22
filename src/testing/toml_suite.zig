@@ -83,7 +83,7 @@ fn encoder(cases: []const Case, version: toml.Version) !void {
         const expected = try json.parseLeaky(json.Value, a, expected_json, .{});
         const value = try fromTagged(a, expected);
         var out: std.Io.Writer.Allocating = .init(a);
-        toml.write(&out.writer, value, .{ .allocator = a }) catch |err| {
+        toml.write(&out.writer, value, .{ .gpa = a }) catch |err| {
             std.debug.print("{t}: {s}: not written, {t}\n", .{ version, case.name, err });
             failures += 1;
             continue;

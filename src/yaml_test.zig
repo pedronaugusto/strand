@@ -438,7 +438,7 @@ test "limits at their edges: a stream exactly at a limit is read, one past it re
     defer freeDeep(gpa, deep);
     var sink: std.Io.Writer.Discarding = .init(&.{});
     try std.testing.expectError(error.DepthLimit, yaml.write(&sink.writer, deep, .{}));
-    try yaml.write(&sink.writer, deep, .{ .allocator = gpa });
+    try yaml.write(&sink.writer, deep, .{ .gpa = gpa });
 }
 fn deepValue(a: std.mem.Allocator, depth: usize) !Value {
     var value: Value = .{ .integer = 1 };
@@ -622,7 +622,7 @@ test "a mapping of thousands of keys is written, and reads back as itself" {
     }
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    try yaml.write(&out.writer, TextKeyed{ .pairs = pairs }, .{ .allocator = gpa });
+    try yaml.write(&out.writer, TextKeyed{ .pairs = pairs }, .{ .gpa = gpa });
     var back = try yaml.parse(core.Pairs([]const u8, u8), gpa, out.written(), .{});
     defer back.deinit();
     try std.testing.expectEqual(pairs.len, back.value.items.len);
@@ -639,5 +639,5 @@ test "a map's keys are held inline to 4 KiB of their bytes, past which a write n
     try yaml.write(&sink.writer, TextKeyed{ .pairs = &.{ .{ .key = &a, .value = 1 }, .{ .key = b[0..2048], .value = 2 } } }, .{});
     const over: TextKeyed = .{ .pairs = &.{ .{ .key = &a, .value = 1 }, .{ .key = &b, .value = 2 } } };
     try std.testing.expectError(error.OutOfMemory, yaml.write(&sink.writer, over, .{}));
-    try yaml.write(&sink.writer, over, .{ .allocator = gpa });
+    try yaml.write(&sink.writer, over, .{ .gpa = gpa });
 }

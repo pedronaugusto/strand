@@ -50,7 +50,7 @@ pub fn main() !void {
     // Written back: values first, then each table under its header. TOML
     // has no null, so a null optional is left out only when asked.
     var out: std.Io.Writer.Allocating = .init(gpa);
-    try strand.toml.write(&out.writer, config.value, .{ .allocator = gpa, .nulls = .omit });
+    try strand.toml.write(&out.writer, config.value, .{ .gpa = gpa, .nulls = .omit });
     std.debug.assert(std.mem.startsWith(u8, out.written(), "name = \"relay\"\nstarted = 2026-10-14T09:30:00+01:00\n\n[listen]\n"));
 
     // Any document as a value, its four kinds of date and time kept apart.

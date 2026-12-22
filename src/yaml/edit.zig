@@ -246,7 +246,7 @@ pub const Edit = struct {
     /// `value` as a document, in flow style where `flow` says.
     fn spell(self: *Edit, a: std.mem.Allocator, value: anytype, flow: bool) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
-        try api.write(&out.writer, value, .{ .limits = self.options.limits, .allocator = a, .flow = flow });
+        try api.write(&out.writer, value, .{ .limits = self.options.limits, .gpa = a, .flow = flow });
         return out.written();
     }
     /// `name: value` as a block mapping's member, or a flow mapping's.

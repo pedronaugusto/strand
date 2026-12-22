@@ -16,6 +16,7 @@ test {
         _ = @import("strand.zig");
         _ = @import("core_test.zig");
         _ = @import("seed_test.zig");
+        _ = @import("format_contract_test.zig");
         _ = @import("scalars_test.zig");
         _ = @import("edit_test.zig");
         _ = @import("testing/edit_props.zig");

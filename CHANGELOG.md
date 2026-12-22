@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-22
+
+### Changed
+
+- Pins airlock 0.8.3.
+
+### Fixed
+
+- An owned parse or copy, a `std.json` value taken from one, `jsonl.Decoder` and `Tail.last` hold the same memory for one input wherever the caller's allocator puts its blocks, so `allocation_bytes` passes or refuses it every time and `allocator_resident_bytes` is one number. With types aligned above a word, `yaml.Value` among them, both could change with an address; what such a type holds is now counted with the room to align it, which can be more than before.
+
 ## [0.16.1] - 2026-12-20
 
 ### Changed

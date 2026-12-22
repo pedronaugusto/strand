@@ -266,7 +266,7 @@ fn folded(self: *Self, c: *core.Context, written: []const u8) Error!core.Span {
         return .{ .bytes = written, .lifetime = .borrowed };
     }
     var out: std.Io.Writer.Allocating = .init(self.allocator);
-    text.lower(written, &out.writer) catch return failure(c, error.OutOfMemory);
+    text.lower(&out.writer, written) catch return failure(c, error.OutOfMemory);
     const lowered = out.toOwnedSlice() catch |err| return failure(c, err);
     try c.span(lowered.len, true);
     return .{ .bytes = lowered, .lifetime = .owned };

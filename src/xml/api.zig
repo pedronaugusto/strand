@@ -56,10 +56,14 @@ fn Decode(comptime T: type) type {
         }
     };
 }
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T).Error || core.DecodeError;
+}
 fn acceptance(options: ParseOptions) core.Acceptance {
     return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T){ .backing = gpa, .options = options }))).error_union.error_set!Parsed(T) {
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "xml";
@@ -75,15 +79,15 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// where it needs no decoding (no reference, no carriage return). `input`
 /// outlives the result; the result's `deinit` releases only what it
 /// allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T).Error!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "xml";
@@ -96,7 +100,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed))).Error!Decode(core.Seeded(@TypeOf(seed))).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "xml";
@@ -120,15 +124,16 @@ pub const WriteOptions = struct {
     /// written from. A value that has an attribute declaring one of these
     /// prefixes itself is refused, as an attribute given twice.
     namespaces: []const Namespace = &.{},
-    /// Where what a write holds past its own storage is held: elements nested
-    /// past 64 levels, and past 128 names or 4 KiB of name bytes held for the
-    /// elements open (an element's name a key gave, and its attribute names,
-    /// kept to refuse one given twice). With none, a value that needs it is
-    /// refused.
-    allocator: ?std.mem.Allocator = null,
+    /// What a write holds past its own storage; all of it is given back before
+    /// the call returns. With none, a value that needs it is refused: elements
+    /// nested past 64 levels (`error.DepthLimit`), and more than 128 names or
+    /// 4 KiB of name bytes held for the elements open, an element's name a key
+    /// gave and its attribute names, kept to refuse one given twice
+    /// (`error.OutOfMemory`).
+    gpa: ?std.mem.Allocator = null,
 };
-/// The error set of a write of `T`.
-fn WriteError(comptime T: type) type {
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
     return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
 }
 /// Writes `value` as an XML document. A null optional field is left out. A
@@ -150,7 +155,7 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) Writ
         }
     }
     var encoder: WireEncoder = undefined;
-    encoder.init(output, options.root, options.whitespace, options.namespaces, options.allocator);
+    encoder.init(output, options.root, options.whitespace, options.namespaces, options.gpa);
     defer encoder.deinit();
     try core.serialize(value, &encoder, &c);
     try encoder.finish();

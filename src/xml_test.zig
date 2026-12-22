@@ -546,6 +546,25 @@ test "a map's keys spelled on their serializer's stack are held past the call th
     try std.testing.expectError(error.DuplicateField, xml.write(&output, maps[1], .{ .root = "r" }));
 }
 
+fn attributeSweep(a: std.mem.Allocator, attributes: []const core.Pair([]const u8, u8)) !void {
+    var buffer: [4096]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buffer);
+    try xml.write(&output, core.Pairs([]const u8, u8){ .items = attributes }, .{ .root = "r", .gpa = a });
+}
+test "an element's first 128 attribute names are held inline, past which a write needs an allocator, which is given it all back" {
+    const Attributes = core.Pairs([]const u8, u8);
+    var keys: [129][5]u8 = undefined;
+    var pairs: [129]core.Pair([]const u8, u8) = undefined;
+    for (&keys, &pairs, 0..) |*name, *pair, i| {
+        _ = try std.mem.print(name, "@a{d:0>3}", .{i});
+        pair.* = .{ .key = name, .value = 0 };
+    }
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    try xml.write(&sink.writer, Attributes{ .items = pairs[0..128] }, .{ .root = "r" });
+    try std.testing.expectError(error.OutOfMemory, xml.write(&sink.writer, Attributes{ .items = &pairs }, .{ .root = "r" }));
+    try std.testing.checkAllAllocationFailures(gpa, attributeSweep, .{@as([]const core.Pair([]const u8, u8), &pairs)});
+}
+
 test "a child element's name spelled on its key's stack is held while its element is written" {
     const maps = fixtures.stackKeyed("");
     var buffer: [64]u8 = undefined;

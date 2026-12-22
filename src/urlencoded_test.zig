@@ -132,6 +132,27 @@ test "what the writer writes reads back as it was" {
     try std.testing.expectEqual(4, got.present);
 }
 
+fn longNameSweep(a: std.mem.Allocator, name: []const u8) !void {
+    var buffer: [8192]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buffer);
+    const long: core.Pairs([]const u8, u8) = .{ .items = &.{ .{ .key = name, .value = 1 }, .{ .key = "b", .value = 2 } } };
+    try form.write(&out, long, .{ .gpa = a });
+    try std.testing.expectEqualStrings(name, out.buffered()[0..name.len]);
+    try std.testing.expectEqualStrings("=1&b=2", out.buffered()[name.len..]);
+}
+test "a name past 4 KiB encoded needs an allocator, which is given it all back" {
+    const name: [4097]u8 = @splat('a');
+    var buffer: [8192]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buffer);
+    const Long = core.Pairs([]const u8, u8);
+    try form.write(&out, Long{ .items = &.{.{ .key = name[0..4096], .value = 1 }} }, .{});
+    const long: Long = .{ .items = &.{.{ .key = &name, .value = 1 }} };
+    try std.testing.expectError(error.OutOfMemory, form.write(&out, long, .{}));
+    // Refused by the caller's own limit, it is that limit.
+    try std.testing.expectError(error.AllocationLimit, form.write(&out, long, .{ .gpa = gpa, .limits = .{ .allocation_bytes = .fromRaw(4096) } }));
+    try std.testing.checkAllAllocationFailures(gpa, longNameSweep, .{@as([]const u8, &name)});
+}
+
 test "a form holds no sequence of records, and its root is a record" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();

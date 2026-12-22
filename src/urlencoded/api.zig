@@ -34,7 +34,11 @@ fn Decode(comptime T: type) type {
         }
     };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T).run))).error_union.error_set!Parsed(T) {
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T).Error || core.DecodeError;
+}
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "urlencoded";
@@ -48,15 +52,15 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// The value of a form or query string (`a=1&b=x`, without the `?`), its
 /// text borrowed from `input` where decoding changes nothing. `input`
 /// outlives the result; the result's `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
 }
 /// The value, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(Decode(T).run(@as(*core.Context, undefined), input))).error_union.error_set!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "urlencoded";
@@ -69,7 +73,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed))).Error!Decode(core.Seeded(@TypeOf(seed))).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "urlencoded";
@@ -82,20 +86,30 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 }
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
-    /// Scratch for a name's path past 4 KiB encoded or nesting past 128
-    /// levels, a fixed budget of bytes. None is enough for ordinary values.
-    scratch: []u8 = &.{},
+    /// What a write holds past its own storage; all of it is given back before
+    /// the call returns. With none, a value that needs it is refused
+    /// (`error.OutOfMemory`): a name's path past 4 KiB encoded, and nesting
+    /// past 128 levels. Ordinary values need none.
+    gpa: ?std.mem.Allocator = null,
 };
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
+    return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+}
 /// Streams a form. A sink failure may publish a prefix. For transactional
 /// publication write into a fixed or allocating writer before the sink.
-pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(value, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
-    var fixed: std.heap.FixedBufferAllocator = .init(options.scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
+    var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
+    defer held.deinit();
+    var c = core.Context.init(held.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     var encoder: WireEncoder = undefined;
     encoder.init(output, c.allocator());
     defer encoder.deinit();
-    try core.serialize(value, &encoder, &c);
+    core.serialize(value, &encoder, &c) catch |err| {
+        if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
+        return err;
+    };
 }
 
 pub const Decoder_module = WireDecoder;

@@ -62,8 +62,8 @@ fn grow(self: *Self, n: usize) Error![]u8 {
         defer self.path_len += n;
         return self.inline_path[self.path_len..][0..n];
     }
-    if (self.spilled.items.len == 0) self.spilled.appendSlice(self.allocator, self.inline_path[0..self.path_len]) catch return error.AllocationLimit;
-    return self.spilled.addManyAsSlice(self.allocator, n) catch error.AllocationLimit;
+    if (self.spilled.items.len == 0) try self.spilled.appendSlice(self.allocator, self.inline_path[0..self.path_len]);
+    return self.spilled.addManyAsSlice(self.allocator, n);
 }
 fn shrink(self: *Self, len: usize) void {
     if (self.spilled.items.len != 0) {
@@ -83,7 +83,7 @@ fn frame(self: *Self) *Frame {
     return if (i < self.frames_inline.len) &self.frames_inline[i] else &self.frames_extra.items[i - self.frames_inline.len];
 }
 fn pushFrame(self: *Self, f: Frame) Error!void {
-    if (self.depth < self.frames_inline.len) self.frames_inline[self.depth] = f else self.frames_extra.append(self.allocator, f) catch return error.AllocationLimit;
+    if (self.depth < self.frames_inline.len) self.frames_inline[self.depth] = f else try self.frames_extra.append(self.allocator, f);
     self.depth += 1;
 }
 fn popFrame(self: *Self) Frame {

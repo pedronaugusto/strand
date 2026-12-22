@@ -8,11 +8,15 @@
 //! collection or in place of one, else in block style, a collection written
 //! after its key on lines of its own at two more than the key's column, or
 //! on its entry's line after `- `. A key added to a block mapping goes on a
-//! line after its last member's, at the column its members start at; an
+//! line after its last member's (after the empty lines too that a block
+//! scalar there keeps, `|+`), at the column its members start at; an
 //! entry added to a block sequence likewise, or before the entry it is
 //! inserted at; in a flow collection both go between its brackets, after a
 //! comma. Removing a member takes its lines (a comment on the last of them
-//! too); removing a collection's only member leaves it empty (`{}`, `[]`).
+//! too), and of the lines then left right after a block scalar, those that
+//! would be its text: empty ones go, and a comment is brought back to the
+//! members' column. Removing a collection's only member leaves it empty
+//! (`{}`, `[]`).
 //! A node replaced takes its anchor and tag with it: an alias left naming no
 //! anchor is refused. Each edit is read back before it is kept: a change
 //! that would leave text the reader refuses is an error, and the text is as
@@ -75,6 +79,11 @@ const Read = struct {
     fn end(self: *const Read, m: Member) u32 {
         if (m.last != m.first and writtenNowhere(self, m.first, m.last)) return self.span(m.first).end;
         return self.span(m.last).end;
+    }
+    /// How the block scalar a member's text ends with does, if it does.
+    fn tail(self: *const Read, m: Member) ?document.Tail {
+        if (m.last != m.first and writtenNowhere(self, m.first, m.last)) return self.span(m.first).tail;
+        return self.span(m.last).tail;
     }
 };
 /// A member of a collection: its first node (a key, or the entry) and its last.
@@ -204,7 +213,9 @@ pub const Edit = struct {
             const empty = if (r.node(parent).kind == .mapping) "{}\n" else "[]\n";
             return self.commit(a, &.{try placed(a, r, parent, empty)});
         }
-        return self.commit(a, &.{blockCut(r, members, i)});
+        var splices: std.ArrayList(edit.Splice) = .empty;
+        try blockCut(a, r, members, i, &splices);
+        return self.commit(a, splices.items);
     }
 
     /// A key `token` (or an entry at `at`) added to collection `parent`.
@@ -213,7 +224,7 @@ pub const Edit = struct {
         const members = try r.members(a, parent);
         const flow = r.span(parent).flow;
         const spelled = switch (p.kind) {
-            .sequence => if (flow) trimLine(try self.spell(a, value, true)) else try self.spell(a, @as([]const @TypeOf(value), &.{value}), false),
+            .sequence => if (flow) trimLine(try self.spell(a, value, true)) else try self.spell(a, struct { @TypeOf(value) }{value}, false), // A tuple: a slice of bytes is text.
             .mapping => try self.spellPair(a, token.unescape(try a.alloc(u8, token.written.len)), value, flow),
             else => return error.PathNotFound,
         };
@@ -227,7 +238,8 @@ pub const Edit = struct {
             const before = r.entry(members[index]);
             return self.commit(a, &.{.{ .start = before, .end = before, .replacement = try std.mem.concat(a, u8, &.{ lines, indent }) }});
         }
-        const after = lineEnd(text, r.end(members[members.len - 1]));
+        const last = members[members.len - 1];
+        const after = if (r.tail(last)) |tail| tail.end else lineEnd(text, r.end(last));
         return self.commit(a, &.{.{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, try std.mem.concat(a, u8, &.{ indent, lines })) }});
     }
 
@@ -337,7 +349,7 @@ fn emptyValue(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8)
     const body = trimLine(spelled);
     if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ ": ", body }) };
     const key_column = column(text, r.span(k).entry);
-    const after = lineEnd(text, key_end);
+    const after = if (r.span(k).tail) |tail| tail.end else lineEnd(text, key_end);
     const line = try std.mem.concat(a, u8, &.{ try spaces(a, key_column), ": ", try edit.indented(a, body, try spaces(a, key_column + 2)), "\n" });
     return .{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, line) };
 }
@@ -428,21 +440,54 @@ fn flowCut(a: std.mem.Allocator, r: *const Read, members: []const Member, i: usi
 }
 /// Member `i` of a block collection cut with its lines, where nothing else
 /// stands on the first before it; else up to the next member.
-fn blockCut(r: *const Read, members: []const Member, i: usize) edit.Splice {
+fn blockCut(a: std.mem.Allocator, r: *const Read, members: []const Member, i: usize, splices: *std.ArrayList(edit.Splice)) Error!void {
     const text = r.text;
     const start = r.entry(members[i]);
     const end = r.end(members[i]);
     const line = lineStart(text, start);
     if (edit.blankBetween(text, line, start)) {
-        var stop: usize = end;
-        while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-        if (stop < text.len and text[stop] == '#') stop = std.mem.findAnyPos(u8, text, stop, "\r\n") orelse text.len;
-        if (stop == text.len) return .{ .start = line, .end = stop, .replacement = "" };
-        if (pastBreak(text, stop)) |past| return .{ .start = line, .end = past, .replacement = "" };
+        if (linesEnd(r, members[i])) |past| {
+            try splices.append(a, .{ .start = line, .end = past, .replacement = "" });
+            if (i == 0) return;
+            const tail = r.tail(members[i - 1]) orelse return;
+            // The lines left are right after it where nothing else is between.
+            if (std.mem.findNone(u8, text[tail.end..line], " \t\r\n") != null) return;
+            return detach(a, text, past, tail, try spaces(a, column(text, r.entry(members[0]))), splices);
+        }
     }
     // After `- ` on its line (`- a: 1`): the next member takes its place.
-    if (i + 1 < members.len) return .{ .start = start, .end = r.entry(members[i + 1]), .replacement = "" };
-    return .{ .start = r.end(members[i - 1]), .end = end, .replacement = "" };
+    if (i + 1 < members.len) return splices.append(a, .{ .start = start, .end = r.entry(members[i + 1]), .replacement = "" });
+    return splices.append(a, .{ .start = r.end(members[i - 1]), .end = end, .replacement = "" });
+}
+/// Past the lines of a member that starts on a line of its own, a comment on
+/// the last too; null where something else follows it there.
+fn linesEnd(r: *const Read, m: Member) ?usize {
+    const text = r.text;
+    if (r.tail(m)) |tail| return tail.end;
+    var stop: usize = r.end(m);
+    while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
+    if (stop < text.len and text[stop] == '#') stop = std.mem.findAnyPos(u8, text, stop, "\r\n") orelse text.len;
+    return if (stop == text.len) stop else pastBreak(text, stop);
+}
+/// The lines from `from` kept from being text of the block scalar that
+/// `tail` ends, which nothing now parts them from: an empty line that would
+/// be part of its value is cut, and a comment as deep as its text starts at
+/// `indent`, which ends the scalar.
+fn detach(a: std.mem.Allocator, text: []const u8, from: usize, tail: document.Tail, indent: []const u8, splices: *std.ArrayList(edit.Splice)) Error!void {
+    var at = from;
+    while (at < text.len) {
+        var deep = at;
+        while (deep < text.len and text[deep] == ' ') deep += 1;
+        var stop = deep;
+        while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
+        const past = if (stop == text.len) stop else pastBreak(text, stop) orelse {
+            if (text[stop] == '#' and deep - at >= tail.indent) try splices.append(a, .{ .start = at, .end = deep, .replacement = indent });
+            return;
+        };
+        // White space past its indentation is text, on a line of it alone too.
+        if (tail.keep or (deep - at >= tail.indent and stop - at > tail.indent)) try splices.append(a, .{ .start = at, .end = past, .replacement = "" });
+        at = past;
+    }
 }
 
 /// A document's one line, or its block, without the line break that ends it.

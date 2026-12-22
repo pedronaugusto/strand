@@ -81,6 +81,18 @@ pub const Token = struct {
     value: Ref = .{},
     /// A tag's handle (empty for a verbatim tag); a tag directive's handle.
     handle: Ref = .{},
+    /// A block scalar's: which lines after it are its own, or would be.
+    tail: ?Tail = null,
+};
+/// How a block scalar ends, for an editor of the lines after it.
+pub const Tail = struct {
+    /// Past the last line that is part of its value: the empty lines after
+    /// its text too, where it keeps them (`|+`).
+    end: u32,
+    /// A line indented this far, right after it, would be text of its own.
+    indent: u32,
+    /// An empty line right after it would be part of its value.
+    keep: bool,
 };
 
 /// What came before on a line: nothing, an indicator after which a compact
@@ -746,6 +758,8 @@ pub const Scanner = struct {
         var trailing: usize = 0;
         var leading_break = false;
         var leading_blank = false;
+        // Past its header, then past each line of text.
+        var text_end = self.at.index;
         const n = try self.blockBreaks(if (increment > 0) parent + increment else null, &trailing, parent);
         while (self.at.column == n and !self.eof()) {
             // A document marker ends the scalar.
@@ -766,13 +780,22 @@ pub const Scanner = struct {
             try builder.input(from, self.at.index);
             // The last line ends with the input as with a line break.
             leading_break = true;
+            text_end = self.at.index;
             if (self.eof()) break;
             self.advanceBreak();
+            text_end = self.at.index;
             _ = try self.blockBreaks(n, &trailing, parent);
         }
         if (chomp != .strip and leading_break) try builder.byte('\n');
         if (chomp == .keep) for (0..trailing) |_| try builder.byte('\n');
-        try self.append(.{ .kind = .scalar, .start = start, .end = self.at, .style = if (literal) .literal else .folded, .value = try builder.ref() });
+        const tail: Tail = .{
+            // What it keeps ends where a line starts, or with the input.
+            .end = if (chomp != .keep) text_end else if (self.eof()) self.at.index else self.at.index - self.at.column, // safe: a line's start is before its spaces
+            // With no line of text, the first sets the indentation.
+            .indent = @intCast(if (leading_break or increment > 0) n else parent + 1), // safe: past its parent's, which is -1 at least
+            .keep = chomp == .keep,
+        };
+        try self.append(.{ .kind = .scalar, .start = start, .end = self.at, .style = if (literal) .literal else .folded, .value = try builder.ref(), .tail = tail });
         // The scalar ends at the start of a line.
         self.prefix = .none;
     }

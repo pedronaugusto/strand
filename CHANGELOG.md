@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - An owned parse or copy, a `std.json` value taken from one, `jsonl.Decoder` and `Tail.last` hold the same memory for one input wherever the caller's allocator puts its blocks, so `allocation_bytes` passes or refuses it every time and `allocator_resident_bytes` is one number. With types aligned above a word, `yaml.Value` among them, both could change with an address; what such a type holds is now counted with the room to align it, which can be more than before.
+- `yaml.Edit` no longer changes the value of a block scalar beside an edit, which it did without an error. Affected: removing the member after a `|` or `>` scalar with a more indented comment or line of spaces below it (it became text of the scalar) or, after `|+` or `>+`, with empty lines below it (the scalar gained them); and adding a member after a `|+` or `>+` scalar that ends in empty lines (the scalar lost them). A member added now goes past those lines; one removed takes the empty lines with it, and the comment moves to the members' column.
+- `yaml.Edit` adds a `u8` to a block sequence as an entry, the number it is. It was written as text of one byte with no dash: the edit was refused, or, where the byte is a letter and `insert` put it before the first entry of a sequence indented under its key, the sequence became one string without an error.
 
 ## [0.16.1] - 2026-12-20
 

@@ -357,6 +357,59 @@ test "YAML: a key written with no value (`? key`) ends with its key, where a rem
     }
 }
 
+test "YAML: a block scalar beside what is added or removed keeps its value" {
+    const cases = [_]struct { text: []const u8, edit: enum { remove, set }, path: []const u8, want: []const u8 }{
+        // Added after the empty lines a scalar keeps.
+        .{ .text = "a: |+\n  x\n\n", .edit = .set, .path = "/b", .want = "a: |+\n  x\n\nb: 1\n" },
+        .{ .text = "a: >+\n  x\n\n\n# c\n", .edit = .set, .path = "/b", .want = "a: >+\n  x\n\n\nb: 1\n# c\n" },
+        .{ .text = "- |+\n x\n\n- y\n- |+\n z\n\n", .edit = .set, .path = "/-", .want = "- |+\n x\n\n- y\n- |+\n z\n\n- 1\n" },
+        .{ .text = "o:\n  a: |+\n    x\n\nz: 2\n", .edit = .set, .path = "/o/b", .want = "o:\n  a: |+\n    x\n\n  b: 1\nz: 2\n" },
+        .{ .text = "o:\n  a: |+\n    x\n\n", .edit = .set, .path = "/b", .want = "o:\n  a: |+\n    x\n\nb: 1\n" },
+        .{ .text = "a: |+\n  x", .edit = .set, .path = "/b", .want = "a: |+\n  x\nb: 1\n" },
+        .{ .text = "? |+\n  k\n\n", .edit = .set, .path = "/k\n\n", .want = "? |+\n  k\n\n: 1\n" },
+        // After its text where it keeps none, a line of white space alone with it.
+        .{ .text = "a: |\n  x\n\n", .edit = .set, .path = "/b", .want = "a: |\n  x\nb: 1\n\n" },
+        .{ .text = "a: |\n  x\n    \n", .edit = .set, .path = "/b", .want = "a: |\n  x\n    \nb: 1\n" },
+        // Removed: the empty lines after are not the scalar's to keep.
+        .{ .text = "p: |+\n  y\nq: 1\n\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |+\n  y\nr: 2\n" },
+        .{ .text = "p: |+\n  y\n\nq: 1\n\n\n", .edit = .remove, .path = "/q", .want = "p: |+\n  y\n\n" },
+        .{ .text = "o:\n  p: >+\n    y\nq: 1\n\nr: 2\n", .edit = .remove, .path = "/q", .want = "o:\n  p: >+\n    y\nr: 2\n" },
+        .{ .text = "p: |\n  y\nq: 1\n\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |\n  y\n\nr: 2\n" },
+        // A comment between parts them; one as deep as the text is no text.
+        .{ .text = "p: |+\n  y\n# c\nq: 1\n\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |+\n  y\n# c\n\nr: 2\n" },
+        .{ .text = "p: |\n  y\nq: 1\n\n  # c\nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |\n  y\n\n# c\nr: 2\n" },
+        .{ .text = "p: |\n  y\nq: 1\n     \nr: 2\n", .edit = .remove, .path = "/q", .want = "p: |\n  y\nr: 2\n" },
+        // One with no text takes none.
+        .{ .text = "a: > # one\nb:\n  - x\n  #\n", .edit = .remove, .path = "/b", .want = "a: > # one\n#\n" },
+        .{ .text = "a: |+\nb: 1\n\n  # c\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: |+\n# c\nc: 2\n" },
+        // The scalar removed, the empty lines it keeps with it.
+        .{ .text = "a: 1\nb: |+\n  x\n\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: 1\nc: 2\n" },
+        .{ .text = "a: |+\n  w\nb: |+\n  x\n\nc: 2\n", .edit = .remove, .path = "/b", .want = "a: |+\n  w\nc: 2\n" },
+    };
+    for (cases) |case| {
+        var e = try yaml.Edit.init(gpa, case.text, .{});
+        defer e.deinit();
+        errdefer std.debug.print("{t} {s} on:\n{s}\n", .{ case.edit, case.path, case.text });
+        switch (case.edit) {
+            .remove => try e.remove(case.path),
+            .set => try e.set(case.path, @as(u8, 1)),
+        }
+        try std.testing.expectEqualStrings(case.want, e.bytes());
+    }
+}
+
+test "YAML: a byte added to a block sequence is an entry, a number as any integer is" {
+    // It was written as text of one byte, with no dash: refused, or, where that byte is a letter
+    // and the entry goes before one indented past its key, read back as part of one string.
+    var e = try yaml.Edit.init(gpa, "b:\n  - 1\n  - 2\n", .{});
+    defer e.deinit();
+    try e.insert("/b/0", @as(u8, 'a'));
+    try std.testing.expectEqualStrings("b:\n  - 97\n  - 1\n  - 2\n", e.bytes());
+    try e.set("/b/-", @as(u8, 7));
+    try e.insert("/b/1", @as(u8, 'b'));
+    try std.testing.expectEqualStrings("b:\n  - 97\n  - 98\n  - 1\n  - 2\n  - 7\n", e.bytes());
+}
+
 test "YAML: a carriage return alone ends a line, as the reader reads it" {
     // Found by the fuzzer: the comment after `a` ends at the carriage return,
     // and `b` is the next key, not part of `a`'s line.

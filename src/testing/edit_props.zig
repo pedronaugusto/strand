@@ -365,7 +365,11 @@ test "fuzz: TOML editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Toml), .{ .cases = 600 });
 }
 test "fuzz: YAML editing of any document read" {
-    try shakedown.check(gpa, {}, anyDocument(Yaml), .{ .cases = 600 });
+    try shakedown.check(gpa, {}, anyDocument(Yaml), .{
+        .cases = 600,
+        // `/b` removed from after an empty `>`, a comment as deep as its text left below.
+        .regressions = &.{"0:0:2:0:9:3e:4:39"},
+    });
 }
 test "fuzz: JSONC editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Jsonc), .{ .cases = 600 });

@@ -172,7 +172,11 @@ pub const NodeSpan = struct {
     entry: u32,
     /// A collection is written in flow style.
     flow: bool = false,
+    /// Its last text is a block scalar, which ends so.
+    tail: ?Tail = null,
 };
+/// How a block scalar ends.
+pub const Tail = parser.Tail;
 
 fn BuilderOf(comptime recording: bool) type {
     return struct {
@@ -338,6 +342,7 @@ fn BuilderOf(comptime recording: bool) type {
         fn ended(self: *Builder, position: u32) void {
             const span = &self.spans.nodes.items[position];
             const input = self.p.scanner.input;
+            if (self.p.last_end > span.start) span.tail = self.p.last_tail;
             var end = @max(span.start, self.p.last_end);
             while (end > span.start and (input[end - 1] == '\n' or input[end - 1] == '\r' or input[end - 1] == ' ')) end -= 1;
             span.end = end;

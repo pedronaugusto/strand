@@ -190,13 +190,13 @@ fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagn
 
     // The id first, so that any refusal after it names the request.
     var id: ?Id = null;
+    errdefer diagnostics.id = id;
     const null_id = if (raw_id) |raw| std.mem.eql(u8, raw, "null") else false;
     if (raw_id) |raw| if (!null_id) {
         id = idFrom(arena, raw, limits) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return refuse(diagnostics, .invalid_request, "the id is not a string or an integer"),
         };
-        diagnostics.id = id;
     };
     if (raw_version) |raw| {
         if (!std.mem.eql(u8, raw, "\"2.0\"")) return refuse(diagnostics, .invalid_request, "jsonrpc is not \"2.0\"");

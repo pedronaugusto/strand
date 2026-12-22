@@ -165,6 +165,8 @@ test "a message past a limit is invalid, and is read under a larger one" {
     _ = try jsonrpc.decode(testing.failing_allocator, bytes, .{ .limits = .{ .input_bytes = .fromRaw(bytes.len) }, .diagnostics = &why });
     // What an earlier call left is cleared by the next.
     try testing.expectEqualStrings("", why.reason);
+    // The message's own id is in the message, and not in what says why one failed.
+    try testing.expectEqual(@as(?jsonrpc.Id, null), why.id);
 }
 
 test "an id outside an envelope is read as one inside it" {

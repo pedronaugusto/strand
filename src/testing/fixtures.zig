@@ -106,27 +106,32 @@ pub const Chunked = struct {
 /// in 8 bytes alone, which the hash multiplies by the 8 after them made zero,
 /// those being its own running state there.
 pub fn collidingTexts(arena: std.mem.Allocator, lead: []const u8, count: usize) error{OutOfMemory}![]const []const u8 {
-    // The rest of the hash's first block of 48 bytes, chosen so that its state is of those too.
+    // The hash runs three states, each over 16 bytes of a 48-byte block: the first whose last 8
+    // are past `lead`, so that the rest of the first block can choose what that state is.
+    const lane = (lead.len + 7) / 16;
     var buffer: [48]u8 = @splat('h');
     const head = buffer[0 .. buffer.len - lead.len];
     var state: [8]u8 = undefined;
     var attempt: u32 = 0;
+    // One in 2^16 or so spells a state of those bytes too.
     search: while (true) : (attempt += 1) {
-        spell(head[0..8], attempt);
+        spell(head[16 * lane + 8 - lead.len ..][0..8], attempt);
         var running: std.hash.Wyhash = .init(0);
         running.update(lead);
         running.update(head);
         running.update("."); // past the block, which goes into the state
-        std.mem.writeInt(u64, &state, running.state[0], .little);
+        std.mem.writeInt(u64, &state, running.state[lane], .little);
         for (state) |b| if (!std.ascii.isAlphanumeric(b) and b != '-' and b != '_') continue :search;
         break;
     }
+    // The second block: the state's own 16 bytes, and enough after them that it is a whole one.
+    const before: [32]u8 = @splat('b');
     const tail: [33]u8 = @splat('t');
     const texts = try arena.alloc([]const u8, count);
     for (texts, 0..) |*text, i| {
         var number: [8]u8 = undefined;
         spell(&number, @intCast(i));
-        text.* = try std.mem.concat(arena, u8, &.{ head, &number, &state, &tail });
+        text.* = try std.mem.concat(arena, u8, &.{ head, before[0 .. 16 * lane], &number, &state, &tail });
     }
     return texts;
 }

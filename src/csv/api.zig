@@ -48,10 +48,14 @@ fn Decode(comptime T: type) type {
         };
     };
 }
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub fn ParseError(comptime T: type) type {
+    return Decode(T).Error || core.DecodeError;
+}
 fn acceptance(options: ParseOptions) core.Acceptance {
     return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(core.acquire(T, ownership, gpa, input, .{}, Decode(T).Runner{ .dialect = .{} }))).error_union.error_set!Parsed(T) {
+fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "csv";
@@ -66,15 +70,15 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// by the header's names, or a tuple or array, read by position. Fields are
 /// borrowed from `input` where no doubled quote is in them; `input` outlives
 /// the result, whose `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .borrowed, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
 }
 /// The rows, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) @typeInfo(@TypeOf(parseWith(T, .owned, gpa, input, options))).error_union.error_set!Parsed(T) {
+pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(T).Error!T {
+pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "csv";
@@ -87,7 +91,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) Decode(core.Seeded(@TypeOf(seed))).Error!Decode(core.Seeded(@TypeOf(seed))).Made {
+pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "csv";
@@ -110,11 +114,15 @@ fn names(comptime Row: type) []const []const u8 {
     if (info == .@"struct" and !info.@"struct".is_tuple) return comptime core.wireNames(Row);
     return &.{};
 }
+/// Everything writing a `T` can fail with.
+pub fn WriteError(comptime T: type) type {
+    return @typeInfo(@TypeOf(core.serialize(@as(T, undefined), @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set;
+}
 /// Streams a CSV document: `rows` (a slice or array of struct, tuple or array
 /// rows), the header first when the dialect has one and the rows are structs.
 /// A sink failure or a value refused may publish a prefix; write into a fixed or allocating
 /// writer first where nothing must reach the sink unless all of it does.
-pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) @typeInfo(@TypeOf(core.serialize(rows, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
+pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) WriteError(@TypeOf(rows))!void {
     aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
     const Row = std.meta.Elem(@TypeOf(rows));
     const header = names(Row);
@@ -131,6 +139,8 @@ pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) @type
 pub fn Writer(comptime T: type) type {
     return struct {
         const Self = @This();
+        /// What writing a row can fail with.
+        pub const Error = WriteError(T);
         output: *std.Io.Writer,
         options: WriteOptions,
         /// Whether the header is still to be written.
@@ -141,7 +151,7 @@ pub fn Writer(comptime T: type) type {
             return .{ .output = output, .options = options, .header_pending = options.dialect.header and names(T).len != 0 };
         }
         /// One row, and the header first if it has not been written.
-        pub fn write(self: *Self, row: T) @typeInfo(@TypeOf(core.serialize(row, @as(*WireEncoder, undefined), @as(*core.Context, undefined)))).error_union.error_set!void {
+        pub fn write(self: *Self, row: T) Error!void {
             var no_scratch: [0]u8 = .{};
             var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
             var c = core.Context.init(fixed.allocator(), self.options.limits, .borrowed);

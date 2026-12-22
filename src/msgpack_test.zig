@@ -494,17 +494,17 @@ test "the deterministic profile sorts each map by its encoded keys and refuses a
         .{ .key = .{ .str = "a" }, .value = .nil },
         .{ .key = .{ .unsigned = 200 }, .value = .nil },
     };
-    const out = try written(Value{ .map = &entries }, .{ .profile = .deterministic, .allocator = gpa });
+    const out = try written(Value{ .map = &entries }, .{ .profile = .{ .deterministic = gpa } });
     defer gpa.free(out);
     // 0xa1 "a", 0xa1 "b", 0xcc 200, 0xff -1; the inner map 1 before 2.
     try std.testing.expectEqualSlices(u8, &bytesOf("84a161c0a1628201c002c0ccc8c0ffc3"), out);
     const twice: Value = .{ .map = &.{ .{ .key = .{ .unsigned = 1 }, .value = .nil }, .{ .key = .{ .unsigned = 1 }, .value = .nil } } };
     var sink: std.Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    try std.testing.expectError(error.DuplicateField, msgpack.write(&sink.writer, twice, .{ .profile = .deterministic, .allocator = gpa }));
+    try std.testing.expectError(error.DuplicateField, msgpack.write(&sink.writer, twice, .{ .profile = .{ .deterministic = gpa } }));
     // An extension as a key is ordered by its whole encoding.
     const ext_keys: Value = .{ .map = &.{ .{ .key = .{ .ext = .{ .type_id = 2, .data = "a" } }, .value = .nil }, .{ .key = .{ .ext = .{ .type_id = 1, .data = "b" } }, .value = .nil } } };
-    const ext_out = try written(ext_keys, .{ .profile = .deterministic, .allocator = gpa });
+    const ext_out = try written(ext_keys, .{ .profile = .{ .deterministic = gpa } });
     defer gpa.free(ext_out);
     try std.testing.expectEqualSlices(u8, &bytesOf("82d40162c0d40261c0"), ext_out);
 }
@@ -539,8 +539,8 @@ test "limits at their edges: a value exactly at a limit is read, one past it ref
     const map: Value = .{ .map = &.{.{ .key = .{ .str = "abcdefgh" }, .value = .nil }} };
     var sink: std.Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    try std.testing.expectError(error.OutputLimit, msgpack.write(&sink.writer, map, .{ .profile = .deterministic, .allocator = gpa, .limits = .{ .output_bytes = .fromRaw(8) } }));
-    try msgpack.write(&sink.writer, map, .{ .profile = .deterministic, .allocator = gpa, .limits = .{ .output_bytes = .fromRaw(11) } });
+    try std.testing.expectError(error.OutputLimit, msgpack.write(&sink.writer, map, .{ .profile = .{ .deterministic = gpa }, .limits = .{ .output_bytes = .fromRaw(8) } }));
+    try msgpack.write(&sink.writer, map, .{ .profile = .{ .deterministic = gpa }, .limits = .{ .output_bytes = .fromRaw(11) } });
 }
 
 fn sweep(a: std.mem.Allocator) !void {
@@ -550,7 +550,7 @@ fn sweep(a: std.mem.Allocator) !void {
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
     // The writer's own allocation failing is its write failing.
-    msgpack.write(&out.writer, parsed.value, .{ .profile = .deterministic, .allocator = a }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
+    msgpack.write(&out.writer, parsed.value, .{ .profile = .{ .deterministic = a } }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
 }
 
 test "every allocation failure while reading and writing is an error, never a leak" {
@@ -604,11 +604,11 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     }
     // In the deterministic profile, written again it is the same bytes.
     var det: std.Io.Writer.Allocating = .init(case.gpa);
-    if (msgpack.write(&det.writer, value, .{ .profile = .deterministic, .allocator = case.gpa })) {
+    if (msgpack.write(&det.writer, value, .{ .profile = .{ .deterministic = case.gpa } })) {
         var again = try msgpack.parse(Value, case.gpa, det.written(), .{});
         defer again.deinit();
         var twice: std.Io.Writer.Allocating = .init(case.gpa);
-        try msgpack.write(&twice.writer, again.value, .{ .profile = .deterministic, .allocator = case.gpa });
+        try msgpack.write(&twice.writer, again.value, .{ .profile = .{ .deterministic = case.gpa } });
         try std.testing.expectEqualSlices(u8, det.written(), twice.written());
     } else |err| try std.testing.expectEqual(error.DuplicateField, err);
 }

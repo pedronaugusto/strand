@@ -3,7 +3,7 @@
 //! the value's bits, the shortest length header. An extension is a tag (its
 //! type) followed by bytes (its data). In the deterministic profile a map's
 //! entries are also sorted by their encoded keys, which needs each map held
-//! until it closes, on the allocator given, and a key given twice is refused.
+//! until it closes, on the allocator it carries, and a key given twice is refused.
 const std = @import("std");
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
@@ -14,13 +14,14 @@ pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
 pub const Error = core.EncodeError || std.Io.Writer.Error;
 
-/// How maps are ordered.
-pub const Profile = enum {
+/// How maps are ordered, and for an order that holds maps, what each
+/// map is held on until it closes.
+pub const Profile = union(enum) {
     /// In the order the value gives: streamed, nothing held.
     compact,
     /// Each map's entries sorted by their encoded keys, bytewise; a key given
     /// twice refused. strand's own profile: MessagePack defines none.
-    deterministic,
+    deterministic: std.mem.Allocator,
 };
 
 writer: *std.Io.Writer,
@@ -30,8 +31,11 @@ held: ?sorted.Stack,
 ext_type: ?i8,
 const Self = @This();
 
-pub fn init(self: *Self, writer: *std.Io.Writer, profile: Profile, allocator: ?std.mem.Allocator) void {
-    self.* = .{ .writer = writer, .held = if (profile == .compact) null else .{ .allocator = allocator.? }, .ext_type = null };
+pub fn init(self: *Self, writer: *std.Io.Writer, profile: Profile) void {
+    self.* = .{ .writer = writer, .held = switch (profile) {
+        .compact => null,
+        .deterministic => |gpa| .{ .allocator = gpa },
+    }, .ext_type = null };
 }
 pub fn deinit(self: *Self) void {
     if (self.held) |*h| h.deinit();

@@ -13,6 +13,7 @@
 const std = @import("std");
 const core = @import("../core.zig");
 const text = @import("text.zig");
+const work = @import("../core/work.zig");
 
 pub const Error = error{ SyntaxError, InvalidUtf8, DepthLimit, ItemLimit, LengthLimit, WorkLimit, AllocationLimit, OutOfMemory };
 
@@ -56,6 +57,7 @@ pub const Attributes = struct {
     raw: []const u8,
     at: usize = 0,
     pub fn next(self: *Attributes) ?Attribute {
+        work.attributeStep();
         while (self.at < self.raw.len and text.isSpace(self.raw[self.at])) self.at += 1;
         if (self.at == self.raw.len) return null;
         const name_start = self.at;
@@ -103,6 +105,9 @@ pending_end: ?[]const u8,
 failed_at: usize,
 /// What the last `text` token holds.
 text_flags: TextFlags = .{},
+/// What the attributes of the last `start` token hold, for the document's
+/// builder.
+tag_flags: text.TagFlags = .{},
 own_context: core.Context,
 const Self = @This();
 
@@ -130,6 +135,7 @@ pub fn start(self: *Self, c: *core.Context, allocator: std.mem.Allocator, input:
     self.pending_end = null;
     self.failed_at = 0;
     self.text_flags = .{};
+    self.tag_flags = .{};
 }
 pub fn deinit(self: *Self) void {
     self.open.deinit(self.allocator);
@@ -187,15 +193,20 @@ pub fn next(self: *Self) Error!?Token {
     }
 }
 
-/// Checks that `bytes` (from `at`) holds only characters XML allows.
-fn chars(self: *Self, bytes: []const u8, at: usize) Error!void {
+/// Checks that `bytes` (from `at`) holds only characters XML allows: whether
+/// a tab or a line end is among them.
+fn chars(self: *Self, bytes: []const u8, at: usize) Error!bool {
+    var breaks = false;
     var i: usize = 0;
     while (i < bytes.len) {
         i = plainRun(bytes, i);
-        if (i == bytes.len) return;
+        if (i == bytes.len) break;
         const b = bytes[i];
         if (b < 0x80) {
-            if (b < 0x20 and b != '\t' and b != '\n' and b != '\r') return self.fail(at + i);
+            if (b < 0x20) {
+                if (b != '\t' and b != '\n' and b != '\r') return self.fail(at + i);
+                breaks = true;
+            }
             i += 1;
             continue;
         }
@@ -203,6 +214,7 @@ fn chars(self: *Self, bytes: []const u8, at: usize) Error!void {
         if (!text.isChar(d.c)) return self.fail(at + i);
         i += d.len;
     }
+    return breaks;
 }
 const lanes = 16;
 const Lane = @Vector(lanes, u8);
@@ -336,6 +348,7 @@ fn startTag(self: *Self) Error!Token {
     var i = at + 1 + tag_name.len;
     const raw_start = i;
     self.attribute_names.clearRetainingCapacity();
+    self.tag_flags = .{};
     while (true) {
         const before = i;
         i = self.spaces(i);
@@ -343,6 +356,7 @@ fn startTag(self: *Self) Error!Token {
         if (input[i] == '>' or input[i] == '/') break;
         if (i == before) return self.fail(i);
         const attribute_name = try self.nameAt(i);
+        if (text.isDeclaration(attribute_name)) self.tag_flags.declaration = true;
         i += attribute_name.len;
         i = self.spaces(i);
         if (i >= input.len or input[i] != '=') return self.fail(i);
@@ -382,12 +396,13 @@ fn startTag(self: *Self) Error!Token {
     return .{ .start = .{ .name = tag_name, .raw = raw, .empty = empty } };
 }
 fn attributeValue(self: *Self, value: []const u8, at: usize) Error!void {
-    try self.chars(value, at);
+    if (try self.chars(value, at)) self.tag_flags.unnormalized = true;
     var i: usize = 0;
     while (std.mem.findAnyPos(u8, value, i, "&<")) |k| {
         if (value[k] == '<') return self.fail(at + k);
         const end = try self.reference(at + k) - at;
         if (end > value.len) return self.fail(at + k);
+        self.tag_flags.unnormalized = true;
         i = end;
     }
 }
@@ -413,7 +428,7 @@ fn comment(self: *Self) Error!Token {
     const end = std.mem.findPos(u8, self.input, body_start, "--") orelse return self.fail(at);
     if (end + 2 >= self.input.len or self.input[end + 2] != '>') return self.fail(end);
     const body = self.input[body_start..end];
-    try self.chars(body, body_start);
+    _ = try self.chars(body, body_start);
     try self.context.chargeWork(end + 3 - at);
     self.at = end + 3;
     return .{ .comment = body };
@@ -424,7 +439,7 @@ fn cdata(self: *Self) Error!Token {
     const body_start = at + 9;
     const end = std.mem.findPos(u8, self.input, body_start, "]]>") orelse return self.fail(at);
     const body = self.input[body_start..end];
-    try self.chars(body, body_start);
+    _ = try self.chars(body, body_start);
     try self.context.chargeWork(end + 3 - at);
     self.at = end + 3;
     return .{ .cdata = body };
@@ -446,7 +461,7 @@ fn instruction(self: *Self) Error!Token {
         if (!text.isSpace(input[i])) return self.fail(i);
         i = self.spaces(i);
         data = input[@min(i, end)..end];
-        try self.chars(data, i);
+        _ = try self.chars(data, i);
     }
     try self.context.chargeWork(end + 2 - at);
     self.at = end + 2;
@@ -498,7 +513,7 @@ fn literal(self: *Self, at: usize) Error!struct { value: []const u8, end: usize 
     const input = self.input;
     if (at >= input.len or (input[at] != '"' and input[at] != '\'')) return self.fail(at);
     const close = std.mem.findScalarPos(u8, input, at + 1, input[at]) orelse return self.fail(at);
-    try self.chars(input[at + 1 .. close], at + 1);
+    _ = try self.chars(input[at + 1 .. close], at + 1);
     return .{ .value = input[at + 1 .. close], .end = close + 1 };
 }
 pub fn isPubidChar(b: u8) bool {

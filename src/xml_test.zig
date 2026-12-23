@@ -9,6 +9,7 @@ const std = @import("std");
 const fixtures = @import("testing/fixtures.zig");
 const xml = @import("xml.zig");
 const core = @import("core.zig");
+const work = @import("core/work.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -589,4 +590,78 @@ test "entities are told apart in work charged, whatever their hashes" {
     var parsed = try xml.parse([]const u8, gpa, input.written(), .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("x", parsed.value);
+}
+
+test "written text is looked at a run at a time, and one character at a time only where a run stops" {
+    const letters: [4096]u8 = @splat('a');
+    const Note = struct { @"@at": []const u8 = "", @"$text": []const u8 = "" };
+    const Case = struct { value: Note, want: []const u8, singly: usize };
+    inline for ([_]Case{
+        // A line break and a tab are text as they are.
+        .{ .value = .{ .@"$text" = "one\n\ttwo\n" ++ letters }, .want = "<n at=\"\">one\n\ttwo\n" ++ letters ++ "</n>", .singly = 0 },
+        .{ .value = .{ .@"$text" = letters ++ "&" ++ letters ++ "\r<\u{e9}>" ++ letters }, .want = "<n at=\"\">" ++ letters ++ "&amp;" ++ letters ++ "&#13;&lt;\u{e9}&gt;" ++ letters ++ "</n>", .singly = 5 },
+        // In an attribute they are not, as a reader makes them spaces.
+        .{ .value = .{ .@"@at" = letters ++ "\"\t\n" ++ letters }, .want = "<n at=\"" ++ letters ++ "&quot;&#9;&#10;" ++ letters ++ "\"></n>", .singly = 3 },
+    }) |case| {
+        var counts: work.Counts = .{};
+        work.observe(&counts);
+        defer work.observe(null);
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try xml.write(&out.writer, case.value, .{ .root = "n", .declaration = false });
+        try std.testing.expectEqualStrings(case.want, out.written());
+        try std.testing.expectEqual(case.singly, counts.scalar_string_bytes);
+    }
+}
+
+test "a character XML cannot hold is refused wherever it is in a run, and bytes that are not UTF-8 before it" {
+    var text: [40]u8 = undefined;
+    for ([_]usize{ 0, 1, 15, 16, 17, 38 }) |at| {
+        text = @splat('a');
+        text[at] = 0x01;
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const note: struct { t: []const u8 } = .{ .t = &text };
+        try std.testing.expectError(error.UnsupportedValue, xml.write(&out.writer, note, .{ .root = "n" }));
+        text[39] = 0xff;
+        try std.testing.expectError(error.InvalidUtf8, xml.write(&out.writer, note, .{ .root = "n" }));
+        text[at] = 0xc3;
+        text[39] = 'a';
+        try std.testing.expectError(error.InvalidUtf8, xml.write(&out.writer, note, .{ .root = "n" }));
+    }
+}
+
+test "a start tag's attributes are walked once more where it declares a namespace, and no other's are" {
+    const elements = 1000;
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    try input.writer.writeAll("<r xmlns:p=\"u\">");
+    for (0..elements) |i| try input.writer.print("<p:e a=\"{d}\" b=\"x y\" c=\"\" d=\"&amp;\" e=\"1\t2\"/>", .{i});
+    try input.writer.writeAll("</r>");
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    var parsed = try xml.parse(xml.Element, gpa, input.written(), .{});
+    defer parsed.deinit();
+    // Five attributes and the end of them; the root's one, and its end, twice.
+    try std.testing.expectEqual(6 * elements + 2 * 2, counts.attribute_steps);
+    // Without namespaces a declaration is an attribute like any other.
+    counts = .{};
+    var lenient = try xml.parse(xml.Element, gpa, input.written(), .{ .namespaces = false });
+    defer lenient.deinit();
+    try std.testing.expectEqual(6 * elements + 2, counts.attribute_steps);
+}
+
+test "an attribute's value is normalized whatever the others of its tag hold" {
+    const Tag = struct { @"@a": []const u8, @"@b": []const u8, @"@c": []const u8 = "" };
+    var parsed = try xml.parse(Tag, gpa, "<t a=\"1\r\n2\t3\" b=\"plain\" c=\"&lt;&#65;\"/>", .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("1 2 3", parsed.value.@"@a");
+    try std.testing.expectEqualStrings("plain", parsed.value.@"@b");
+    try std.testing.expectEqualStrings("<A", parsed.value.@"@c");
+    // From an entity's text, where another element's flags are not this one's.
+    var nested = try xml.parse(struct { t: Tag }, gpa, "<!DOCTYPE r [<!ENTITY e \"<t a='x' b='1&#38;#9;2'/>\">]><r>&e;</r>", .{});
+    defer nested.deinit();
+    try std.testing.expectEqualStrings("x", nested.value.t.@"@a");
+    try std.testing.expectEqualStrings("1\t2", nested.value.t.@"@b");
 }

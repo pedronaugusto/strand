@@ -171,8 +171,8 @@ const Builder = struct {
         return if (source == .input) @intCast(offset) else 0;
     }
 
-    /// Reads every token of `scanner`, whose text is `source` from `base`.
-    fn tokens(self: *Builder, scanner: *Scanner, source: Source, base: u32) Error!void {
+    /// Reads every token of `scanner`, whose text is `source`.
+    fn tokens(self: *Builder, scanner: *Scanner, source: Source) Error!void {
         while (true) {
             const token = scanner.next() catch |err| {
                 if (source == .input) self.failed_at.* = scanner.failed_at;
@@ -183,7 +183,7 @@ const Builder = struct {
             switch (t) {
                 .declaration => |d| try self.declaration(d),
                 .doctype => |d| try self.doctype(d),
-                .start => |s| try self.startElement(s, source, base, offsetIn(bytes, s.name)),
+                .start => |s| try self.startElement(s, source, scanner.tag_flags, offsetIn(bytes, s.name)),
                 .end => try self.endElement(),
                 .text => |raw| if (self.open.items.len != 0) try self.textPiece(raw, source, scanner.text_flags, offsetIn(bytes, raw)),
                 .cdata => |raw| try self.addPiece(.{ .source = source, .start = offsetIn(bytes, raw), .len = @intCast(raw.len), .cdata = true }, offsetIn(bytes, raw)),
@@ -242,28 +242,29 @@ const Builder = struct {
         } else if (external) self.doc.dtd.unread = true;
     }
 
-    fn startElement(self: *Builder, s: Scanner.Start, source: Source, base: u32, name_offset: u32) Error!void {
+    fn startElement(self: *Builder, s: Scanner.Start, source: Source, flags: text.TagFlags, name_offset: u32) Error!void {
         try self.closeRun();
         if (self.open.items.len >= self.c.limits.depth) return error.DepthLimit;
         const at = self.place(source, name_offset);
         if (self.open.items.len != 0) self.doc.nodes.items[self.open.items[self.open.items.len - 1]].elements = true;
         const index = try self.append(.{ .kind = .element, .name_source = source, .name = .{ .start = name_offset, .len = @intCast(s.name.len) }, .at = at });
-        _ = base;
         self.open.append(self.allocator, index) catch return self.oom();
         self.scopes.append(self.allocator, @intCast(self.bindings.items.len)) catch return self.oom();
         // Namespace declarations first, so the attributes' prefixes see them.
-        var attributes = s.attributes();
-        while (attributes.next()) |a| {
-            if (!isDeclaration(a.name)) continue;
-            const uri = try self.attributeValue(a.value, source, offsetIn(self.doc.bytesOf(source), a.value));
-            try self.declare(a.name, uri, at);
+        if (flags.declaration and self.options.namespaces) {
+            var declarations = s.attributes();
+            while (declarations.next()) |a| {
+                if (!text.isDeclaration(a.name)) continue;
+                const uri = try self.attributeValue(a.value, source, flags, offsetIn(self.doc.bytesOf(source), a.value));
+                try self.declare(a.name, uri, at);
+            }
         }
         var count: u32 = 0;
-        attributes = s.attributes();
+        var attributes = s.attributes();
         while (attributes.next()) |a| {
             const bytes = self.doc.bytesOf(source);
             const value_offset = offsetIn(bytes, a.value);
-            const decoded = try self.attributeValue(a.value, source, value_offset);
+            const decoded = try self.attributeValue(a.value, source, flags, value_offset);
             // The key: `@` and the name, kept with the decoded bytes.
             const key_start = try self.decodedLen();
             self.doc.decoded.ensureUnusedCapacity(self.allocator, a.name.len + 1) catch return self.oom();
@@ -277,7 +278,7 @@ const Builder = struct {
                 .value = decoded.span,
                 .end = @intCast(self.doc.nodes.items.len + 1),
                 .at = self.place(source, value_offset),
-                .declaration = isDeclaration(a.name),
+                .declaration = text.isDeclaration(a.name),
             });
             count += 1;
         }
@@ -285,11 +286,7 @@ const Builder = struct {
         if (self.options.namespaces) try self.checkNames(index, count, at);
         if (s.empty) {} // its end comes as a token of its own
     }
-    fn isDeclaration(n: []const u8) bool {
-        return std.mem.eql(u8, n, "xmlns") or std.mem.startsWith(u8, n, "xmlns:");
-    }
     fn declare(self: *Builder, attribute: []const u8, decoded: Decoded, at: u32) Error!void {
-        if (!self.options.namespaces) return;
         const uri = self.uriOf(decoded);
         const p = if (attribute.len > 5) attribute[6..] else "";
         if (attribute.len > 5) {
@@ -410,7 +407,7 @@ const Builder = struct {
         self.reference_at = outer orelse at;
         defer self.reference_at = outer;
         const depth = self.open.items.len;
-        self.tokens(&scanner, .replacement, found.start) catch |err| {
+        self.tokens(&scanner, .replacement) catch |err| {
             if (err == error.SyntaxError) return self.fail(at);
             return err;
         };
@@ -488,8 +485,9 @@ const Builder = struct {
     /// An attribute's value, normalized as XML 1.0 §3.3.3 does for CDATA:
     /// references replaced (an entity's text normalized in turn), each white
     /// space character a space. Borrowed where nothing needs doing.
-    fn attributeValue(self: *Builder, raw: []const u8, source: Source, offset: u32) Error!Decoded {
-        if (source == .input and std.mem.findAny(u8, raw, "&\t\n\r") == null)
+    fn attributeValue(self: *Builder, raw: []const u8, source: Source, flags: text.TagFlags, offset: u32) Error!Decoded {
+        // The tag's values are all their own, or this one is looked at.
+        if (source == .input and (!flags.unnormalized or std.mem.findAny(u8, raw, "&\t\n\r") == null))
             return .{ .source = .input, .span = .{ .start = offset, .len = @intCast(raw.len) } };
         const start = try self.decodedLen();
         try self.normalize(raw, source, self.place(source, offset));
@@ -568,7 +566,7 @@ pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, o
     var scanner: Scanner = undefined;
     scanner.start(c, allocator, doc.source, .document);
     defer scanner.deinit();
-    builder.tokens(&scanner, .input, 0) catch |err| return switch (err) {
+    builder.tokens(&scanner, .input) catch |err| return switch (err) {
         error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
         else => |e| e,
     };

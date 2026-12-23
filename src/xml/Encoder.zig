@@ -12,6 +12,7 @@ const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
 const xml_text = @import("text.zig");
+const work = @import("../core/work.zig");
 const Keys = @import("../core/keys.zig").Keys(void);
 pub const Format = Decoder.Format;
 pub const capabilities = Decoder.capabilities;
@@ -130,29 +131,29 @@ fn put(self: *Self, out: []const u8, c: *core.Context) Error!void {
     try c.output(out.len);
     try self.writer.writeAll(out);
 }
-const lanes = 16;
-const Lane = @Vector(lanes, u8);
-/// `value` escaped as character data or an attribute's value, in one pass
-/// where it needs no escape and is ASCII: the common case. A character XML
-/// cannot hold, or bytes that are not UTF-8, are refused.
-fn escaped(self: *Self, value: []const u8, attribute: bool, c: *core.Context) Error!void {
+/// `value` escaped as character data or an attribute's value: looked at once,
+/// a run of ASCII that needs no escape at a time, then written. A character
+/// XML cannot hold, or bytes that are not UTF-8, are refused before any is.
+fn escaped(self: *Self, value: []const u8, comptime attribute: bool, c: *core.Context) Error!void {
+    var longer: usize = 0;
     var i: usize = 0;
-    while (i + lanes <= value.len) : (i += lanes) {
-        const v: Lane = value[i..][0..lanes].*;
-        var special = (v < @as(Lane, @splat(0x20))) | (v >= @as(Lane, @splat(0x80))) | (v == @as(Lane, @splat('&'))) | (v == @as(Lane, @splat('<'))) | (v == @as(Lane, @splat('>')));
-        if (attribute) special |= v == @as(Lane, @splat('"'));
-        if (@reduce(.Or, special)) break;
+    while (true) {
+        i = xml_text.plainRun(value, i, attribute);
+        if (i == value.len) break;
+        work.scalarString(1);
+        if (xml_text.replacement(value[i], attribute)) |with| {
+            longer += with.len - 1;
+            i += 1;
+            continue;
+        }
+        const d = xml_text.decode(value, i) orelse return error.InvalidUtf8;
+        // Bytes that are not UTF-8 are said first, wherever they are.
+        if (!xml_text.isChar(d.c)) return if (std.unicode.utf8ValidateSlice(value[i..])) error.UnsupportedValue else error.InvalidUtf8;
+        i += d.len;
     }
-    while (i < value.len) : (i += 1) {
-        const b = value[i];
-        if (b < 0x20 or b >= 0x80 or b == '&' or b == '<' or b == '>' or (attribute and b == '"')) break;
-    }
-    if (i == value.len) return self.put(value, c);
-    if (!std.unicode.utf8ValidateSlice(value[i..])) return error.InvalidUtf8;
-    if (xml_text.forbidden(value[i..]) != null) return error.UnsupportedValue;
-    try c.output(i + xml_text.escapedLength(value[i..], attribute));
-    try self.writer.writeAll(value[0..i]);
-    try xml_text.escape(self.writer, value[i..], attribute);
+    try c.output(value.len + longer);
+    if (longer == 0) return self.writer.writeAll(value);
+    try xml_text.escape(self.writer, value, attribute);
 }
 fn top(self: *Self) ?*Frame {
     if (self.stack.items.len == 0) return null;

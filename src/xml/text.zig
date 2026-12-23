@@ -113,6 +113,14 @@ pub fn prefix(name: []const u8) []const u8 {
     return name[0..colon];
 }
 
+/// What the attributes of the last start tag hold, for a reader that would
+/// otherwise walk them to know: a namespace declaration, a value that is not
+/// itself once normalized (it has a reference, a tab or a line end).
+pub const TagFlags = struct { declaration: bool = false, unnormalized: bool = false };
+/// Whether an attribute of this name declares a namespace.
+pub fn isDeclaration(name: []const u8) bool {
+    return std.mem.eql(u8, name, "xmlns") or std.mem.startsWith(u8, name, "xmlns:");
+}
 /// Whether `bytes` is all white space.
 pub fn allSpace(bytes: []const u8) bool {
     for (bytes) |b| if (!isSpace(b)) return false;
@@ -122,24 +130,6 @@ pub fn allSpace(bytes: []const u8) bool {
 /// `collapse` facet reads a number or a boolean.
 pub fn trim(bytes: []const u8) []const u8 {
     return std.mem.trim(u8, bytes, " \t\n\r");
-}
-
-/// Where in `bytes` the first character is that XML cannot hold, or null.
-/// UTF-8 is the caller's to have checked.
-pub fn forbidden(bytes: []const u8) ?usize {
-    var at: usize = 0;
-    while (at < bytes.len) {
-        const b = bytes[at];
-        if (b < 0x80) {
-            if (b < 0x20 and b != '\t' and b != '\n' and b != '\r') return at;
-            at += 1;
-            continue;
-        }
-        const d = decode(bytes, at) orelse return at;
-        if (!isChar(d.c)) return at;
-        at += d.len;
-    }
-    return null;
 }
 
 /// XML Schema's `boolean`: `true`, `false`, `1` or `0`.
@@ -234,40 +224,58 @@ pub fn isNumber(spelling: []const u8) bool {
     return jsonNumber(t, &buffer) != null;
 }
 
+const lanes = 16;
+const Lane = @Vector(lanes, u8);
+/// Where the run of ASCII that is written as it is ends, from `from`, in
+/// character data or, with `attribute`, in a quoted attribute value: a vector
+/// at a time.
+pub fn plainRun(text: []const u8, from: usize, comptime attribute: bool) usize {
+    var i = from;
+    while (i + lanes <= text.len) : (i += lanes) {
+        const v: Lane = text[i..][0..lanes].*;
+        var control = v < @as(Lane, @splat(0x20));
+        if (!attribute) control &= (v != @as(Lane, @splat('\t'))) & (v != @as(Lane, @splat('\n')));
+        var stop = control | (v >= @as(Lane, @splat(0x80))) | (v == @as(Lane, @splat('&'))) | (v == @as(Lane, @splat('<'))) | (v == @as(Lane, @splat('>')));
+        if (attribute) stop |= v == @as(Lane, @splat('"'));
+        if (std.simd.firstTrue(stop)) |n| return i + n;
+    }
+    while (i < text.len) : (i += 1) {
+        const b = text[i];
+        if (b >= 0x80 or replacement(b, attribute) != null) break;
+        if (b < 0x20 and (attribute or (b != '\t' and b != '\n'))) break;
+    }
+    return i;
+}
+/// What a byte is written as where it needs an escape.
+pub fn replacement(b: u8, comptime attribute: bool) ?[]const u8 {
+    return switch (b) {
+        '&' => "&amp;",
+        '<' => "&lt;",
+        '>' => "&gt;",
+        '\r' => "&#13;",
+        '"' => if (attribute) "&quot;" else null,
+        '\t' => if (attribute) "&#9;" else null,
+        '\n' => if (attribute) "&#10;" else null,
+        else => null,
+    };
+}
 /// What `text` is written as in character data or, with `attribute`, in a
-/// quoted attribute value: each character that needs one as its escape.
-pub fn escape(writer: *std.Io.Writer, text: []const u8, attribute: bool) std.Io.Writer.Error!void {
+/// quoted attribute value: each character that needs one as its escape, and
+/// what is between them in one piece.
+pub fn escape(writer: *std.Io.Writer, text: []const u8, comptime attribute: bool) std.Io.Writer.Error!void {
     var start: usize = 0;
-    for (text, 0..) |b, i| {
-        const replacement: []const u8 = switch (b) {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '\r' => "&#13;",
-            '"' => if (attribute) "&quot;" else continue,
-            '\t' => if (attribute) "&#9;" else continue,
-            '\n' => if (attribute) "&#10;" else continue,
-            else => continue,
-        };
-        try writer.writeAll(text[start..i]);
-        try writer.writeAll(replacement);
-        start = i + 1;
+    var i: usize = 0;
+    while (true) {
+        i = plainRun(text, i, attribute);
+        if (i == text.len) break;
+        if (replacement(text[i], attribute)) |with| {
+            try writer.writeAll(text[start..i]);
+            try writer.writeAll(with);
+            start = i + 1;
+        }
+        i += 1;
     }
     try writer.writeAll(text[start..]);
-}
-/// How many bytes `escape` writes for `text`.
-pub fn escapedLength(text: []const u8, attribute: bool) usize {
-    var n = text.len;
-    for (text) |b| n += switch (b) {
-        '&' => 4,
-        '<', '>' => 3,
-        '\r' => 4,
-        '"' => if (attribute) 5 else 0,
-        '\t' => if (attribute) 3 else 0,
-        '\n' => if (attribute) 4 else 0,
-        else => 0,
-    };
-    return n;
 }
 
 test "names, characters and numbers" {
@@ -276,9 +284,6 @@ test "names, characters and numbers" {
     try std.testing.expect(!isWholeName("1a"));
     try std.testing.expect(!isWholeName("a b"));
     try std.testing.expect(isQName("a:b") and !isQName("a:b:c") and !isQName(":a") and !isQName("a:1"));
-    try std.testing.expectEqual(@as(?usize, 1), forbidden("a\x01"));
-    try std.testing.expectEqual(@as(?usize, null), forbidden("a\tb\u{10000}"));
-    try std.testing.expectEqual(@as(?usize, 0), forbidden("\u{FFFE}"));
     var buffer: [32]u8 = undefined;
     try std.testing.expectEqualStrings("5", jsonNumber("+005", &buffer).?);
     try std.testing.expectEqualStrings("0.5", jsonNumber(".5", &buffer).?);

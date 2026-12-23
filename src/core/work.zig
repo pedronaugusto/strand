@@ -10,10 +10,13 @@ pub const Counts = struct {
     lane_searches: usize = 0,
     scalar_string_bytes: usize = 0,
     regions: usize = 0,
-    /// A YAML scalar's value put together: the pieces it was given in.
+    /// A YAML scalar's value, or a ZON string's with escapes, put together:
+    /// the pieces it was given in.
     scalar_pieces: usize = 0,
     /// Strings asked, as they are written, whether YAML has them plain.
     plain_checks: usize = 0,
+    /// Steps along an XML start tag's attributes, after they were checked.
+    attribute_steps: usize = 0,
 };
 
 threadlocal var observer: ?*Counts = null;
@@ -51,6 +54,12 @@ pub inline fn scalarPiece() void {
 pub inline fn plainCheck() void {
     if (builtin.is_test and !@inComptime()) if (observer) |counts| {
         counts.plain_checks += 1;
+    };
+}
+
+pub inline fn attributeStep() void {
+    if (builtin.is_test) if (observer) |counts| {
+        counts.attribute_steps += 1;
     };
 }
 

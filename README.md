@@ -950,6 +950,10 @@ and nonzero checks included.
   checked arithmetic, closed diagnostics text and always-on contracts.
 - [airlock](https://github.com/pedronaugusto/airlock) syncs the file under a `Writer`
   and numbers files for a `Follower`.
+- [xenoglyph](https://github.com/pedronaugusto/xenoglyph) folds the case of member names,
+  lowercases INI's keys and knows the letters of JSON5's names.
+- [almanac](https://github.com/pedronaugusto/almanac) checks CBOR's date-time text and the
+  days of TOML's months.
 - [shakedown](https://github.com/pedronaugusto/shakedown) supplies the tests' doubles:
   faulted and counted `Io` calls and allocators, and airlock's syncs through
   `airlock.testing`, its test seam. Shakedown is a dev dependency.
@@ -957,11 +961,6 @@ and nonzero checks included.
   the tests and CI. It is a dev dependency too: with [bay](https://github.com/pedronaugusto/bay),
   shakedown and preflight belong to strand's own development, and a project that
   depends on strand never sees them.
-- With `.schema = true`: [uplink](https://github.com/pedronaugusto/uplink)'s codecs
-  resolve references and check the URI formats, [spectra](https://github.com/pedronaugusto/spectra)
-  runs ECMAScript patterns in linear time, [almanac](https://github.com/pedronaugusto/almanac)
-  checks RFC 3339 dates and times, and [xenoglyph](https://github.com/pedronaugusto/xenoglyph)
-  checks IDNA2008 names.
 
 ## Testing
 

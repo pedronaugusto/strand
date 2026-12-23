@@ -702,3 +702,23 @@ test "a map's entries are allocated once, at the count its head gives" {
     try std.testing.expectEqual(n, parsed.value.map.len);
     try std.testing.expectEqual(n * @sizeOf(msgpack.Entry), parsed.requested_peak);
 }
+
+test "a sorted document of many maps allocates as its largest does" {
+    const Row = struct { zeta: u32, alpha: struct { y: u8, x: u8 }, mid: bool };
+    const rows = try gpa.alloc(Row, 1000);
+    defer gpa.free(rows);
+    for (rows, 0..) |*row, i| row.* = .{ .zeta = @intCast(i), .alpha = .{ .y = 1, .x = 2 }, .mid = i % 2 == 0 };
+    var counted: std.testing.FailingAllocator = .init(gpa, .{});
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try msgpack.write(&out.writer, @as([]const Row, rows), .{ .profile = .{ .deterministic = counted.allocator() } });
+    try std.testing.expect(counted.allocations < 50);
+    var back = try msgpack.parse([]const Row, gpa, out.written(), .{});
+    defer back.deinit();
+    try std.testing.expectEqualSlices(Row, rows, back.value);
+    // Each map's own keys are in order, inside another and out.
+    const first = out.written()[0..40];
+    const places = [_]?usize{ std.mem.find(u8, first, "mid"), std.mem.find(u8, first, "zeta"), std.mem.find(u8, first, "alpha") };
+    try std.testing.expect(places[0].? < places[1].? and places[1].? < places[2].?);
+    try std.testing.expect(std.mem.findScalar(u8, first, 'x').? < std.mem.findScalar(u8, first, 'y').?);
+}

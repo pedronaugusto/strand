@@ -43,7 +43,7 @@ pub fn deinit(self: *Self) void {
 }
 
 fn put(self: *Self, data: []const u8, c: *core.Context) Error!void {
-    if (self.held) |*stack| if (stack.sink()) |h| return stack.append(h, data, c);
+    if (self.held) |*stack| if (stack.holds()) return stack.append(data, c);
     try c.output(data.len);
     try self.writer.writeAll(data);
 }
@@ -128,9 +128,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
 }
 pub fn end(self: *Self, c: *core.Context) Error!void {
     const stack = &(self.held orelse return);
-    var entries = (try stack.close(if (self.profile == .length_first) .length_first else .bytewise, c)) orelse return;
-    defer entries.deinit();
-    while (entries.next()) |entry| try self.put(entry, c);
+    if (try stack.close(if (self.profile == .length_first) .length_first else .bytewise, c)) |entries| try self.put(entries, c);
 }
 pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
     c.input(payload.len) catch |err| return encodeError(err);

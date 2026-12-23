@@ -748,7 +748,8 @@ the shortest length header, fixext for 1, 2, 4, 8 and 16 bytes of extension data
 float is compared by its bits, so a negative zero, an infinity and a NaN's payload
 survive; a typed `f32` is float 32. A tag given to the encoder sets the extension type
 of the bytes written next; anything else after it is refused. The deterministic
-profile is strand's own: MessagePack defines none. It holds each map on the allocator it carries until it closes
+profile is strand's own: MessagePack defines none. It holds each map on the allocator it
+carries until it closes, in storage the next map takes over,
 and writes its entries sorted by their encoded keys, bytewise, refusing a key given
 twice, with the shared map-sorting kernel CBOR's deterministic profiles use
 (`src/binary/sorted.zig`). That kernel is the only code the two binary formats share:

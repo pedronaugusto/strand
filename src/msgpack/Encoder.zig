@@ -42,7 +42,7 @@ pub fn deinit(self: *Self) void {
 }
 
 fn put(self: *Self, data: []const u8, c: *core.Context) Error!void {
-    if (self.held) |*stack| if (stack.sink()) |h| return stack.append(h, data, c);
+    if (self.held) |*stack| if (stack.holds()) return stack.append(data, c);
     try c.output(data.len);
     try self.writer.writeAll(data);
 }
@@ -129,9 +129,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
 pub fn end(self: *Self, c: *core.Context) Error!void {
     if (self.ext_type != null) return error.UnsupportedValue;
     const stack = &(self.held orelse return);
-    var entries = (try stack.close(.bytewise, c)) orelse return;
-    defer entries.deinit();
-    while (entries.next()) |entry| try self.put(entry, c);
+    if (try stack.close(.bytewise, c)) |entries| try self.put(entries, c);
 }
 /// After the value: a tag left without its data is refused.
 pub fn finish(self: *Self) Error!void {

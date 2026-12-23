@@ -15,117 +15,120 @@ pub const Order = enum {
     length_first,
 };
 
-/// A map being held: its encoded entries, back to back, and where each
-/// entry's key and value start.
-pub const Held = struct {
-    bytes: std.ArrayList(u8) = .empty,
-    entries: std.ArrayList(Entry) = .empty,
+/// Where an entry's key and value start and the value ends, in the bytes held.
+const Entry = struct { key: usize, value: usize, end: usize = 0 };
+/// A map being held: where its part of the bytes and of the entries starts.
+const Map = struct {
+    from: usize,
+    first: usize,
     /// Whether the next item written is a key.
     key_next: bool = true,
     /// Where the item after a prefix that belongs to it (a CBOR tag) starts.
     prefix_start: ?usize = null,
-    pub const Entry = struct { key: usize, value: usize, end: usize = 0 };
 };
 /// A container: a map held for sorting, or anything else, written where it stands.
-const Frame = struct { held: ?Held = null };
+const Frame = struct { map: ?Map = null };
 
 pub const Error = error{ OutOfMemory, OutputLimit, DuplicateField, WorkLimit, CustomRejected };
 
-/// The containers open, innermost last.
+/// The containers open, innermost last. The maps held share their storage, each one's part
+/// after that of the map around it, and the next map takes it over: a document of many maps
+/// allocates as its largest does.
 pub const Stack = struct {
     allocator: std.mem.Allocator,
     frames: std.ArrayList(Frame) = .empty,
+    /// How many of the frames are maps.
+    maps: usize = 0,
+    /// The encoded entries of the maps held, back to back.
+    bytes: std.ArrayList(u8) = .empty,
+    entries: std.ArrayList(Entry) = .empty,
+    /// The entries of the map closed last, in their order.
+    ordered: std.ArrayList(u8) = .empty,
 
     pub fn deinit(self: *Stack) void {
-        for (self.frames.items) |*f| if (f.held) |*h| free(h, self.allocator);
         self.frames.deinit(self.allocator);
+        self.bytes.deinit(self.allocator);
+        self.entries.deinit(self.allocator);
+        self.ordered.deinit(self.allocator);
         self.* = undefined;
     }
-    /// The innermost map held, if any: everything inside it is written there.
-    pub fn sink(self: *Stack) ?*Held {
-        var i = self.frames.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (self.frames.items[i].held) |*h| return h;
-        }
-        return null;
+    /// Whether a map is held: everything inside it is written to `append`.
+    pub fn holds(self: *const Stack) bool {
+        return self.maps != 0;
     }
     /// Appends `data` to the innermost map held. A map's bytes are all
-    /// written in the end: a map that holds more than the output left is
-    /// refused while it is held.
-    pub fn append(self: *Stack, held: *Held, data: []const u8, c: *const core.Context) Error!void {
-        if (data.len > c.output_budget.remaining() -| held.bytes.items.len) return error.OutputLimit;
-        try held.bytes.appendSlice(self.allocator, data);
+    /// written in the end: maps that hold more than the output left are
+    /// refused while they are held.
+    pub fn append(self: *Stack, data: []const u8, c: *const core.Context) Error!void {
+        if (data.len > c.output_budget.remaining() -| self.bytes.items.len) return error.OutputLimit;
+        try self.bytes.appendSlice(self.allocator, data);
+    }
+    /// The map on top, if the innermost container is one.
+    fn top(self: *Stack) ?*Map {
+        if (self.frames.items.len == 0) return null;
+        return if (self.frames.items[self.frames.items.len - 1].map) |*m| m else null;
     }
     /// Before an item: in a held map, where its entry's key or value starts.
     pub fn item(self: *Stack) Error!void {
-        if (self.frames.items.len == 0) return;
-        const h = &(self.frames.items[self.frames.items.len - 1].held orelse return);
-        const at = h.prefix_start orelse h.bytes.items.len;
-        h.prefix_start = null;
-        if (h.key_next) {
-            try h.entries.append(self.allocator, .{ .key = at, .value = at });
-        } else h.entries.items[h.entries.items.len - 1].value = at;
-        h.key_next = !h.key_next;
+        const m = self.top() orelse return;
+        const at = m.prefix_start orelse self.bytes.items.len;
+        m.prefix_start = null;
+        if (m.key_next) {
+            try self.entries.append(self.allocator, .{ .key = at, .value = at });
+        } else self.entries.items[self.entries.items.len - 1].value = at;
+        m.key_next = !m.key_next;
     }
     /// Before a prefix that is part of the item after it, such as a tag: the
     /// item's entry starts here.
     pub fn prefix(self: *Stack) void {
-        if (self.frames.items.len == 0) return;
-        const h = &(self.frames.items[self.frames.items.len - 1].held orelse return);
-        if (h.prefix_start == null) h.prefix_start = h.bytes.items.len;
+        const m = self.top() orelse return;
+        if (m.prefix_start == null) m.prefix_start = self.bytes.items.len;
     }
     /// A container opened: a map is held until it closes.
     pub fn open(self: *Stack, map: bool) Error!void {
-        try self.frames.append(self.allocator, .{ .held = if (map) .{} else null });
+        if (!map) return self.frames.append(self.allocator, .{});
+        // What the last map outside every other held has been written.
+        if (self.maps == 0) self.bytes.clearRetainingCapacity();
+        try self.frames.append(self.allocator, .{ .map = .{ .from = self.bytes.items.len, .first = self.entries.items.len } });
+        self.maps += 1;
     }
-    /// The container closed. For a held map, its entries sorted, which the
-    /// caller writes in order through `Sorted.next` and then frees.
-    pub fn close(self: *Stack, order: Order, c: *core.Context) Error!?Sorted {
+    /// The container closed. A map's entries are put in their order: where
+    /// they stand if it is inside another, and otherwise handed over, for the
+    /// caller to write before anything else is.
+    pub fn close(self: *Stack, order: Order, c: *core.Context) Error!?[]const u8 {
         const f = self.frames.pop() orelse return error.CustomRejected;
-        var h = f.held orelse return null;
-        errdefer free(&h, self.allocator);
-        const all = h.bytes.items;
-        const entries = h.entries.items;
+        const m = f.map orelse return null;
+        self.maps -= 1;
+        const all = self.bytes.items;
+        const entries = self.entries.items[m.first..];
+        defer self.entries.shrinkRetainingCapacity(m.first);
         for (entries, 0..) |*e, i| e.end = if (i + 1 < entries.len) entries[i + 1].key else all.len;
         const Compare = struct {
             bytes: []const u8,
             length_first: bool,
-            fn less(o: @This(), x: Held.Entry, y: Held.Entry) bool {
+            fn less(o: @This(), x: Entry, y: Entry) bool {
                 const kx = o.bytes[x.key..x.value];
                 const ky = o.bytes[y.key..y.value];
                 if (o.length_first and kx.len != ky.len) return kx.len < ky.len;
                 return std.mem.order(u8, kx, ky) == .lt;
             }
         };
-        try c.chargeWork(all.len + entries.len * 8);
-        std.mem.sort(Held.Entry, entries, Compare{ .bytes = all, .length_first = order == .length_first }, Compare.less);
+        const part = all[m.from..];
+        try c.chargeWork(part.len + entries.len * 8);
+        std.mem.sort(Entry, entries, Compare{ .bytes = all, .length_first = order == .length_first }, Compare.less);
+        var moved = false;
         for (entries[@min(1, entries.len)..], 0..) |e, i| {
             const prior = entries[i];
             if (std.mem.eql(u8, all[prior.key..prior.value], all[e.key..e.value])) return error.DuplicateField;
+            if (prior.key > e.key) moved = true;
         }
-        return .{ .held = h, .allocator = self.allocator };
+        // Entries written in their order are where they belong.
+        if (!moved) return if (self.maps == 0) part else null;
+        self.ordered.clearRetainingCapacity();
+        try self.ordered.ensureTotalCapacity(self.allocator, part.len);
+        for (entries) |e| self.ordered.appendSliceAssumeCapacity(all[e.key..e.end]);
+        if (self.maps == 0) return self.ordered.items;
+        @memcpy(part, self.ordered.items);
+        return null;
     }
 };
-
-/// A closed map's entries in their order.
-pub const Sorted = struct {
-    held: Held,
-    allocator: std.mem.Allocator,
-    at: usize = 0,
-    /// The next entry's bytes, key and value.
-    pub fn next(self: *Sorted) ?[]const u8 {
-        if (self.at == self.held.entries.items.len) return null;
-        const e = self.held.entries.items[self.at];
-        self.at += 1;
-        return self.held.bytes.items[e.key..e.end];
-    }
-    pub fn deinit(self: *Sorted) void {
-        free(&self.held, self.allocator);
-    }
-};
-
-fn free(h: *Held, allocator: std.mem.Allocator) void {
-    h.bytes.deinit(allocator);
-    h.entries.deinit(allocator);
-}

@@ -109,6 +109,25 @@ pub fn segments(name: []const u8) usize {
     return 1 + std.mem.countScalar(u8, name, '[');
 }
 
+/// A valid name's segments, first to last.
+pub fn segmentsOf(name: []const u8) Segments {
+    return .{ .rest = name };
+}
+pub const Segments = struct {
+    rest: ?[]const u8,
+
+    pub fn next(names: *Segments) ?[]const u8 {
+        const rest = names.rest orelse return null;
+        // The first segment runs to a bracket, one after it lies in its own.
+        const bracketed = rest.len != 0 and rest[0] == '[';
+        const from = @intFromBool(bracketed);
+        const end = std.mem.findScalarPos(u8, rest, from, if (bracketed) ']' else '[') orelse rest.len;
+        const left = rest[@min(rest.len, end + from)..];
+        names.rest = if (left.len == 0) null else left;
+        return rest[from..end];
+    }
+};
+
 /// The bytes of a valid name that hold its first `n` segments (`n` at least
 /// one), the brackets included: `a[b]` of `a[b][c]` for two.
 pub fn prefixLength(name: []const u8, n: usize) usize {
@@ -151,6 +170,9 @@ test "bracketed names" {
     try std.testing.expect(!validName("a[b]c"));
     try std.testing.expect(!validName("a[[b]]"));
     try std.testing.expectEqual(3, segments("a[b][]"));
+    var names = segmentsOf("ab[c][][de]");
+    for ([_][]const u8{ "ab", "c", "", "de" }) |name| try std.testing.expectEqualStrings(name, names.next().?);
+    try std.testing.expectEqual(null, names.next());
     try std.testing.expectEqualStrings("a[b]", "a[b][]"[0..prefixLength("a[b][]", 2)]);
     try std.testing.expectEqualStrings("b", segment("a[b][]", 1));
     try std.testing.expectEqualStrings("", segment("a[b][]", 2));

@@ -650,9 +650,11 @@ The decoder reads the pairs once into the operation's arena and then presents th
 as the tree the paths make, as the type asks. A record's members are the pairs under
 its path, wherever they stand in the list, its key the next segment; a member asked
 for as a record opens a frame for that path, one asked for as a sequence collects the
-pairs at that path (`tag=a`) and with `[]` after it (`tag[]=a`). A frame scans the
-pairs from the first one that opened it and takes each pair once, charging its work,
-so a form's cost is bounded by the work limit even when its pairs interleave. A name
+pairs at that path (`tag=a`) and with `[]` after it (`tag[]=a`). The
+first such frame links every pair to the next one under each of its paths, found by
+their hashes and charged as work, and a frame goes along the links of its own path from
+the pair that opened it, taking each once: a form costs what its names and values
+measure, however many groups it has and however their pairs interleave. A name
 repeated where one value belongs is a second key in its record, which the core's
 duplicate policy refuses by default. Values are text, validated as UTF-8, unless the
 type asks for bytes, a number (a lexeme in JSON's grammar, converted by JSON's exact

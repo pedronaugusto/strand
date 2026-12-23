@@ -175,9 +175,9 @@ test "limits hold on forms" {
     try std.testing.expectError(error.DepthLimit, form.parse(Account, gpa, "id=1&user[name]=a&user[address][city]=b", .{ .limits = .{ .depth = 2 } }));
 }
 
-test "the pairs a record passes over are work, whoever took them" {
+test "a record or a sequence is read from its own pairs, however many others there are" {
     const Form = struct { a: []const u16, b: core.Pairs([]const u8, struct { x: u8 }) };
-    // `a` takes all its pairs first; each record of `b` then passes over them to its end.
+    // Each record of `b` lies among the pairs of `a`, which it does not look at.
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
     try body.writer.writeAll("a=1");
@@ -187,7 +187,42 @@ test "the pairs a record passes over are work, whoever took them" {
     defer parsed.deinit();
     try std.testing.expectEqual(10_001, parsed.value.a.len);
     try std.testing.expectEqual(100, parsed.value.b.items.len);
-    try std.testing.expectError(error.WorkLimit, form.parse(Form, gpa, body.written(), .{ .limits = .{ .work = 1 << 19 } }));
+    try std.testing.expect(parsed.work_used < 8 * body.written().len);
+}
+
+test "a form of twice the groups is twice the work" {
+    const Groups = core.Pairs([]const u8, struct { x: []const u32, y: u32 });
+    var work: [2]usize = undefined;
+    for ([_]usize{ 2000, 4000 }, &work) |groups, *used| {
+        var body: std.Io.Writer.Allocating = .init(gpa);
+        defer body.deinit();
+        // Each group's pairs stand far apart, among all the others'.
+        for (0..groups) |i| try body.writer.print("{s}g{d:0>4}[x]={d}", .{ if (i == 0) "" else "&", i, i });
+        for (0..groups) |i| try body.writer.print("&g{d:0>4}[y]={d}", .{ i, i });
+        for (0..groups) |i| try body.writer.print("&g{d:0>4}[x][]={d}", .{ i, i + 1 });
+        var parsed = try form.parse(Groups, gpa, body.written(), .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(groups, parsed.value.items.len);
+        for (parsed.value.items, 0..) |item, i| {
+            try std.testing.expectEqual(i, item.value.y);
+            try std.testing.expectEqualSlices(u32, &.{ @intCast(i), @intCast(i + 1) }, item.value.x);
+        }
+        used.* = parsed.work_used;
+    }
+    try std.testing.expect(work[1] < 2 * work[0] + work[0] / 4);
+}
+
+test "what a group's pairs may not be is refused, wherever they stand" {
+    const Rows = struct { a: []const u8 = &.{}, b: struct { c: u8 = 0 } = .{} };
+    const Tagged = struct { a: []const u16 = &.{}, b: struct { c: u8 = 0 } = .{} };
+    // Something under a sequence's path that is no element of it.
+    try std.testing.expectError(error.UnexpectedType, form.parse(Tagged, gpa, "a=1&b[c]=2&a[x]=3", .{}));
+    try std.testing.expectError(error.UnexpectedType, form.parse(Tagged, gpa, "a[]=1&b[c]=2&a[][x]=3", .{}));
+    // A value where the record's members are, and a member given twice.
+    try std.testing.expectError(error.DuplicateField, form.parse(Rows, gpa, "b[c]=2&a=x&b=3", .{}));
+    try std.testing.expectError(error.DuplicateField, form.parse(Rows, gpa, "b[c]=2&a=x&b[c]=3", .{}));
+    // A name that only begins as a group's does is another.
+    try std.testing.expectError(error.UnknownField, form.parse(Rows, gpa, "b[c]=2&bc=3", .{}));
 }
 
 const shakedown = @import("shakedown");

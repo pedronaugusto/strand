@@ -6,8 +6,9 @@
 //! for something else: a number in JSON's spelling, `true` or `false`, the
 //! raw bytes.
 //!
-//! The pairs are read once into the operation's arena; a record or sequence
-//! is then read by scanning them for its path, each pair taken once. A name
+//! The pairs are read once into the operation's arena, and those that share a
+//! path are linked in input order; a record or sequence is then read by going
+//! through its own, each pair taken once. A name
 //! repeated where one value belongs is a duplicate field, which the core
 //! refuses unless told otherwise.
 const std = @import("std");
@@ -15,6 +16,7 @@ const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
 const text = @import("text.zig");
 const numbers = @import("../json/number.zig");
+const key_index = @import("../core/key_index.zig");
 pub const Format = enum { urlencoded };
 pub const Error = core.DecodeError;
 pub const capabilities: core.Capabilities = .{
@@ -48,16 +50,16 @@ const Pair = struct {
     at: usize,
     /// How many segments the name's path has.
     depth: usize,
+    /// Where its links to later pairs start; see `linked`.
+    steps: usize = 0,
     taken: bool = false,
 };
 const Kind = enum { record, sequence };
 const Frame = struct {
     kind: Kind,
-    /// The path the frame reads: the first `depth` segments of the name of
-    /// pair `path`. The root's depth is zero.
-    path: usize,
+    /// How many segments the path the frame reads has. The root's has none.
     depth: usize,
-    /// Where the next member is looked for.
+    /// The pair of that path the next member is looked for from.
     cursor: usize,
     /// A record's member whose key was read, and whose value is next.
     member: ?usize = null,
@@ -65,6 +67,7 @@ const Frame = struct {
 
 input: []const u8,
 pairs: ?[]Pair,
+later: ?[]const u32,
 frames: std.ArrayList(Frame),
 allocator: std.mem.Allocator,
 root_done: bool,
@@ -74,7 +77,7 @@ const Self = @This();
 
 /// Starts `self` over `bytes`, which the caller has charged to `c.input`.
 pub fn init(self: *Self, c: *core.Context, bytes: []const u8) void {
-    self.* = .{ .input = bytes, .pairs = null, .frames = .empty, .allocator = c.allocator(), .root_done = false, .current = 0 };
+    self.* = .{ .input = bytes, .pairs = null, .later = null, .frames = .empty, .allocator = c.allocator(), .root_done = false, .current = 0 };
 }
 pub fn deinit(self: *Self) void {
     self.frames.deinit(self.allocator);
@@ -146,65 +149,136 @@ fn frame(self: *Self) *Frame {
     return &self.frames.items[self.frames.items.len - 1];
 }
 
-const Relation = enum { none, at, under };
-/// Where pair `i` stands to the frame's path: its name is the path (`at`),
-/// begins with it and goes on (`under`), or neither.
-fn relation(pairs: []const Pair, f: Frame, i: usize) struct { relation: Relation, work: usize } {
-    const p = pairs[i];
-    if (f.depth == 0) return .{ .relation = .under, .work = 0 };
-    if (p.depth < f.depth) return .{ .relation = .none, .work = 0 };
-    const owner = pairs[f.path].name;
-    const length = text.prefixLength(owner, f.depth);
-    if (p.name.len < length or !std.mem.eql(u8, p.name[0..length], owner[0..length])) return .{ .relation = .none, .work = length };
-    if (p.name.len == length) return .{ .relation = .at, .work = length };
-    return .{ .relation = if (p.name[length] == '[') .under else .none, .work = length };
+/// The pairs that share a path, linked: `later[p.steps + n]` is the pair after
+/// `p` whose name begins with the first `n + 1` segments of `p`'s, or
+/// `key_index.none`. Found once, when the first record or sequence inside the
+/// root is read, so each is then read by going through its own pairs. A form
+/// of plain names never asks for them.
+fn linked(self: *Self, c: *core.Context) Error![]const u32 {
+    if (self.later) |later| return later;
+    const pairs = self.pairs.?;
+    if (pairs.len >= key_index.none) return error.ItemLimit;
+    var steps: usize = 0;
+    for (pairs) |*p| {
+        p.steps = steps;
+        // No frame is deeper than the depth limit lets one be.
+        steps += @min(p.depth, c.limits.depth);
+    }
+    const later = c.alloc(u32, steps) catch |err| return failure(c, err);
+    @memset(later, key_index.none);
+    var paths: Paths = .{ .c = c };
+    defer paths.nodes.deinit(self.allocator);
+    for (pairs, 0..) |p, i| {
+        var parent: u32 = key_index.none;
+        var names = text.segmentsOf(p.name);
+        for (0..@min(p.depth, c.limits.depth)) |n| {
+            const name = names.next().?;
+            const last: u32 = @intCast(i); // safe: below `key_index.none`, checked above
+            const at = paths.at(self.allocator, parent, name, last) catch |err| return switch (err) {
+                error.WorkLimit => error.WorkLimit,
+                error.ItemLimit => error.ItemLimit,
+                error.OutOfMemory => failure(c, err),
+            };
+            const node = &paths.nodes.items[at];
+            if (node.last != last) {
+                later[pairs[node.last].steps + n] = last;
+                node.last = last;
+            }
+            parent = at;
+        }
+    }
+    self.later = later;
+    return later;
 }
 
-/// Whether pair `i` is a member of the frame: a record's members lie under
-/// its path; a sequence's elements are `path=value` and `path[]=value`.
-fn member(pairs: []const Pair, f: Frame, i: usize) error{UnexpectedType}!struct { member: bool, work: usize } {
-    const r = relation(pairs, f, i);
-    const p = pairs[i];
-    const is_member = switch (f.kind) {
-        .record => r.relation == .under,
-        .sequence => switch (r.relation) {
-            .none => false,
-            .at => true,
-            // Anything deeper (`path[x]`, `path[][x]`) is no element.
-            .under => if (p.depth == f.depth + 1 and text.segment(p.name, f.depth).len == 0) true else return error.UnexpectedType,
-        },
+/// Every path the names have, found by the path before it and its last segment.
+const Paths = struct {
+    c: *core.Context,
+    nodes: std.ArrayList(Node) = .empty,
+
+    const Node = struct {
+        link: key_index.Link,
+        parent: u32,
+        name: []const u8,
+        /// The last pair met whose name begins with the path.
+        last: u32,
     };
-    return .{ .member = is_member, .work = r.work };
+    const Sought = struct {
+        paths: *const Paths,
+        parent: u32,
+        name: []const u8,
+
+        pub fn link(sought: Sought, i: u32) key_index.Link {
+            return sought.paths.nodes.items[i].link;
+        }
+        pub fn same(sought: Sought, i: u32) error{WorkLimit}!bool {
+            const node = &sought.paths.nodes.items[i];
+            try sought.paths.c.chargeWork(@min(node.name.len, sought.name.len) + 1);
+            return node.parent == sought.parent and std.mem.eql(u8, node.name, sought.name);
+        }
+    };
+
+    /// The path `name` under `parent`, held from here on with pair `last` when it is new.
+    fn at(paths: *Paths, allocator: std.mem.Allocator, parent: u32, name: []const u8, last: u32) error{ WorkLimit, ItemLimit, OutOfMemory }!u32 {
+        try paths.c.chargeWork(name.len + 1);
+        const hash = std.hash.Wyhash.hash(parent, name);
+        const i = std.math.cast(u32, paths.nodes.items.len) orelse return error.ItemLimit;
+        if (i == key_index.none) return error.ItemLimit;
+        const node: Node = .{ .link = .{ .hash = hash }, .parent = parent, .name = name, .last = last };
+        if (i == 0) {
+            try paths.nodes.append(allocator, node);
+            return i;
+        }
+        const sought: Sought = .{ .paths = paths, .parent = parent, .name = name };
+        switch (try key_index.find(sought, 0, hash)) {
+            .found => |held| return held,
+            .free => |place| {
+                try paths.nodes.append(allocator, node);
+                paths.nodes.items[place.at].link.below[place.side] = i;
+                return i;
+            },
+        }
+    }
+};
+
+/// The pair after `i` among the frame's, or the number of pairs.
+fn after(self: *const Self, f: Frame, i: usize) usize {
+    const pairs = self.pairs.?;
+    if (f.depth == 0) return i + 1;
+    const later = self.later.?[pairs[i].steps + f.depth - 1];
+    return if (later == key_index.none) pairs.len else later;
 }
 
-/// The next pair the frame takes, from its cursor, or null. Every pair passed
-/// over is charged for, one another frame took among them.
-fn nextMember(self: *Self, c: *core.Context) Error!?usize {
+/// Whether pair `p`, one of the frame's, is a member of it: a record's members
+/// lie under its path; a sequence's elements are `path=value` and `path[]=value`.
+fn isMember(f: Frame, p: Pair) error{UnexpectedType}!bool {
+    return switch (f.kind) {
+        .record => p.depth > f.depth,
+        // Anything deeper (`path[x]`, `path[][x]`) is no element.
+        .sequence => if (p.depth == f.depth or (p.depth == f.depth + 1 and std.mem.endsWith(u8, p.name, "[]"))) true else error.UnexpectedType,
+    };
+}
+
+/// The next pair the frame takes, from its cursor, which moves to it, or null.
+/// So each pair is passed over once in every record and sequence it lies in,
+/// which `load` and `linked` charged for.
+fn nextMember(self: *Self) Error!?usize {
     const pairs = self.pairs.?;
     const f = self.frame();
-    while (f.cursor < pairs.len) : (f.cursor += 1) {
-        try c.chargeWork(1);
-        if (pairs[f.cursor].taken) continue;
-        self.current = pairs[f.cursor].at;
-        const m = try member(pairs, f.*, f.cursor);
-        try c.chargeWork(m.work);
-        if (m.member) return f.cursor;
+    while (f.cursor < pairs.len) : (f.cursor = self.after(f.*, f.cursor)) {
+        const p = pairs[f.cursor];
+        if (p.taken) continue;
+        self.current = p.at;
+        if (try isMember(f.*, p)) return f.cursor;
     }
     return null;
 }
 
-/// Whether the record or sequence being read has no more members. The pairs
-/// looked at are the ones the `next` after it passes over and charges for.
+/// Whether the record or sequence being read has no more members.
 pub fn atEnd(self: *Self) Error!bool {
     if (self.frames.items.len == 0) return false;
-    const f = self.frame();
-    if (f.member != null) return false;
-    const pairs = self.pairs.?;
-    for (pairs[f.cursor..], f.cursor..) |p, i| {
-        if (p.taken) continue;
-        if ((try member(pairs, f.*, i)).member) return false;
-    }
-    return true;
+    if (self.frame().member != null) return false;
+    return try self.nextMember() == null;
 }
 
 pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
@@ -216,23 +290,22 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
             else => return error.UnexpectedType,
         }
         self.root_done = true;
-        try self.push(c, .{ .kind = .record, .path = 0, .depth = 0, .cursor = 0 });
+        try self.push(c, .{ .kind = .record, .depth = 0, .cursor = 0 });
         return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record } };
     }
     const f = self.frame();
     switch (f.kind) {
         .sequence => {
-            const i = try self.nextMember(c) orelse return self.pop();
-            f.cursor = i + 1;
+            const i = try self.nextMember() orelse return self.pop();
+            f.cursor = self.after(f.*, i);
             return self.value(c, i, request);
         },
         .record => if (f.member) |i| {
             f.member = null;
-            f.cursor = i + 1;
+            f.cursor = self.after(f.*, i);
             return self.memberValue(c, i, request);
         } else {
-            const i = try self.nextMember(c) orelse return self.pop();
-            self.current = pairs[i].at;
+            const i = try self.nextMember() orelse return self.pop();
             const key = text.segment(pairs[i].name, f.depth);
             // A record's members are named; `[]` belongs to a sequence.
             if (key.len == 0) return error.UnexpectedType;
@@ -248,18 +321,18 @@ fn memberValue(self: *Self, c: *core.Context, i: usize, request: core.Request) E
     const depth = self.frame().depth + 1;
     switch (request.expected) {
         .sequence, .tuple => {
-            try self.push(c, .{ .kind = .sequence, .path = i, .depth = depth, .cursor = i });
+            try self.push(c, .{ .kind = .sequence, .depth = depth, .cursor = i });
             return .{ .begin = .{ .kind = .sequence } };
         },
         .record, .map, .variant => {
             if (pairs[i].depth == depth) return error.UnexpectedType;
-            try self.push(c, .{ .kind = .record, .path = i, .depth = depth, .cursor = i });
+            try self.push(c, .{ .kind = .record, .depth = depth, .cursor = i });
             return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record } };
         },
         // An ignored member is whatever its pairs make it.
         .unknown => if (pairs[i].depth > depth) {
             const elements = text.segment(pairs[i].name, depth).len == 0;
-            try self.push(c, .{ .kind = if (elements) .sequence else .record, .path = i, .depth = depth, .cursor = i });
+            try self.push(c, .{ .kind = if (elements) .sequence else .record, .depth = depth, .cursor = i });
             return .{ .begin = .{ .kind = if (elements) .sequence else .record } };
         },
         else => {},
@@ -297,6 +370,7 @@ fn value(self: *Self, c: *core.Context, i: usize, request: core.Request) Error!c
 
 fn push(self: *Self, c: *core.Context, f: Frame) Error!void {
     if (self.frames.items.len >= c.limits.depth) return error.DepthLimit;
+    if (f.depth != 0) _ = try self.linked(c);
     self.frames.append(self.allocator, f) catch |err| return failure(c, err);
 }
 fn pop(self: *Self) core.Event {

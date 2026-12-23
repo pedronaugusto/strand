@@ -18,6 +18,7 @@
 const control_module = @import("../json/control.zig");
 const core = @import("../core.zig");
 const json = @import("../json/api.zig");
+const work = @import("../core/work.zig");
 
 const std = @import("std");
 const limit = @import("../core/limit.zig");
@@ -151,6 +152,50 @@ const shared = struct {
     } || std.Io.Cancelable;
 };
 
+/// Bytes put together from the last to the first: held at the high end of
+/// `bytes`, so that what comes before them goes in below, and they are moved
+/// once each time the room doubles.
+const Window = struct {
+    bytes: []u8 = &.{},
+    start: usize = 0,
+    end: usize = 0,
+
+    fn deinit(w: *Window, gpa: Allocator) void {
+        gpa.free(w.bytes);
+        w.* = undefined;
+    }
+    fn held(w: *const Window) []u8 {
+        return w.bytes[w.start..w.end];
+    }
+    fn clear(w: *Window) void {
+        w.start = w.bytes.len;
+        w.end = w.bytes.len;
+    }
+    /// Room for `n` bytes right before those held, which `grow` then takes
+    /// in; no more than `most` is asked for ahead of need.
+    fn before(w: *Window, gpa: Allocator, n: usize, most: usize) error{OutOfMemory}![]u8 {
+        if (w.start < n) {
+            const kept = w.held();
+            const needed = std.math.add(usize, kept.len, n) catch return error.OutOfMemory;
+            if (needed <= w.bytes.len) {
+                @memmove(w.bytes[w.bytes.len - kept.len ..], kept);
+            } else {
+                const grown = try gpa.alloc(u8, @max(needed, @min(w.bytes.len *| 2, most)));
+                @memcpy(grown[grown.len - kept.len ..], kept);
+                gpa.free(w.bytes);
+                w.bytes = grown;
+            }
+            work.tail(kept.len);
+            w.start = w.bytes.len - kept.len;
+            w.end = w.bytes.len;
+        }
+        return w.bytes[w.start - n .. w.start];
+    }
+    fn grow(w: *Window, n: usize) void {
+        w.start -= n;
+    }
+};
+
 /// A stream of `T` read from the end of a seekable file towards its start.
 ///
 /// The reverse of `Reader`, and its mirror image in every way that matters:
@@ -186,17 +231,15 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
 
         /// Private: The allocator behind `buf` and `arena`.
         gpa: Allocator,
-        /// Private: File bytes `[lo, lo + buf.items.len)`. The lines not yet
-        /// returned end at `lo + end`; what is past `end` has been handed out
-        /// already and is what the next `prev` overwrites.
-        buf: std.ArrayList(u8) = .empty,
+        /// Private: The file's bytes from `lo`, up to where the lines not yet
+        /// returned end; what is past them has been handed out already and is
+        /// what the next `prev` overwrites.
+        buf: Window = .{},
         /// Private: The bounded suffix of a separated physical line. The
         /// block buffer is reused while its torn prefix is scanned and dropped.
-        record: std.ArrayList(u8) = .empty,
+        record: Window = .{},
         /// Private: See `buf`.
         lo: u64 = 0,
-        /// Private: See `buf`.
-        end: usize = 0,
         /// Private: Set when the line beginning at offset 0 has been
         /// returned: there is nothing before it.
         exhausted: bool = false,
@@ -242,7 +285,6 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                 .gpa = gpa,
                 .arena = .init(gpa),
                 .lo = size,
-                .end = 0,
                 // A file ending in a newline does not end in an empty line:
                 // that byte is the terminator of the last line, not a line of
                 // its own. An empty file has no lines at all.
@@ -298,8 +340,8 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// Ownership: the bytes borrow the reader's block buffer, and the
         /// next `prev` or `prevRaw` takes them back.
         pub fn prevRaw(self: *Self) NextError!?strand.RawLine {
-            aegis.assert.invariant(self.end <= self.buf.items.len, "the window ends inside the buffer");
-            defer aegis.assert.invariant(self.end <= self.buf.items.len, "the window ends inside the buffer");
+            aegis.assert.invariant(self.buf.start <= self.buf.end and self.buf.end <= self.buf.bytes.len, "the window is inside the buffer");
+            defer aegis.assert.invariant(self.buf.start <= self.buf.end and self.buf.end <= self.buf.bytes.len, "the window is inside the buffer");
             while (true) {
                 var raw = if (self.options.record_separator)
                     (self.prevSeparated() catch |err| switch (err) {
@@ -389,7 +431,7 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// prefix with no separator cannot.
         fn prevSeparated(self: *Self) NextError!?[]const u8 {
             while (!self.exhausted) {
-                self.record.clearRetainingCapacity();
+                self.record.clear();
                 var suffix_bytes: u64 = 0;
                 var payload_bytes: ?u64 = null;
                 var separator_offset: u64 = 0;
@@ -402,10 +444,11 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                 var torn: u64 = 0;
                 var prefix_torn = false;
                 while (true) {
-                    if (self.end == 0 and self.lo > 0) try self.fillBefore();
-                    const newline = lastNewline(self.buf.items[0..self.end]);
+                    if (self.buf.held().len == 0 and self.lo > 0) try self.fillBefore();
+                    const window = self.buf.held();
+                    const newline = lastNewline(window);
                     const start = if (newline) |at| at + 1 else 0;
-                    const chunk = self.buf.items[start..self.end];
+                    const chunk = window[start..];
                     const chunk_offset = self.lo + start;
                     if (suffix_bytes == 0 and chunk.len != 0)
                         trailing_cr = self.options.crlf and chunk[chunk.len - 1] == '\r';
@@ -439,18 +482,14 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     // At most the bound plus the possible CR is retained.
                     // Once that suffix is full, all earlier bytes are only
                     // scanned; they cannot be part of an accepted payload.
-                    const room = limit.withOne(self.options.max_line_bytes) - self.record.items.len;
-                    const take = @min(room, chunk.len);
+                    const most = limit.withOne(self.options.max_line_bytes);
+                    const take = @min(most - self.record.held().len, chunk.len);
                     if (take != 0) {
-                        const kept = self.record.items.len;
-                        const capacity = @min(limit.withOne(self.options.max_line_bytes), @max(kept + take, self.record.capacity *| 2));
-                        try self.record.ensureTotalCapacityPrecise(self.gpa, capacity);
-                        self.record.items.len = kept + take;
-                        @memmove(self.record.items[take..], self.record.items[0..kept]);
-                        @memcpy(self.record.items[0..take], chunk[chunk.len - take ..]);
+                        @memcpy(try self.record.before(self.gpa, take, most), chunk[chunk.len - take ..]);
+                        self.record.grow(take);
                     }
                     suffix_bytes += chunk.len;
-                    self.end = if (newline) |at| at else 0;
+                    self.buf.end = self.buf.start + (newline orelse 0);
                     if (newline != null or self.lo == 0) {
                         self.exhausted = newline == null;
                         self.number += 1;
@@ -474,7 +513,8 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     return error.LineTooLong;
                 }
                 const physical: usize = @intCast(length + @intFromBool(trailing_cr));
-                return self.record.items[self.record.items.len - physical ..];
+                const record = self.record.held();
+                return record[record.len - physical ..];
             }
             return null;
         }
@@ -484,33 +524,34 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         fn prevPhysical(self: *Self) NextError!?[]const u8 {
             if (self.exhausted) return null;
             var over = false;
+            // How many of the last bytes held are known to have no newline.
+            var searched: usize = 0;
             while (true) {
-                if (lastNewline(self.buf.items[0..self.end])) |i| {
-                    const line = self.buf.items[i + 1 .. self.end];
+                const window = self.buf.held();
+                if (lastNewline(window[0 .. window.len - searched])) |i| {
+                    const line = window[i + 1 ..];
                     self.offset = self.lo + i + 1;
                     // The newline at `i` terminates the line before this one.
-                    self.end = i;
+                    self.buf.end = self.buf.start + i;
                     self.number += 1;
                     return self.emit(line, over);
                 }
                 if (self.lo == 0) {
-                    const line = self.buf.items[0..self.end];
+                    const line = window;
                     self.offset = 0;
-                    self.end = 0;
+                    self.buf.end = self.buf.start;
                     self.exhausted = true;
                     self.number += 1;
                     return self.emit(line, over);
                 }
-                if (!over and self.end > limit.withOne(self.options.max_line_bytes) +| line_mod.bom.len) {
+                if (!over and window.len > limit.withOne(self.options.max_line_bytes) +| line_mod.bom.len) {
                     // Longer than the bound allows to be held: drop what has
                     // been read of it and keep scanning back for where it
                     // began, so that the line before it is still reachable.
                     over = true;
                 }
-                if (over) {
-                    self.end = 0;
-                    self.buf.clearRetainingCapacity();
-                }
+                if (over) self.buf.clear();
+                searched = self.buf.held().len;
                 try self.fillBefore();
             }
         }
@@ -535,41 +576,29 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// Prepends the block of file bytes that ends where the buffer begins.
         fn fillBefore(self: *Self) NextError!void {
             aegis.assert.invariant(self.lo > 0, "there is file before the buffer");
-            aegis.assert.invariant(self.end <= self.buf.items.len, "the window ends inside the buffer");
             const old_lo = self.lo;
             const take: usize = @intCast(@min(self.options.block_bytes.raw(), self.lo));
-            const kept = self.end;
-
-            self.buf.items.len = kept;
-            if (self.options.record_separator) {
-                try self.buf.ensureTotalCapacityPrecise(self.gpa, kept + take);
-            } else {
-                try self.buf.ensureTotalCapacity(self.gpa, kept + take);
-            }
-            self.buf.items.len = kept + take;
-            // The two regions overlap, and the destination is the later one.
-            @memmove(self.buf.items[take..], self.buf.items[0..kept]);
+            // A line is held to its bound and its mark, and one block past it.
+            const most = limit.withOne(self.options.max_line_bytes) +| line_mod.bom.len +| self.options.block_bytes.raw();
+            const block = try self.buf.before(self.gpa, take, most);
 
             self.source.seekTo(self.lo - take) catch return error.SeekFailed;
-            self.source.interface.readSliceAll(self.buf.items[0..take]) catch |err| switch (err) {
+            self.source.interface.readSliceAll(block) catch |err| switch (err) {
                 error.ReadFailed => return self.readFault(),
                 // The file was this long when `init` measured it.
                 error.EndOfStream => return error.Truncated,
             };
             self.lo -= take;
-            self.end = kept + take;
+            self.buf.grow(take);
             aegis.assert.invariant(self.lo < old_lo, "the block moved the start back");
             aegis.assert.invariant(self.lo + take == old_lo, "the block ends where the buffer began");
-            aegis.assert.invariant(self.end == self.buf.items.len, "the window ends at the buffer's end");
 
             if (!self.trimmed) {
                 self.trimmed = true;
                 // A file ending in a newline ends with a terminator, not with
                 // an empty line, so that byte is not part of any line.
-                if (self.end > 0 and self.buf.items[self.end - 1] == '\n') {
-                    self.end -= 1;
-                    self.buf.items.len -= 1;
-                }
+                const window = self.buf.held();
+                if (window.len > 0 and window[window.len - 1] == '\n') self.buf.end -= 1;
             }
         }
 
@@ -594,6 +623,11 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
 /// in `std` vectorises a scan that runs backwards; the forwards one is
 /// `std.mem.findScalarPos`, and this is its mirror.
 fn lastNewline(bytes: []const u8) ?usize {
+    const found = findLastNewline(bytes);
+    work.tail(bytes.len - (found orelse 0));
+    return found;
+}
+fn findLastNewline(bytes: []const u8) ?usize {
     var i = bytes.len;
     if (!@inComptime() and !std.debug.inValgrind()) {
         if (std.simd.suggestVectorLength(u8)) |block_len| {

@@ -6,6 +6,7 @@ const json = strand.json;
 const jsonl = strand.jsonl;
 const Tail = jsonl.Tail;
 const line_mod = @import("jsonl/line.zig");
+const work = @import("core/work.zig");
 const Line = line_mod.Line;
 const testing = std.testing;
 const shakedown = @import("shakedown");
@@ -384,6 +385,36 @@ test "a file that shrinks under a tail is reported rather than misread" {
     try testing.expectError(error.Truncated, tail.prev());
 }
 
+test "a line of many blocks is read backwards in work its length asks for" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const block = 4096;
+    for ([_]bool{ false, true }) |separated| for ([_]usize{ 16 * block, 64 * block }) |length| {
+        const mark = if (separated) "\x1e" else "";
+        const long = try testing.allocator.alloc(u8, length);
+        defer testing.allocator.free(long);
+        // Each byte says where it is, so that one out of its place shows.
+        for (long, 0..) |*b, i| b.* = 'a' + @as(u8, @intCast((i / 7) % 26));
+        const data = try std.mem.concat(testing.allocator, u8, &.{ mark, "1\n", mark, long, "\n", mark, "2\n" });
+        defer testing.allocator.free(data);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "log", .data = data });
+        const file = try tmp.dir.openFile(testing.io, "log", .{});
+        defer file.close(testing.io);
+        var source = file.reader(testing.io, &.{});
+        var tail: Tail(Event) = try .init(testing.allocator, &source, .{ .record_separator = separated, .block_bytes = .fromRaw(block) });
+        defer tail.deinit();
+        try testing.expectEqualStrings("2", (try tail.prevRaw()).?.line);
+        var counts: work.Counts = .{};
+        work.observe(&counts);
+        defer work.observe(null);
+        try testing.expectEqualStrings(long, (try tail.prevRaw()).?.line);
+        // Each block looked at once, and moved as the room doubles: 1 + 2.
+        try testing.expect(counts.tail_bytes < 3 * length + 2 * block);
+        try testing.expectEqualStrings("1", (try tail.prevRaw()).?.line);
+        try testing.expect(try tail.prevRaw() == null);
+    };
+}
+
 test "a separated tail bounds only its JSON payload" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -409,7 +440,7 @@ test "a separated tail bounds only its JSON payload" {
         try testing.expectEqual(@as(u64, 2), first.number);
         try testing.expect(try tail.prev() == null);
         // A torn prefix cannot make the retained line grow with it.
-        try testing.expect(tail.buf.capacity < 128 or block_bytes == data.len);
+        try testing.expect(tail.buf.bytes.len < 128 or block_bytes == data.len);
     }
 }
 

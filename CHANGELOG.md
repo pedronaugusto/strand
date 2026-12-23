@@ -41,6 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - YAML scalars and comments are read by runs of text, where each character went through every check and was copied on its own once a scalar had an escape. A quoted string's length is counted without writing it, the string is written in the pieces between its escapes, and whether a record's field name is plain is decided when it is compiled.
 - XML text is written after one look at it, a run at a time whatever it holds, where a line break, a tab, an escape or a character past ASCII gave the rest of it four; a start tag's attributes are walked once after they are checked but where they declare a namespace.
 - A ZON string with an escape has its length counted without writing it, and is copied a run at a time between its escapes.
+- `jsonl.Tail` reads a line longer than a block in work its length asks for: each block it read moved all of the line held so far, and looked through it again. A failed block read leaves what was held of the line as it was.
 - A union tagged inside its record is read in one pass where the tag is the first member, as every writer here writes it: nested ones were each scanned again by every one around them. What is wrong in such a record is reported in input order, a tag given again included. A slice or a map in an arm is allocated once at its size from JSON.
 - A tape's strings and positions are read where they are written, not copied into one image, and charged once: `Parsed.requested_peak` of a JSON parse is smaller by them.
 

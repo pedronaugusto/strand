@@ -17,6 +17,9 @@ pub const Counts = struct {
     plain_checks: usize = 0,
     /// Steps along an XML start tag's attributes, after they were checked.
     attribute_steps: usize = 0,
+    /// Bytes of a file read backwards looked at for the start of their line,
+    /// or moved to make room before them.
+    tail_bytes: usize = 0,
 };
 
 threadlocal var observer: ?*Counts = null;
@@ -60,6 +63,12 @@ pub inline fn plainCheck() void {
 pub inline fn attributeStep() void {
     if (builtin.is_test) if (observer) |counts| {
         counts.attribute_steps += 1;
+    };
+}
+
+pub inline fn tail(bytes: usize) void {
+    if (builtin.is_test and !@inComptime()) if (observer) |counts| {
+        counts.tail_bytes += bytes;
     };
 }
 

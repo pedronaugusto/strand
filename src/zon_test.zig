@@ -5,6 +5,7 @@
 const std = @import("std");
 const fixtures = @import("testing/fixtures.zig");
 const zon = @import("zon.zig");
+const json = @import("json.zig");
 const core = @import("core.zig");
 const shakedown = @import("shakedown");
 const testing = std.testing;
@@ -121,6 +122,89 @@ test "floats in every spelling and width" {
     });
     try all(f16, &.{ "65504", "6.1e-5", "0.1" });
     try all(f128, &.{ "1e4932", "0.1", "1.5" });
+}
+
+/// A number's spelling, as a codec takes it.
+const Lexeme = struct {
+    bytes: []const u8,
+    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Lexeme {
+        return .{ .bytes = try access.number() };
+    }
+};
+
+test "a number literal Zig does not read is refused to a type, a json.Value, a codec, a Raw and a field passed over" {
+    for ([_][]const []const u8{
+        // Zeros before a number, and a negative zero with no point.
+        &.{ "007", "00", "01.5", "0_1", "-007", "-0", "- 0", "-0x0" },
+        // A point with no digit after it, more than one, and one in an exponent.
+        &.{ "5.", "- 5.", "0x5.", "1..2", "1.5.5", "1e5.", "1e5.5" },
+        // An exponent with no digits, a second one, and one the base does not have.
+        &.{ "1e", "1e+", "1e1e1", "0x1p", "0x1p-", "0x1pa", "1p5", "0x1e+5", "0b1e1", "0b1p1" },
+        // A separator that is not between two digits.
+        &.{ "1_", "1__0", "1_.5", "1._5", "1_e5", "1e_5", "1e5_", "0x_1", "0x1_p1" },
+        // A prefix with no digits, in capitals, or of a base that has no fraction.
+        &.{ "0x", "0b", "0o", "0xp1", "0X1", "0B1", "0O7", "0b1.0", "0o1.5" },
+        // A digit the base does not have.
+        &.{ "0b2", "0o8", "0xg", "12ab" },
+    }) |group| for (group) |source| {
+        errdefer std.debug.print("\n{s}\n", .{source});
+        try agree(i64, source);
+        try agree(f64, source);
+        try refused(source);
+    };
+    // std's grammar passes one with no digit at all, and then has no value for it.
+    try refused("0x.p1");
+}
+
+fn refused(source: []const u8) !void {
+    const gpa = testing.allocator;
+    try testing.expectError(error.SyntaxError, zon.parse(i64, gpa, source, .{}));
+    try testing.expectError(error.SyntaxError, zon.parse(f64, gpa, source, .{}));
+    try testing.expectError(error.SyntaxError, zon.parse(json.Value, gpa, source, .{}));
+    try testing.expectError(error.SyntaxError, zon.parse(Lexeme, gpa, source, .{}));
+    try testing.expectError(error.SyntaxError, zon.parse(zon.Raw, gpa, source, .{}));
+    const listed = try std.mem.concat(gpa, u8, &.{ ".{ .a = 1, .b = .{ ", source, " } }" });
+    defer gpa.free(listed);
+    try testing.expectError(error.SyntaxError, zon.parse(json.Value, gpa, listed, .{}));
+    try testing.expectError(error.SyntaxError, zon.parse(struct { a: u8 }, gpa, listed, .{ .ignore_unknown_fields = true }));
+    var buffer: [64]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try testing.expectError(error.InvalidRaw, zon.write(&out, zon.Raw{ .bytes = source }, .{}));
+}
+
+test "a number literal Zig reads is given as it is spelled to a json.Value, a codec and a Raw" {
+    const gpa = testing.allocator;
+    // Each with its spelling where that is not the source: a minus may stand apart.
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "0", null },        .{ "42", null },                   .{ "-1", null },          .{ "- 1", "-1" },
+        .{ "1_000", null },    .{ "18446744073709551616", null }, .{ "0x1F", null },        .{ "0xf_f", null },
+        .{ "0b1_01", null },   .{ "0o17", null },                 .{ "-0x10", null },       .{ "0.5", null },
+        .{ "-0.0", null },     .{ "- 0.0", "-0.0" },              .{ "1_0.2_5e1_0", null }, .{ "1.e5", null },
+        .{ "1e3", null },      .{ "1E+3", null },                 .{ "25e-2", null },       .{ "0x1p3", null },
+        .{ "0x1.8P-1", null }, .{ "0x.8", null },                 .{ "-0x8p-4", null },     .{ "0e0", null },
+    }) |case| {
+        const source, const other = case;
+        errdefer std.debug.print("\n{s}\n", .{source});
+        const spelling = other orelse source;
+        try agree(f64, source);
+        try testing.expect(try reads(f64, source));
+        var value = try zon.parse(json.Value, gpa, source, .{});
+        defer value.deinit();
+        try testing.expectEqualStrings(spelling, value.value.number);
+        var lexeme = try zon.parse(Lexeme, gpa, source, .{});
+        defer lexeme.deinit();
+        try testing.expectEqualStrings(spelling, lexeme.value.bytes);
+        var raw = try zon.parse(zon.Raw, gpa, source, .{});
+        defer raw.deinit();
+        try testing.expectEqualStrings(source, raw.value.bytes);
+    }
+}
+
+/// Whether strand reads `source` as a `T`.
+fn reads(comptime T: type, source: []const u8) !bool {
+    const reading = try ownReading(T, source);
+    if (reading == .value) testing.allocator.free(reading.value);
+    return reading == .value;
 }
 
 test "characters are numbers" {

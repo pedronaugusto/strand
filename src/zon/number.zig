@@ -8,6 +8,21 @@ const aegis = @import("aegis");
 const core = @import("../core.zig");
 const literal = std.zig.number_literal;
 
+/// Whether `body`, which begins with a digit, is a number literal Zig reads,
+/// after a minus where `negative`. A negative zero is `-0.0`, never `-0`.
+pub fn valid(body: []const u8, negative: bool) bool {
+    return switch (literal.parseNumberLiteral(body)) {
+        .failure => false,
+        .int => |small| !negative or small != 0,
+        .big_int => true,
+        .float => |base| switch (base) {
+            .decimal => true,
+            // std's grammar passes `0x.p1`, which has no digit and so no value.
+            .hex => std.ascii.isHex(body[2]) or std.ascii.isHex(body[3]),
+        },
+    };
+}
+
 /// An integer from a literal, with its sign if it has one. An integral float
 /// literal (`1.0`, `2e3`) is an integer, as in std.
 pub fn integer(comptime T: type, spelling: []const u8, c: *core.Context) core.DecodeError!T {

@@ -54,8 +54,8 @@ pub fn identifierEnd(input: []const u8, at: usize) usize {
     return i;
 }
 
-/// The end of a number literal, which is validated by the number reader: every
-/// byte a literal can hold, and a sign only where an exponent can take one.
+/// The end of a number literal, which `number.valid` then holds to the grammar:
+/// every byte a literal can hold, and a sign only where an exponent can take one.
 pub fn numberEnd(input: []const u8, at: usize) usize {
     var i = at;
     while (i < input.len) : (i += 1) switch (input[i]) {

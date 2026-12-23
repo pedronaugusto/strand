@@ -256,13 +256,7 @@ fn value(self: *Self, c: *core.Context, request: core.Request) Error!core.Event 
         '\\' => return self.stringEvent(try self.multiline(c), request),
         '\'' => return self.character(c, request),
         '-' => return self.negative(c),
-        '0'...'9' => {
-            const start = self.at;
-            const end = text.numberEnd(self.input, start);
-            if (limit.exceeds(end - start, c.limits.numeric_bytes)) return error.LengthLimit;
-            self.at = end;
-            return self.numberEvent(self.input[start..end], .borrowed);
-        },
+        '0'...'9' => return self.numberEvent(try self.unsigned(c, false), .borrowed),
         else => {
             if (!text.identifierStart(b)) return error.SyntaxError;
             const start = self.at;
@@ -287,28 +281,32 @@ fn numberEvent(self: *Self, spelling: []const u8, lifetime: core.Lifetime) core.
     return .{ .number = .{ .bytes = spelling, .lifetime = lifetime } };
 }
 
+/// The number literal at the cursor, a digit, taken: held here to Zig's grammar,
+/// so that whoever reads it, a type, a codec or nobody, is given only what Zig
+/// reads. `negated` says that a minus came before it.
+fn unsigned(self: *Self, c: *core.Context, negated: bool) Error![]const u8 {
+    const end = text.numberEnd(self.input, self.at);
+    const spelling = self.input[self.at..end];
+    if (limit.exceeds(spelling.len + @intFromBool(negated), c.limits.numeric_bytes)) return error.LengthLimit;
+    if (!number.valid(spelling, negated)) return error.SyntaxError;
+    self.at = end;
+    return spelling;
+}
+
 /// `-` and a number or `inf`, which may stand apart.
 fn negative(self: *Self, c: *core.Context) Error!core.Event {
     const start = self.at;
     self.at += 1;
     const b = self.peek() orelse return error.SyntaxError;
     if (std.ascii.isDigit(b)) {
-        const end = text.numberEnd(self.input, self.at);
-        if (limit.exceeds(end - self.at + 1, c.limits.numeric_bytes)) return error.LengthLimit;
+        const touching = start + 1 == self.at;
+        const magnitude = try self.unsigned(c, true);
         // A minus and its number are one spelling when they touch.
-        if (start + 1 == self.at) {
-            self.at = end;
-            return self.numberEvent(self.input[start..end], .borrowed);
-        }
-        if (self.checking) {
-            const digits = self.input[self.at..end];
-            self.at = end;
-            return self.numberEvent(digits, .borrowed);
-        }
-        const spelling = try c.alloc(u8, end - self.at + 1);
+        if (touching) return self.numberEvent(self.input[start..self.at], .borrowed);
+        if (self.checking) return self.numberEvent(magnitude, .borrowed);
+        const spelling = try c.alloc(u8, magnitude.len + 1);
         spelling[0] = '-';
-        @memcpy(spelling[1..], self.input[self.at..end]);
-        self.at = end;
+        @memcpy(spelling[1..], magnitude);
         return self.numberEvent(spelling, .owned);
     }
     if (!text.identifierStart(b)) return error.SyntaxError;

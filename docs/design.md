@@ -596,7 +596,10 @@ small state machine turns the tokens `std` itself defines (its number literal
 grammar, string and character escapes) into the core's immediate events, so the
 core's depth, node, string, key, number, work and allocation limits are charged
 before the storage they guard exists, and an ignored value, a `Raw` value and an
-escape in a name cost what they cost anywhere else. Nothing but data is syntax: an
+escape in a name cost what they cost anywhere else. A number literal is held to Zig's
+grammar where it is read, not where it is converted, so one Zig refuses (`007`, `5.`,
+`-0`) is `SyntaxError` to a number's type, a `json.Value`, a codec's `access.number()`,
+a `Raw` and a field passed over alike. Nothing but data is syntax: an
 identifier other than `true`, `false`, `null`, `inf` and `nan` is an error, and so
 are calls, imports, operators and a doc comment. A field name given twice in one
 struct is refused, whether or not anyone asked for it, as the grammar requires.

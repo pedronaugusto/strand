@@ -137,29 +137,33 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) Writ
     var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
-    try document(output, value, options, &c);
+    _ = try document(output, value, options, &c);
 }
 /// Writes each of `values` as a document of one stream, `---` before each
-/// but the first.
+/// but the first, on a line of its own.
 pub fn writeStream(output: *std.Io.Writer, values: anytype, options: WriteOptions) WriteError(@TypeOf(values[0]))!void {
     var fixed: std.heap.FixedBufferAllocator = .init(&.{});
     var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
+    var line_open = false;
     for (values, 0..) |value, i| {
         if (i > 0) {
-            try c.output(4);
-            try output.writeAll("---\n");
+            const marker = if (line_open) "\n---\n" else "---\n";
+            try c.output(marker.len);
+            try output.writeAll(marker);
         }
-        try document(output, value, options, &c);
+        line_open = try document(output, value, options, &c);
     }
 }
-fn document(output: *std.Io.Writer, value: anytype, options: WriteOptions, c: *core.Context) WriteError(@TypeOf(value))!void {
+/// Writes one document, and says whether its last line has no break yet.
+fn document(output: *std.Io.Writer, value: anytype, options: WriteOptions, c: *core.Context) WriteError(@TypeOf(value))!bool {
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.gpa, options.flow);
     defer encoder.deinit();
     try core.serialize(value, &encoder, c);
     try encoder.finish();
+    return encoder.line_open;
 }
 
 pub const Decoder_module = WireDecoder;

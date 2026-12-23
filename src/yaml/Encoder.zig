@@ -57,6 +57,9 @@ quoting: []const u8,
 done: bool,
 /// Every collection is in flow style, the root's too.
 flow: bool,
+/// The root was a flow collection, which leaves its line without a break;
+/// every other root ends its own.
+line_open: bool,
 const Self = @This();
 
 pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, flow: bool) void {
@@ -67,6 +70,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, 
     self.quoting = "";
     self.done = false;
     self.flow = flow;
+    self.line_open = false;
 }
 pub fn deinit(self: *Self) void {
     if (self.stack.items.ptr != &self.frames) self.stack.deinit(self.allocator.?);
@@ -415,6 +419,7 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
     self.keys.reset(frame.key_start);
     if (frame.flow) {
         try self.put(if (frame.mapping) "}" else "]", c);
+        self.line_open = self.stack.items.len == 0;
     } else if (frame.count == 0) {
         // An empty collection, in flow style where it stands.
         if (frame.placement == .value) try self.put(" ", c);

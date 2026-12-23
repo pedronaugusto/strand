@@ -892,7 +892,8 @@ shortest spelling that reads back as the same binary64, with a fraction or an
 exponent, or `.inf`, `-.inf`, `.nan`. A map's keys are checked for one given twice as
 the reader compares them. The writer allocates nothing unless a value nests past 64
 levels or its open maps hold past 128 keys or 4 KiB of key bytes; then it needs
-`WriteOptions.gpa`.
+`WriteOptions.gpa`. A root in flow style leaves its line open, and `writeStream` ends that
+line before the next document's `---`.
 
 The evidence is yaml-test-suite (the data-2022-01-17 release, vendored at
 `testdata/corpus/yaml` with its MIT license): all 402 cases, each valid one read as its

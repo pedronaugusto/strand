@@ -264,6 +264,27 @@ test "a stream's documents: one read by parse, all by parseStream" {
     try std.testing.expectEqualStrings("a: 1\n---\n- 2\n---\nnull\n---\nbare: 3\n", out.written());
 }
 
+test "a stream written in block or in flow style reads back as its documents" {
+    // Each kind of root, and each before another: a mapping, a list, the
+    // empty ones, a scalar and a mapping again.
+    var made = try yaml.parseStream(Value, gpa, "a: 1\n---\n- 2\n- b: x\n---\n{}\n---\n[]\n---\nword\n---\nc: 3\n", .{});
+    defer made.deinit();
+    try std.testing.expectEqual(6, made.value.len);
+    for ([_]struct { flow: bool, text: []const u8 }{
+        .{ .flow = false, .text = "a: 1\n---\n- 2\n- b: x\n---\n{}\n---\n[]\n---\nword\n---\nc: 3\n" },
+        .{ .flow = true, .text = "{a: 1}\n---\n[2, {b: x}]\n---\n{}\n---\n[]\n---\nword\n---\n{c: 3}" },
+    }) |style| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try yaml.writeStream(&out.writer, made.value, .{ .flow = style.flow });
+        try std.testing.expectEqualStrings(style.text, out.written());
+        var again = try yaml.parseStream(Value, gpa, out.written(), .{});
+        defer again.deinit();
+        try std.testing.expectEqual(made.value.len, again.value.len);
+        for (made.value, again.value) |document, back| try std.testing.expect(document.eql(back));
+    }
+}
+
 test "a union tagged inside its mapping is read by walking its part again, through an alias too" {
     const Step = union(enum) {
         run: struct { cmd: []const u8, retries: u8 = 0 },

@@ -167,6 +167,53 @@ test "S2 std Value bridge uses bounded context and standard numeric alternatives
     try std.testing.expectError(error.AllocationLimit, json.parseStdValue(std.testing.allocator, "[1]", .{ .limits = .{ .allocation_bytes = .fromRaw(0) } }));
 }
 
+test "a std Value is read into its own memory alone, and written with none" {
+    const gpa = std.testing.allocator;
+    const n = 10_000;
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    try input.writer.writeAll("[7");
+    for (1..n) |_| try input.writer.writeAll(",7");
+    try input.writer.writeAll("]");
+    var owner = try json.parseStdValue(gpa, input.written(), .{});
+    defer owner.deinit();
+    try std.testing.expectEqual(n, owner.value.array.items.len);
+    try std.testing.expectEqual(7, owner.value.array.items[n - 1].integer);
+    // The arena asks for half as much again as it needs.
+    try std.testing.expect(owner.arena.queryCapacity() < 2 * n * @sizeOf(std.json.Value));
+
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try json.write(&output.writer, owner.value, .{});
+    try std.testing.expectEqualStrings(input.written(), output.written());
+}
+test "a std Value is written as it is read, a key given twice kept once" {
+    const gpa = std.testing.allocator;
+    const text = "{\"a\":[1,-2.5,\"x\\n\",null,true,[],{}],\"b\":{\"c\":123456789012345678901,\"\u{e9}\":0.5}}";
+    var owner = try json.parseStdValue(gpa, text, .{});
+    defer owner.deinit();
+    try std.testing.expectEqualStrings("123456789012345678901", owner.value.object.get("b").?.object.get("c").?.number_string);
+    var buffer: [128]u8 = undefined;
+    var output = std.Io.Writer.fixed(&buffer);
+    try json.write(&output, owner.value, .{});
+    try std.testing.expectEqualStrings(text, output.buffered());
+
+    const twice = "{\"k\":1,\"l\":2,\"k\":[3]}";
+    try std.testing.expectError(error.DuplicateField, json.parseStdValue(gpa, twice, .{}));
+    var first = try json.parseStdValue(gpa, twice, .{ .duplicates = .first });
+    defer first.deinit();
+    try std.testing.expectEqual(1, first.value.object.get("k").?.integer);
+    var last = try json.parseStdValue(gpa, twice, .{ .duplicates = .last });
+    defer last.deinit();
+    try std.testing.expectEqual(3, last.value.object.get("k").?.array.items[0].integer);
+    try std.testing.expectEqual(2, last.value.object.count());
+    try std.testing.expectError(error.ItemLimit, json.parseStdValue(gpa, "[1,2,3]", .{ .limits = .{ .container_items = 2 } }));
+
+    var fixed = std.Io.Writer.fixed(&buffer);
+    try std.testing.expectError(error.InvalidRaw, json.write(&fixed, std.json.Value{ .number_string = "1e" }, .{}));
+    try std.testing.expectError(error.InvalidUtf8, json.write(&fixed, std.json.Value{ .string = "\xff" }, .{}));
+}
+
 test "a union tagged inside its object reads its tag anywhere and writes it first" {
     const U = union(enum) {
         a: struct { n: u8 },

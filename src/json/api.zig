@@ -37,8 +37,8 @@ pub const Raw = struct {
 
     /// `value` written by `write`, as a `Raw` on `gpa`. The bytes are one
     /// allocation of exactly their length: `gpa.free(raw.bytes)` returns it.
-    /// What writing holds beside them, a `std.json.Value`'s conversion among
-    /// it, is on `options.gpa`, or on `gpa` where that is null.
+    /// What writing holds beside them is on `options.gpa`, or on `gpa` where
+    /// that is null.
     pub fn encode(gpa: std.mem.Allocator, value: anytype, options: WriteOptions) (WriteError(@TypeOf(value)) || std.mem.Allocator.Error)!Raw {
         var with = options;
         with.gpa = options.gpa orelse gpa;
@@ -293,11 +293,15 @@ pub fn Of(comptime grammar: decoding.Grammar, comptime shape: Shape) type {
             return Dialect(T, grammar, reading).front(&c, input);
         }
         /// Bounded bridge with standard dynamic numeric alternatives and standard owner.
-        /// Transfers one arena; the stable standard owner permits managed Array mutation.
+        /// Its arena holds the value and its text alone; the stable standard owner permits
+        /// managed Array mutation.
         pub fn parseStdValue(gpa: std.mem.Allocator, input: []const u8, options: Options) core.DecodeError!std.json.Parsed(std.json.Value) {
-            var owner = try acquire(Value, .owned, gpa, input, options);
-            defer if (owner.isLive()) owner.deinit();
-            return std_value.take(&owner, options.limits);
+            announce(options.diagnostics);
+            return std_value.acquire(Dialect(core.Seeded(std_value.Read), grammar, reading), gpa, input, .{
+                .limits = options.limits,
+                .acceptance = acceptance(options),
+                .diagnostics = options.diagnostics,
+            });
         }
         /// `parseLeaky` by the reader `backend` names: the differential test's.
         pub fn parseLeakyWith(comptime T: type, comptime backend: Backend, arena: std.mem.Allocator, input: []const u8, options: Options) Error(T)!T {
@@ -462,8 +466,6 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused with
     /// `error.OutOfMemory`, wherever in the value the need arises:
     ///
-    /// - a `std.json.Value` that is an integer, a float, an array or an object,
-    ///   which is converted first;
     /// - containers nested past 128 levels, in a `Raw` too;
     /// - more than 128 keys, or 4 KiB of key bytes, in the maps open at once,
     ///   a `Value`'s objects among them, held to refuse one given twice;
@@ -527,8 +529,7 @@ fn emit(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, optio
     encoder.init(output);
     encoder.open_root = open;
     defer encoder.deinit(&c);
-    const data = if (@TypeOf(value) == std.json.Value) try std_value.toNative(value, &c) else value;
-    try core.serialize(data, &encoder, &c);
+    if (comptime @TypeOf(value) == std.json.Value) try std_value.write(value, &encoder, &c) else try core.serialize(value, &encoder, &c);
     try encoder.flush(&c);
     return encoder.root_members;
 }

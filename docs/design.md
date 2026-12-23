@@ -186,9 +186,10 @@ context's, read where each is checked.
 
 `json.parseStdValue(gpa, bytes, options)` is the explicit bounded standard
 Value adapter. It keeps std's integer/float/number_string precision policies and
-moves the core arena into a stable `std.json.Parsed(std.json.Value)` owner.
+reads into a stable `std.json.Parsed(std.json.Value)` owner, whose arena holds the value
+and its text, and nothing made on the way to it.
 Use its `deinit`; managed arrays retain a valid arena allocator. `json.write`
-accepts standard Value, converted first on `WriteOptions.gpa`. Automatic core derivation
+accepts standard Value, written as it stands. Automatic core derivation
 continues to exclude allocator-bearing standard containers.
 
 `write` writes checked JSON, minified or indented, and can publish a prefix

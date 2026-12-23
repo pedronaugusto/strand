@@ -159,6 +159,19 @@ fn isPairs(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and descriptor.has(T, "StrandKey") and @hasField(T, "items");
 }
 
+/// Whether `T` is read as a record by its fields: not a tuple, nor a type with
+/// a reading of its own.
+fn isRecord(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct" => |i| !i.is_tuple and !descriptor.has(T, "strandDeserialize") and scalars.kind(T) == null,
+        else => false,
+    };
+}
+
+/// A union's record whose first member, the tag, is read: the members its
+/// head gave, that one among them, and the tag's key, which no other has.
+const Routed = struct { len: ?usize, tag: []const u8 };
+
 /// Whether `null` empties `T` under `Nulls.keep`: a sequence or a map.
 /// Text and bytes are values, not sequences.
 fn emptiedByNull(comptime T: type) bool {
@@ -708,7 +721,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         return value;
                     }
                     var value: T = undefined;
-                    try self.record(T, &value, true);
+                    try self.record(T, &value, true, null);
                     return value;
                 },
                 .@"enum" => |i| {
@@ -799,7 +812,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     else => unreachable,
                 },
                 .array => into.* = try self.fixed(T, policy, @as(*const T, into)),
-                .@"struct" => try self.record(T, into, false),
+                .@"struct" => try self.record(T, into, false, null),
                 else => unreachable,
             }
         }
@@ -832,7 +845,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             }
             return error.UnknownVariant;
         }
-        /// Routing scans a bounded record once, then replays just the selected
+        /// A record whose first member is the tag, as the writer writes one, is
+        /// read in one pass, the arm's record being what is left of it. Else
+        /// routing scans a bounded record once, then replays just the selected
         /// payload. This supports content-before-tag without an unbounded DOM.
         fn tagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const opt = comptime descriptor.options(T);
@@ -851,6 +866,21 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     if (tag != null) return error.DuplicateField;
                     try self.context.node();
                     const span = try self.keySpan();
+                    if (comptime !@hasField(@TypeOf(opt), "content")) if (count == 1) {
+                        inline for (@typeInfo(T).@"union".field_names, @typeInfo(T).@"union".field_types) |arm, F| if (comptime isRecord(F)) {
+                            const v = comptime descriptor.variant(T, arm);
+                            var matches = try self.equals(span.bytes, v.name);
+                            inline for (v.aliases) |alias| matches = matches or try self.equals(span.bytes, alias);
+                            if (matches) {
+                                if (self.context.diagnostics) |d| d.expected = .record;
+                                // The record is the arm's to leave.
+                                entered = false;
+                                var value: F = undefined;
+                                try self.record(F, &value, true, Routed{ .len = header.len, .tag = opt.tag });
+                                return @unionInit(T, arm, value);
+                            }
+                        };
+                    };
                     tag = if (span.lifetime == .transient) try self.context.retain(span.bytes, .transient, .copy) else span.bytes;
                 } else if (@hasField(@TypeOf(opt), "content") and try self.equals(name, opt.content)) {
                     if (payload != null) return error.DuplicateField;
@@ -1089,8 +1119,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         /// A record of `T` read into `value`: `fresh`, a field no member gives
         /// takes its default; else into what `value` holds, each member merging
-        /// with its field (`Duplicates.merge`).
-        fn record(self: *Self, comptime T: type, value: *T, fresh: bool) Errors(T, Backend, reading)!void {
+        /// with its field (`Duplicates.merge`). `routed` is null, known when
+        /// compiled, or a `Routed`: the record is open, its tag read.
+        fn record(self: *Self, comptime T: type, value: *T, fresh: bool, routed: anytype) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const declared: descriptor.Duplicates = if (@hasField(@TypeOf(opt), "duplicates")) opt.duplicates else .reject;
             const duplicates = self.context.acceptance.duplicates orelse declared;
@@ -1104,15 +1135,16 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 .by_type => declared != .merge,
                 .always => false,
             };
-            if (strict and fresh) return self.recordWith(T, value, true, duplicates, false);
-            return self.recordWith(T, value, fresh, duplicates, true);
+            if (strict and fresh) return self.recordWith(T, value, true, duplicates, false, routed);
+            return self.recordWith(T, value, fresh, duplicates, true, routed);
         }
-        fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool) Errors(T, Backend, reading)!void {
+        fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool, routed: anytype) Errors(T, Backend, reading)!void {
             const i = @typeInfo(T).@"struct";
             const opt = comptime descriptor.options(T);
             const acceptance = self.context.acceptance;
             const unknown: descriptor.Unknown = if (acceptance.reject_unknown_fields) .reject else if (@hasField(@TypeOf(opt), "unknown_fields")) opt.unknown_fields else .ignore;
-            const header = try self.start(.record);
+            const tagged_record = comptime @TypeOf(routed) == Routed;
+            const len = if (tagged_record) routed.len else (try self.start(.record)).len;
             defer self.context.leave();
             // `given`: a member named the field in this record. `filled`: the
             // field holds a value, which a record read fresh otherwise takes
@@ -1124,7 +1156,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             // ones by `given`, the ignored ones by name.
             var ignored: Ignored = .{};
             defer ignored.deinit(self.context);
-            var pairs: usize = 0;
+            var pairs: usize = if (tagged_record) 1 else 0;
             var hint: usize = 0;
             // The diagnostics an operation keeps are fixed for its length.
             const diagnostics = self.context.diagnostics;
@@ -1134,6 +1166,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 // own bound is the pairs it holds.
                 if (pairs >= self.context.limits.container_items) return error.ItemLimit;
                 pairs += 1;
+                if (tagged_record) if (try self.equals(name, routed.tag)) return error.DuplicateField;
                 if (entry.field) |found| switch (found) {
                     inline 0...@max(i.field_names.len, 1) - 1 => |index| {
                         // Only a declared field is named.
@@ -1195,7 +1228,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     try self.skip();
                 }
             }
-            if (header.len) |n| if (n != pairs) return error.SyntaxError;
+            if (len) |n| if (n != pairs) return error.SyntaxError;
             if (lenient and !fresh) return;
             inline for (i.field_names, i.field_attrs, 0..) |name, attrs, index| {
                 if (attrs.@"comptime") continue;
@@ -1688,6 +1721,13 @@ fn Filtered(comptime Backend: type) type {
         }
         pub fn raw(self: *const Self, start: usize, end: usize) model.Span {
             return self.backend.raw(start, end);
+        }
+        /// What the backend says the container just opened holds, the tag not
+        /// counted in the record itself.
+        pub fn opened(self: *const Self) ?usize {
+            if (comptime !@hasDecl(Backend, "opened")) return null;
+            const n = self.backend.opened() orelse return null;
+            return if (self.level == 1) n - 1 else n;
         }
         pub const Replayed = Backend;
         pub fn replay(self: *const Self, into: *Backend, start: usize, end: usize) void {

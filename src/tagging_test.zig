@@ -138,6 +138,105 @@ test "unknown members of an arm follow ignore_unknown_fields, and the tag is not
     try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, "{\"type\":\"assistant\",\"text\":\"a\",\"text\":\"b\"}", .{}));
 }
 
+/// An expression, each operator's operand another: what nests tagged unions.
+const Expression = union(enum) {
+    leaf: struct { n: u32 },
+    not: struct { of: *const Expression },
+    pub const strand = .{ .tag = "op" };
+};
+
+/// The work of reading an expression `depth` operators deep in `format`.
+fn expressionWork(comptime format: type, a: std.mem.Allocator, depth: usize) !usize {
+    var e: Expression = .{ .leaf = .{ .n = 7 } };
+    for (0..depth) |_| {
+        const operand = try a.create(Expression);
+        operand.* = e;
+        e = .{ .not = .{ .of = operand } };
+    }
+    var out: std.Io.Writer.Allocating = .init(a);
+    try format.write(&out.writer, e, .{});
+    var parsed = try format.parse(Expression, testing.allocator, out.written(), .{});
+    defer parsed.deinit();
+    var read = parsed.value;
+    for (0..depth) |_| read = read.not.of.*;
+    try testing.expectEqual(7, read.leaf.n);
+    return parsed.work_used;
+}
+
+test "nested unions whose tag comes first are each read once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    inline for (.{ json, strand_module.cbor, strand_module.msgpack }) |format| {
+        const shallow = try expressionWork(format, a, 20);
+        const middle = try expressionWork(format, a, 40);
+        const deep = try expressionWork(format, a, 60);
+        // Read once, a level costs the same however many are around it; a
+        // record scanned for its tag and then read costs its own subtree again.
+        try testing.expectEqual(middle - shallow, deep - middle);
+    }
+}
+
+test "a tag that comes first and one that comes last read alike under every item limit" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = "{\"type\":\"assistant\",\"text\":\"hi\",\"n\":2}";
+    const last = "{\"text\":\"hi\",\"n\":2,\"type\":\"assistant\"}";
+    // The union, and a key and a value for each member.
+    for (0..9) |n| for ([_][]const u8{ first, last }) |line| {
+        const items = json.parseLeaky(Closed, a, line, .{ .limits = .{ .items = n } });
+        if (n < 7) try testing.expectError(error.ItemLimit, items) else try testing.expectEqualStrings("hi", (try items).assistant.text);
+        // The tag is one of the record's members.
+        const members = json.parseLeaky(Closed, a, line, .{ .limits = .{ .container_items = n } });
+        if (n < 3) try testing.expectError(error.ItemLimit, members) else try testing.expectEqual(2, (try members).assistant.n);
+    };
+    // A tag given again is refused wherever it is, and whatever it says.
+    inline for (.{
+        "{\"type\":\"assistant\",\"text\":\"a\",\"type\":\"assistant\"}",
+        "{\"type\":\"assistant\",\"text\":\"a\",\"type\":7}",
+        "{\"type\":\"new\",\"text\":\"a\",\"type\":\"assistant\"}",
+    }) |line| {
+        try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, line, .{ .ignore_unknown_fields = true }));
+        try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, line, .{ .ignore_unknown_fields = true, .duplicates = .last }));
+    }
+}
+
+test "a slice in an arm is allocated once, as it is in a plain record" {
+    const n = 1000;
+    const Items = struct { items: []const u32 };
+    const Tagged = union(enum) {
+        list: Items,
+        pub const strand = .{ .tag = "type" };
+    };
+    const Counted = strand_module.core.Pairs([]const u8, u32);
+    const Map = union(enum) {
+        map: Counted,
+        pub const strand = .{ .tag = "type" };
+    };
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    inline for (.{ true, false }) |tag_first| {
+        out.clearRetainingCapacity();
+        try out.writer.writeAll(if (tag_first) "{\"type\":\"list\",\"items\":[0" else "{\"items\":[0");
+        for (1..n) |i| try out.writer.print(",{d}", .{i});
+        try out.writer.writeAll(if (tag_first) "]}" else "],\"type\":\"list\"}");
+        var parsed = try json.parse(Tagged, testing.allocator, out.written(), .{});
+        defer parsed.deinit();
+        try testing.expectEqual(n, parsed.value.list.items.len);
+        try testing.expectEqual(n * @sizeOf(u32), parsed.retained_bytes);
+    }
+    // A map's entries too: the members its record holds but the tag.
+    out.clearRetainingCapacity();
+    try out.writer.writeAll("{\"type\":\"map\"");
+    for (0..n) |i| try out.writer.print(",\"k{d}\":{d}", .{ i, i });
+    try out.writer.writeAll("}");
+    var parsed = try json.parse(Map, testing.allocator, out.written(), .{});
+    defer parsed.deinit();
+    try testing.expectEqual(n, parsed.value.map.items.len);
+    try testing.expectEqual(n * @sizeOf(strand_module.core.Pair([]const u8, u32)), parsed.retained_bytes);
+}
+
 test "a union tagged inside its object inside other values" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

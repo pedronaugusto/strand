@@ -38,6 +38,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A JSON parse of up to about a kilobyte, a log line's, maps no memory: its tape is written on the stack. Each made some eleven system calls.
 - A map's entries are allocated once where the format gives its count (CBOR, MessagePack, TOML, YAML, INI, .env, CSV), where they grew by doubling, and a dynamic CBOR, MessagePack, TOML or YAML value holds the pairs read, not a copy of them. `Entry` in each of the four is `core.Pair`, with the fields it had.
 - CBOR's text is checked for UTF-8 once.
+- A union tagged inside its record is read in one pass where the tag is the first member, as every writer here writes it: nested ones were each scanned again by every one around them. What is wrong in such a record is reported in input order, a tag given again included. A slice or a map in an arm is allocated once at its size from JSON.
 - A tape's strings and positions are read where they are written, not copied into one image, and charged once: `Parsed.requested_peak` of a JSON parse is smaller by them.
 
 ### Fixed

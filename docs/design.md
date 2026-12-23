@@ -527,8 +527,10 @@ Limits cover input/output bytes, wire depth and independently capped hook
 delegation depth, total and per-container items, text/key
 length, numeric length, allocation and work. Skipped fields, unknown payloads,
 Raw validation and custom access still traverse and charge the whole wire value.
-Tag routing may replay validated spans; replay charges additional work without
-charging the same wire bytes and nodes twice. Fixed-schema writing needs no heap.
+A record whose tag is its first member, as every writer here writes it, is read
+in one pass, in input order. Tag routing otherwise may replay validated spans;
+replay charges additional work without charging the same wire bytes and nodes
+twice. Fixed-schema writing needs no heap.
 A failed fixed-buffer write publishes no usable result; discard its partial bytes.
 Encoding detects active-path pointer cycles within depth/work limits.
 

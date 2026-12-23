@@ -653,3 +653,17 @@ test "a map's first 128 keys are held inline, past which a write needs an alloca
     try testing.expectError(error.OutOfMemory, json.write(&sink.writer, TextKeyed{ .pairs = &pairs }, .{}));
     try json.write(&sink.writer, TextKeyed{ .pairs = &pairs }, .{ .gpa = testing.allocator });
 }
+test "containers nested 128 deep are held inline, past which a write needs an allocator" {
+    var levels: [129]json.Value = undefined;
+    levels[0] = .{ .array = &.{} };
+    for (levels[1..], 0..) |*level, i| level.* = .{ .array = levels[i..][0..1] };
+    var sink: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sink.deinit();
+    const limits: core.Limits = .{ .depth = 256 };
+    try json.write(&sink.writer, levels[127], .{ .limits = limits });
+    try testing.expectEqual(2 * 128, sink.written().len);
+    try testing.expectError(error.OutOfMemory, json.write(&sink.writer, levels[128], .{ .limits = limits }));
+    sink.clearRetainingCapacity();
+    try json.write(&sink.writer, levels[128], .{ .limits = limits, .gpa = testing.allocator });
+    try testing.expectEqual(2 * 129, sink.written().len);
+}

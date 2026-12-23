@@ -38,6 +38,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `json.write` nests 128 containers with no allocator, as deep as the default `limits.depth` lets a value go: the 128th needed one, and with none was `error.OutOfMemory`.
 - `zon` refuses a number literal Zig does not read (`007`, `5.`, `1__0`, `-0`) with `error.SyntaxError` wherever it stands: a `json.Value`, a codec's `access.number()`, a `Raw` and a field passed over took one as it was, where only a number's type refused it.
 
 ## [0.17.1] - 2026-12-22

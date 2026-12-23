@@ -22,9 +22,10 @@ pub fn Dialect(comptime json5: bool) type {
         /// byte, and only a run that has one is checked.
         pub const validates_text = true;
         writer: *std.Io.Writer,
-        /// The containers open, the value at the root first: `top` is the one being
-        /// written into, and a key written in it waits for its value in `key_written`.
-        frames: [128]Frame,
+        /// What is open: the document, then up to 128 containers, one in the other, and
+        /// past them `extra`. `top` is the one being written into, and a key written in it
+        /// waits for its value in `key_written`.
+        frames: [1 + 128]Frame,
         extra: std.ArrayList(Frame),
         depth: usize,
         top: *Frame,

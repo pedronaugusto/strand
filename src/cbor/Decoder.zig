@@ -19,6 +19,7 @@ pub const capabilities: core.Capabilities = .{
     .named_shapes = false,
     .max_integer_bits = 65,
     .max_float_bits = 64,
+    .utf8_text = true,
 };
 
 const Frame = struct {
@@ -136,7 +137,8 @@ fn item(self: *Self, c: *core.Context, h: wire.Head, request: core.Request) Erro
         .bytes, .text => {
             const span = try self.string(c, h);
             if (h.major == .text) {
-                if (!std.unicode.utf8ValidateSlice(span.bytes)) return error.InvalidUtf8;
+                // A chunked text's chunks are each checked as they are joined.
+                if (!h.indefinite and !std.unicode.utf8ValidateSlice(span.bytes)) return error.InvalidUtf8;
                 return .{ .text = span };
             }
             return .{ .bytes = span };

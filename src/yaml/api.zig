@@ -129,7 +129,8 @@ pub fn WriteError(comptime T: type) type {
 }
 /// Writes `value` as a YAML document. A sink failure may publish a prefix;
 /// write into a fixed or allocating writer first where nothing must reach
-/// the sink unless all of it does.
+/// the sink unless all of it does. `WriteOptions.gpa` says which values are
+/// refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     // Writing allocates nothing through the core.
     var fixed: std.heap.FixedBufferAllocator = .init(&.{});

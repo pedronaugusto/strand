@@ -440,7 +440,8 @@ pub const json5 = struct {
     /// spelling for is written `Infinity`, `-Infinity` or `NaN` and not
     /// refused, and a `Value`'s number or a `Raw` is checked as JSON5. A
     /// `Raw`'s comments are written with it, a `//` one with the line break
-    /// that ends it.
+    /// that ends it. `WriteOptions.gpa` says which values are refused where it
+    /// is null.
     pub fn write(output: *std.Io.Writer, value: anytype, options: api.WriteOptions) WriteErrorOf(@TypeOf(value), true)!void {
         return writeDialect(true, output, value, options);
     }
@@ -456,10 +457,19 @@ pub const Whitespace = enum { minified, indent_1, indent_2, indent_3, indent_4, 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// What a write holds past its own storage; all of it is given back before
-    /// the call returns. With none, a value that needs it is refused
-    /// (`error.OutOfMemory`): a `std.json.Value`, which is converted first,
-    /// containers nested past 128 levels, and more than 128 keys or 4 KiB of
-    /// key bytes in open maps, held to refuse one given twice.
+    /// the call returns. With none, a value that needs it is refused with
+    /// `error.OutOfMemory`, wherever in the value the need arises:
+    ///
+    /// - a `std.json.Value` that is an integer, a float, an array or an object,
+    ///   which is converted first;
+    /// - containers nested past 128 levels, in a `Raw` too;
+    /// - more than 128 keys, or 4 KiB of key bytes, in the maps open at once,
+    ///   a `Value`'s objects among them, held to refuse one given twice;
+    /// - more than 128 names in the objects open at once in a `Raw`.
+    ///
+    /// A struct's own fields are not held, so a record of a fixed shape needs
+    /// none. A value whose shape its writer does not decide, such as one the
+    /// writer's own caller supplies, is written with an allocator.
     gpa: ?std.mem.Allocator = null,
     whitespace: Whitespace = .minified,
     /// What a null optional field is: written as `null`, or left out of its
@@ -478,6 +488,7 @@ fn WriteErrorOf(comptime T: type, comptime json5_text: bool) type {
 /// Writes `value` as checked JSON. Output is published a stage at a time, so a
 /// failure can leave a prefix in `output`; encode into a fixed or allocating
 /// writer first where nothing must reach the sink unless all of it does.
+/// `WriteOptions.gpa` says which values are refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     return writeDialect(false, output, value, options);
 }
@@ -532,7 +543,8 @@ pub const OpenObject = struct {
     /// `writeString` escapes it, and `value` as `write` writes a struct's
     /// field, after a comma where a member came before it. A name that is not
     /// UTF-8 is refused before anything is written. Nothing checks that `name`
-    /// is not one already written.
+    /// is not one already written. The options are `writeObjectOpen`'s, its
+    /// `gpa` among them.
     pub fn member(object: *OpenObject, name: []const u8, value: anytype) (WriteError(@TypeOf(value)) || error{InvalidUtf8})!void {
         if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidUtf8;
         if (!object.empty) try object.output.writeByte(',');
@@ -610,6 +622,8 @@ pub fn writeString(output: *std.Io.Writer, bytes: []const u8, invalid: InvalidUt
 /// `close`. What `output` holds after this is exactly the object so far, so a
 /// checksum taken over it covers what a reader sees in front of the member
 /// that carries it. Written minified, whatever `options.whitespace` says.
+/// `WriteOptions.gpa` says which values are refused where it is null, here and
+/// in each `OpenObject.member`.
 pub fn writeObjectOpen(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!OpenObject {
     const T = @TypeOf(value);
     comptime {

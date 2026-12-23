@@ -97,11 +97,13 @@ defaults, and `write` with its `WriteOptions` (JSONC has no writer: what is writ
 `ParseError(T)` and `WriteError(T)` name what reading and writing a `T` can fail with, for a
 function that passes them on.
 
-A write keeps what it needs in storage of its own, and a value that needs more, one of many
-map keys or deep nesting, takes it from `WriteOptions.gpa` and gives all of it back before the
-call returns; with none given, such a value is refused. TOML holds the whole document until it
-is written, so its `gpa` has no default, and the sorted profiles of CBOR and MessagePack carry
-the allocator they hold maps on.
+A write keeps what it needs in storage of its own, and a value that needs more, one of many map
+keys or deep nesting, takes it from `WriteOptions.gpa` and gives all of it back before the call
+returns; with none given, such a value is refused, with `error.OutOfMemory` (nesting past 64
+levels in YAML and XML with `error.DepthLimit`), and each `gpa` says which values those are. A
+function that writes what its own caller supplies passes an allocator. TOML holds the whole
+document until it is written, so its `gpa` has no default, and the sorted profiles of CBOR and
+MessagePack carry the allocator they hold maps on.
 
 ## JSON
 

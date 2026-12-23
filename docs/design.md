@@ -142,7 +142,9 @@ case for one: `format.parse(T, gpa, bytes, .{})` is a call of every one, and its
 
 A write's memory has one name, `gpa`. A streaming writer keeps its nesting and its open
 maps' keys inline and goes to `gpa` past that, giving all of it back before the call
-returns; null refuses a value that needs it. Where a write always needs memory the option
+returns; null refuses a value that needs it, with `OutOfMemory`, or `DepthLimit` for
+nesting in YAML and XML. A record of a fixed shape needs none, so only code that writes a
+value whose shape it does not decide has to have an allocator. Where a write always needs memory the option
 says so by its type: TOML's `gpa` is no optional, and CBOR's and MessagePack's sorted
 profiles carry their allocator, so one cannot be asked for without it.
 

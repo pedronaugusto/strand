@@ -96,8 +96,8 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// What a write holds past its own storage; all of it is given back before
-    /// the call returns. With none, a value that needs it is refused
-    /// (`error.OutOfMemory`): a map of more than 128 keys or 4 KiB of their
+    /// the call returns. With none, a value that needs it is refused with
+    /// `error.OutOfMemory`: a map of more than 128 keys or 4 KiB of their
     /// bytes, held to refuse one given twice.
     gpa: ?std.mem.Allocator = null,
 };
@@ -108,7 +108,8 @@ pub fn WriteError(comptime T: type) type {
 /// Streams `value`, a struct or a map, as a .env file: a `KEY=value` line
 /// for each member, quoted only where it must be. A sink failure may publish
 /// a prefix; write into a fixed or allocating writer first where nothing
-/// must reach the sink unless all of it does.
+/// must reach the sink unless all of it does. `WriteOptions.gpa` says which
+/// values are refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
     defer held.deinit();

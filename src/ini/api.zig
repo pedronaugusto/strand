@@ -113,8 +113,8 @@ pub const WriteOptions = struct {
     limits: core.Limits = .{},
     dialect: Dialect = .{},
     /// What a write holds past its own storage; all of it is given back before
-    /// the call returns. With none, a value that needs it is refused
-    /// (`error.OutOfMemory`): a map of more than 128 keys or sections, or
+    /// the call returns. With none, a value that needs it is refused with
+    /// `error.OutOfMemory`: a map of more than 128 keys or sections, or
     /// 4 KiB of their bytes, held to refuse one given twice.
     gpa: ?std.mem.Allocator = null,
 };
@@ -126,6 +126,7 @@ pub fn WriteError(comptime T: type) type {
 /// hold a value first, then each struct or map member as a section. A sink
 /// failure may publish a prefix; write into a fixed or allocating writer
 /// first where nothing must reach the sink unless all of it does.
+/// `WriteOptions.gpa` says which values are refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
     aegis.assert.invariant(options.dialect.valid(), valid_dialect);
     var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);

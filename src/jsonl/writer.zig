@@ -21,8 +21,12 @@ const shared = struct {
         /// level of it is counted, and a record past one is refused.
         limits: core.Limits = .{},
         /// What writing a record holds past its own storage, given back
-        /// before the record is done; see `json.WriteOptions.gpa`. A fixed
-        /// schema needs none.
+        /// before the record is done. With none, a record that needs it is
+        /// refused with `error.OutOfMemory`: a `std.json.Value`, containers
+        /// nested past 128 levels, and more than 128 keys or 4 KiB of key
+        /// bytes in open maps, as `json.WriteOptions.gpa` lists them. A
+        /// struct's own fields are not held, so a record of a fixed shape
+        /// needs none. `Bound.gpa` is not used for it.
         gpa: ?std.mem.Allocator = null,
         /// What a null optional field is, written or left out; see
         /// `json.WriteOptions.nulls`.

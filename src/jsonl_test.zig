@@ -1025,6 +1025,27 @@ test "pretty: a record is parsed once its value ends, not once per line" {
     try testing.expect(parses[1] <= 4);
 }
 
+test "a short record maps no memory to be read" {
+    const work = work_module;
+    const records = 1000;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..records) |_| try text.appendSlice(testing.allocator, "{\"kind\": \"a\\tb\", \"tags\": [\"x\", \"y\"]}\n");
+    var source: std.Io.Reader = .fixed(text.items);
+    var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{});
+    defer reader.deinit();
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    for (0..records) |_| {
+        const record = (try reader.next()).?;
+        try testing.expectEqualStrings("a\tb", record.value.kind);
+        try testing.expectEqual(2, record.value.tags.len);
+    }
+    try testing.expectEqual(records, counts.parses);
+    try testing.expectEqual(0, counts.regions);
+}
+
 test "pretty: a record whole in the buffer is parsed where it lies, once" {
     const work = work_module;
     const input = "{\n  \"kind\": \"open\",\n  \"tags\": [\n    \"a\"\n  ]\n}\n\n{\"kind\":\"flat\"}   \n{\n\"kind\": \"last\"}\n";

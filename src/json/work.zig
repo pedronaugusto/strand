@@ -9,6 +9,7 @@ pub const Counts = struct {
     parses: usize = 0,
     lane_searches: usize = 0,
     scalar_string_bytes: usize = 0,
+    regions: usize = 0,
 };
 
 threadlocal var observer: ?*Counts = null;
@@ -26,6 +27,13 @@ pub inline fn scan(bytes: usize) void {
 pub inline fn parse() void {
     if (builtin.is_test) if (observer) |counts| {
         counts.parses += 1;
+    };
+}
+
+/// `n` regions of address space reserved, each a mapping made and unmade.
+pub inline fn regions(n: usize) void {
+    if (builtin.is_test) if (observer) |counts| {
+        counts.regions += n;
     };
 }
 

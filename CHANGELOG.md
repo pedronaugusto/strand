@@ -35,6 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A parse's options no longer select code: a program that reads one type under two sets of options compiles one parse of it.
 - `core.acquireLeaky` reads under the acceptance it is given and fills its diagnostics, as `core.acquire` does.
 - A write that needs memory past its own storage gives all of it back before it returns.
+- A JSON parse of up to about a kilobyte, a log line's, maps no memory: its tape is written on the stack. Each made some eleven system calls.
+- A tape's strings and positions are read where they are written, not copied into one image, and charged once: `Parsed.requested_peak` of a JSON parse is smaller by them.
 
 ### Fixed
 

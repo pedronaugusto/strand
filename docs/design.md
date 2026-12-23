@@ -304,12 +304,13 @@ the tape with the decoder's protocol, its fast paths included, and stands
 where the decoder would stand in the input at every step, so diagnostics give
 the same offsets and paths.
 
-The tape is an `aegis.flat` image: its words stream into a reserved region as
-they are found, a container's word is written again when it closes, and the
-strings and the index are copied in when the input ends. Its worst case (a
-word per input byte, every string unescaped) is sized before anything is read;
-the tape is taken only where address space can be reserved, its offsets reach
-(an image under 4 GiB), the string, key and number limits fit a word's 28-bit
+The words, the unescaped strings and the index are each written into a region
+of their own as they are found, a container's word again when it closes, and
+read where they lie: nothing is copied. The worst case (a word per input byte,
+every string unescaped) is sized before anything is read, and one of 16 KiB,
+an input of about a kilobyte, is written in a buffer on the parse's stack, so
+a log line maps no memory. The tape is taken only where address space can be
+reserved, its offsets reach (words under 4 GiB), the string, key and number limits fit a word's 28-bit
 length, and the worst case fits what the operation may still allocate. Its
 memory is charged to `allocation_bytes` when it is written, counted in
 `requested_peak` and not in `retained_bytes`, since it is given back before the

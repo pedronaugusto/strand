@@ -6,8 +6,10 @@
 //! read of the input fails. A container's word knows how many items it holds
 //! before they are read, so the slice they go into is allocated once.
 //!
-//! The tape is a flat image (`aegis.flat`): its words stream into a region
-//! as they are found, and a container's word is written again when it closes.
+//! The words, the unescaped strings and the positions are each written once,
+//! in a region of their own, and read where they lie; a container's word is
+//! written again when it closes. A short input's are cut from a buffer on the
+//! caller's stack, so reading a log line maps no memory.
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
@@ -16,10 +18,11 @@ const limit = @import("../core/limit.zig");
 const decoding = @import("Decoder.zig");
 const strings = @import("text.zig");
 const json5_tokens = @import("json5.zig");
+const work = @import("work.zig");
 const Region = aegis.Region;
 
 /// The tape of one input.
-pub const Tape = struct {
+const Tape = struct {
     /// One per value, key and container end, in input order (`Word`).
     words: []const u64,
     /// The strings that had an escape in them, or under `.replace` a byte that
@@ -29,7 +32,6 @@ pub const Tape = struct {
     /// token, or the comma or colon before it.
     positions: []const u32,
 };
-const Image = aegis.flat.Flat(Tape);
 
 /// What a word is, in its low three bits.
 const Kind = enum(u3) { null, false, true, number, string, array, object, end };
@@ -72,28 +74,31 @@ const Word = struct {
     }
 };
 
-/// What a tape of `n` input bytes may take at most: its image, and the
-/// strings, positions and open containers written beside it before they
-/// are copied in.
+/// The bytes a tape of `n` input bytes may take at most: its parts, and the
+/// containers open while it is written.
 pub const Sizes = struct {
-    image: usize,
+    words: usize,
     strings: usize,
     positions: usize,
     stack: usize,
 
     fn total(s: Sizes) usize {
-        return s.image +| s.strings +| s.positions +| s.stack;
+        return s.words +| s.strings +| s.positions +| s.stack;
     }
 };
+
+/// Where the tape of a short input is written, on the caller's stack: room for
+/// one of a kilobyte at the default limits.
+pub const Small = struct { bytes: [16 << 10]u8 align(@alignOf(u64)) };
 
 /// An open container while the tape is written.
 const Open = struct { index: u32, items: u32, object: bool, key: bool };
 
 /// The sizes of the tape of `n` input bytes, or `null` where it cannot be
-/// written: no address space to reserve on this target, an image past the 4
-/// GiB its offsets reach, lengths past the 28 bits a word holds, or more than
-/// the operation may still allocate. Every token is a byte at least, so a
-/// tape has at most `n` words; a string unescaped is no longer than it was
+/// written: no address space to reserve on this target, words past 4 GiB, so
+/// that every position and index is 32 bits, lengths past the 28 bits a word
+/// holds, or more than the operation may still allocate. Every token is a byte
+/// at least, so a tape has at most `n` words; a string unescaped is no longer than it was
 /// written but under `.replace`, where a bad byte becomes three.
 pub fn fits(c: *const core.Context, n: usize) ?Sizes {
     if (!Region.can_reserve) return null;
@@ -103,51 +108,77 @@ pub fn fits(c: *const core.Context, n: usize) ?Sizes {
     const wide: u64 = n;
     const unescaped = if (c.acceptance.invalid_unicode == .refuse) wide else wide * 3;
     const positions = (wide + 1) * @sizeOf(u32);
-    // The image: its head and the alignment before each part, then the parts.
-    const image = 64 + wide * @sizeOf(u64) + unescaped + positions;
-    if (image >= 1 << 32) return null;
+    const words = wide * @sizeOf(u64);
+    if (words >= 1 << 32) return null;
     const stack = (@min(wide, c.limits.depth) + 1) * @sizeOf(Open);
-    const sizes: Sizes = .{ .image = @intCast(image), .strings = @intCast(unescaped), .positions = @intCast(positions), .stack = @intCast(stack) };
+    const sizes: Sizes = .{ .words = @intCast(words), .strings = @intCast(unescaped), .positions = @intCast(positions), .stack = @intCast(stack) };
     if (sizes.total() > c.allocationLeft()) return null;
     return sizes;
 }
 
-/// A tape written, in the region that holds it.
+/// A tape written, in the regions that hold it.
 pub const Written = struct {
-    region: Region,
-    view: Image.View,
+    regions: Regions,
+    tape: Tape,
 
     pub fn deinit(w: *Written) void {
-        w.region.deinit();
+        w.regions.deinit();
         w.* = undefined;
     }
 };
 
-/// The four regions a tape is written in.
+/// The three regions a tape is held in, and the one its open containers are
+/// kept in while it is written.
 const Regions = struct {
-    image: Region,
+    words: Region,
     strings: Region,
     positions: Region,
     stack: Region,
 
+    /// Cut from `small`, or null where the worst case is past it.
+    fn within(small: *Small, sizes: Sizes) ?Regions {
+        if (sizes.total() > small.bytes.len) return null;
+        var rest: []u8 = &small.bytes;
+        // Each part's size is a whole number of its items, so in this order,
+        // the widest first, each starts aligned.
+        const words = cut(&rest, sizes.words);
+        const positions = cut(&rest, sizes.positions);
+        const stack = cut(&rest, sizes.stack);
+        return .{ .words = words, .strings = cut(&rest, sizes.strings), .positions = positions, .stack = stack };
+    }
+    fn cut(rest: *[]u8, n: usize) Region {
+        const part = rest.*[0..n];
+        rest.* = rest.*[n..];
+        return .fixed(part);
+    }
+
     fn reserve(sizes: Sizes) ?Regions {
-        var image = Region.reserve(.init(sizes.image)) catch return null;
+        work.regions(4);
+        var words = Region.reserve(.init(sizes.words)) catch return null;
         var unescaped = Region.reserve(.init(sizes.strings)) catch {
-            image.deinit();
+            words.deinit();
             return null;
         };
         var positions = Region.reserve(.init(sizes.positions)) catch {
             unescaped.deinit();
-            image.deinit();
+            words.deinit();
             return null;
         };
         const stack = Region.reserve(.init(sizes.stack)) catch {
             positions.deinit();
             unescaped.deinit();
-            image.deinit();
+            words.deinit();
             return null;
         };
-        return .{ .image = image, .strings = unescaped, .positions = positions, .stack = stack };
+        return .{ .words = words, .strings = unescaped, .positions = positions, .stack = stack };
+    }
+
+    /// The tape's own, the stack's given back once it is written.
+    fn deinit(r: *Regions) void {
+        r.words.deinit();
+        r.strings.deinit();
+        r.positions.deinit();
+        r.* = undefined;
     }
 };
 
@@ -159,22 +190,22 @@ fn failure(err: Region.Error) error{OutOfMemory} {
     };
 }
 
-/// Checks `input` whole and writes its tape, charging what the decoder
-/// charges for it and the tape's memory, or `null`, nothing read or charged,
-/// where the regions it is written in cannot be reserved.
-pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []const u8, sizes: Sizes) core.DecodeError!?Written {
-    var regions = Regions.reserve(sizes) orelse return null;
-    errdefer regions.image.deinit();
-    defer regions.strings.deinit();
-    defer regions.positions.deinit();
+/// Checks `input` whole and writes its tape, in `small` where it fits there,
+/// charging what the decoder charges for it and the tape's memory, or `null`,
+/// nothing read or charged, where the regions it is written in cannot be
+/// reserved. `small` outlives what is written.
+pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []const u8, sizes: Sizes, small: *Small) core.DecodeError!?Written {
+    var regions = Regions.within(small, sizes) orelse Regions.reserve(sizes) orelse return null;
     defer regions.stack.deinit();
-    var image_tail = regions.image.tail(u8) catch |err| return failure(err);
+    errdefer {
+        regions.words.deinit();
+        regions.strings.deinit();
+        regions.positions.deinit();
+    }
+    var words = regions.words.tail(u64) catch |err| return failure(err);
     var unescaped = regions.strings.tail(u8) catch |err| return failure(err);
     var positions = regions.positions.tail(u32) catch |err| return failure(err);
     var stack = regions.stack.tail(Open) catch |err| return failure(err);
-    var image = aegis.flat.Image.init(&image_tail, .init(2)) catch |err| return failure(err);
-    var root = Image.builder(&image) catch |err| return failure(err);
-    var words = root.begin(.words) catch |err| return failure(err);
 
     const Wire = decoding.Dialect(grammar);
     var d: Wire = undefined;
@@ -206,7 +237,7 @@ pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []cons
             .end => end: {
                 const open = stack.items()[stack.len() - 1];
                 stack.shrink(stack.len() - 1);
-                words.put(open.index, Word.container(if (open.object) .object else .array, open.items, count));
+                words.items()[open.index] = Word.container(if (open.object) .object else .array, open.items, count);
                 break :end Word.scalar(.end);
             },
             .text => |span| if (span.lifetime == .transient)
@@ -218,7 +249,7 @@ pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []cons
             .none => Word.scalar(.null),
             else => unreachable, // the decoder makes no other event
         };
-        words.append(w) catch |err| return failure(err);
+        _ = words.append(w) catch |err| return failure(err);
         count += 1;
         if (d.rootEnd() != null) break;
     }
@@ -227,13 +258,9 @@ pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []cons
         if (c.diagnostics) |diagnostics| diagnostics.offset = d.offset();
         return err;
     };
-    words.end();
-    root.set(.strings, unescaped.items()) catch |err| return failure(err);
-    root.set(.positions, positions.items()) catch |err| return failure(err);
-    root.end();
-    const bytes = image.finish();
-    try c.hold(bytes.len +| unescaped.len() +| positions.len() * @sizeOf(u32) +| deepest * @sizeOf(Open));
-    return .{ .region = regions.image, .view = Image.view(bytes) };
+    const tape: Tape = .{ .words = words.seal(), .strings = unescaped.seal(), .positions = positions.seal() };
+    try c.hold(tape.words.len * @sizeOf(u64) +| tape.strings.len +| tape.positions.len * @sizeOf(u32) +| deepest * @sizeOf(Open));
+    return .{ .regions = regions, .tape = tape };
 }
 
 /// The tape of a dialect's input read as the core's events: the decoder's
@@ -251,14 +278,12 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
         const State = enum(u8) { first, member, value, after };
         // a parser's frame, whose transitions are the decoder's: the next word decides the edge, as the next byte decides the decoder's, held to the differential test against it
         const Frame = struct { object: bool, check_keys: bool, state: State, key_start: usize };
-        const Words = @TypeOf(@as(Image.View, undefined).get(.words));
-        const Positions = @TypeOf(@as(Image.View, undefined).get(.positions));
         const Accepting = struct { reject_duplicates: bool, unicode: strings.Unicode };
         const Self = @This();
 
-        words: Words,
+        words: []const u64,
         tape_strings: []const u8,
-        positions: Positions,
+        positions: []const u32,
         input: []const u8,
         /// The next word.
         index: usize,
@@ -277,12 +302,11 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
 
         /// Starts `self` over `written`, the tape of `input`, built where it lies.
         pub fn init(self: *Self, c: *core.Context, written: *const Written, input: []const u8) void {
-            const view = written.view;
-            self.words = view.get(.words);
-            self.tape_strings = view.get(.strings);
-            self.positions = view.get(.positions);
+            self.words = written.tape.words;
+            self.tape_strings = written.tape.strings;
+            self.positions = written.tape.positions;
             self.input = input;
-            self.begin(0, wordCount(self.words), c.allocator(), .{
+            self.begin(0, self.words.len, c.allocator(), .{
                 .reject_duplicates = c.acceptance.duplicates == .reject,
                 .unicode = c.acceptance.invalid_unicode,
             });
@@ -304,17 +328,14 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
             self.* = undefined;
         }
 
-        inline fn wordCount(words: Words) usize {
-            return if (comptime Words == []const u64) words.len else words.len();
-        }
         inline fn word(self: *const Self, i: usize) u64 {
-            return if (comptime Words == []const u64) self.words[i] else self.words.at(i);
+            return self.words[i];
         }
         inline fn kindAt(self: *const Self, i: usize) Kind {
             return Word.kind(self.word(i));
         }
         inline fn position(self: *const Self, i: usize) usize {
-            return if (comptime Positions == []const u32) self.positions[i] else self.positions.at(i);
+            return self.positions[i];
         }
         /// The word at the cursor is read: the decoder stands where it stood
         /// before the next.
@@ -394,7 +415,7 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
         /// The word whose token is at `from`, or the comma or colon before it.
         fn wordAt(self: *const Self, from: usize) usize {
             var low: usize = 0;
-            var high: usize = wordCount(self.words);
+            var high: usize = self.words.len;
             while (high - low > 1) {
                 const middle = low + (high - low) / 2;
                 if (self.position(middle) <= from) low = middle else high = middle;

@@ -95,6 +95,46 @@ fn expectSameEverywhere(comptime grammar: Grammar, comptime shape: json.Shape, i
     inline for (targets) |T| try expectSame(T, grammar, shape, input, options);
 }
 
+test "a tape on the stack and one in regions read alike, up to the size that parts them" {
+    const work = @import("../json/work.zig");
+    const gpa = testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    var on_stack: usize = 0;
+    // Every token a byte, and every one an escaped string: the widest a tape is.
+    for ([_][]const u8{ "1", "[]", "\"\\n\"" }) |item| for ([_]usize{ 1, 2, 60, 200, 280, 380, 560, 570, 600, 2000 }) |n| {
+        text.clearRetainingCapacity();
+        try text.append(gpa, '[');
+        for (0..n) |i| {
+            if (i != 0) try text.append(gpa, ',');
+            try text.appendSlice(gpa, item);
+        }
+        try text.append(gpa, ']');
+        const before = counts.regions;
+        try expectSame(json.Value, .json, .{}, text.items, .{});
+        if (counts.regions == before) on_stack += 1 else try testing.expect(text.items.len > 1000);
+    };
+    try testing.expect(on_stack > 10);
+}
+
+test "a tape's parts are charged once, where they are written" {
+    const n = 1000;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "[1");
+    for (1..n) |_| try text.appendSlice(testing.allocator, ",1");
+    try text.append(testing.allocator, ']');
+    var parsed = try json.parse(json.Value, testing.allocator, text.items, .{});
+    defer parsed.deinit();
+    // A word for each number and the array's two, a position before each word
+    // and after the last, and the one container open.
+    const tape_bytes = (n + 2) * 8 + (n + 3) * 4 + 12;
+    try testing.expect(parsed.requested_peak - parsed.retained_bytes <= tape_bytes);
+}
+
 test "the tape reads the JSON suite as streaming reads it" {
     for (json_suite.cases) |case| {
         try expectSameEverywhere(.json, .{}, case.input, .{});

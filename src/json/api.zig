@@ -151,7 +151,8 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar, comptime readin
             work.parse();
             try c.input(input.len);
             if (backend != .stream) {
-                if (tape.fits(c, input.len)) |sizes| if (try tape.write(grammar, c, input, sizes)) |written| {
+                var small: tape.Small = undefined;
+                if (tape.fits(c, input.len)) |sizes| if (try tape.write(grammar, c, input, sizes, &small)) |written| {
                     var held = written;
                     defer held.deinit();
                     var reader: Reader = undefined;
@@ -308,7 +309,8 @@ pub fn Of(comptime grammar: decoding.Grammar, comptime shape: Shape) type {
         /// writing alone, the syntax and wire limits it finds.
         pub fn writeTapeOnly(arena: std.mem.Allocator, input: []const u8, options: Options) core.DecodeError!void {
             var c = context(arena, options);
-            var written = (try tape.write(grammar, &c, input, tape.fits(&c, input.len) orelse return error.OutOfMemory)) orelse return error.OutOfMemory;
+            var small: tape.Small = undefined;
+            var written = (try tape.write(grammar, &c, input, tape.fits(&c, input.len) orelse return error.OutOfMemory, &small)) orelse return error.OutOfMemory;
             written.deinit();
         }
     };

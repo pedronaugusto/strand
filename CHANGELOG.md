@@ -26,6 +26,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `strand.jsonrpc`: JSON-RPC 2.0's messages, read off their bytes and written, without I/O. `decode` tells a request, a notification, a result and a failure apart and hands on `params`, `result` and `data` as they were written; `decodeBatch` reads a batch's elements each on its own; `Diagnostics` holds the code and the id to answer a refused message with; the writers take the structs `decode` gives.
 - `json.Reading(shape)`, `json.jsonc.Reading(shape)`, `json.json5.Reading(shape)` and `jsonl.Reading(shape)`: the same namespace with members merged or left to each type's `strand.duplicates`, or with nulls kept.
+- A `json.Value` is read from CBOR and MessagePack with its numbers, which were `error.UnexpectedType`: an integer as its decimal digits, a float as the shortest spelling that reads back as it. A NaN or an infinity is `error.UnsupportedValue`, and a float no `f64` holds `error.InexactNumber`.
+- A `json.Value` is written to every format that has its shapes, where only JSON's compiled: a number spelled as an integer is written as one, any other as an `f64`, and one out of the format's range is `error.NumberOutOfRange`.
 - Every format names what a parse and a write of a type can fail with, `ParseError(T)` and `WriteError(T)`; `csv.Writer(Row)` names `Error`.
 
 ### Changed

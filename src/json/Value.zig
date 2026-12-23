@@ -1,5 +1,10 @@
 //! JSON-native dynamic values retain validated numeric lexemes and object order.
+//! A format whose numbers are binary (CBOR, MessagePack) has no lexemes: its
+//! numbers are spelled here as they are read, and written to it as numbers.
+const std = @import("std");
+const aegis = @import("aegis");
 const json5_tokens = @import("json5.zig");
+const strings = @import("text.zig");
 const WireDecoder = @import("Decoder.zig").Dialect(.json);
 const core = @import("../core.zig");
 /// An object's member: the core's key and value pair, so the pairs an object
@@ -12,11 +17,16 @@ pub const Value = union(enum) {
     pub const strand_json_schema = "true";
     null_value,
     boolean: bool,
+    /// As it was written; from a format whose numbers are binary, an integer's
+    /// decimal digits, or the shortest spelling that reads back as a float.
     number: []const u8,
     string: []const u8,
     array: []const Value,
     object: []const Member,
     pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Value {
+        // Every number of JSON's own is a lexeme: its decoder compiles no
+        // spelling of one.
+        const as_written = @TypeOf(access.*).Format == WireDecoder.Format;
         return switch (try access.peek()) {
             .none => blk: {
                 _ = try access.read(?bool);
@@ -24,6 +34,8 @@ pub const Value = union(enum) {
             },
             .boolean => .{ .boolean = try access.read(bool) },
             .number => .{ .number = try access.number() },
+            .integer => if (comptime as_written) error.UnexpectedType else .{ .number = try integerSpelling(access) },
+            .floating => |exact| if (comptime as_written) error.UnexpectedType else .{ .number = try floatSpelling(exact, access) },
             .text => .{ .string = try access.read([]const u8) },
             .begin => |header| if (header.kind == .sequence)
                 .{ .array = try access.read([]const Value) }
@@ -45,8 +57,67 @@ pub const Value = union(enum) {
                 // is refused as JSON.
                 try access.chargeWork(v.len);
                 if (!json5_tokens.validNumber(v)) return error.InvalidRaw;
-                try access.raw(WireDecoder.Format, v);
+                if (comptime @TypeOf(access.*).Format == WireDecoder.Format) try access.raw(WireDecoder.Format, v) else try writeNumber(v, access);
             },
         }
     }
 };
+
+/// The decimal digits of the integer read next, of 128 bits at most.
+fn integerSpelling(access: anytype) @TypeOf(access.*).Error![]const u8 {
+    // The longest, the least i128: a minus and 39 digits.
+    var buffer: [40]u8 = undefined;
+    return kept(strings.decimal(&buffer, try access.read(i128)), access);
+}
+
+/// The shortest spelling that reads back as `exact`, the float read next.
+/// JSON has none for one that is not finite, which is `UnsupportedValue`.
+fn floatSpelling(exact: f128, access: anytype) @TypeOf(access.*).Error![]const u8 {
+    if (!std.math.isFinite(exact)) return error.UnsupportedValue;
+    const value = try access.read(f64);
+    if (@as(f128, value) != exact) return error.InexactNumber;
+    var buffer: [64]u8 = undefined;
+    const magnitude = @abs(value);
+    // Below 2^53 the digits of a whole float are the integer it is. From there
+    // the shortest can be those of another integer near it, so they are spelled
+    // with an exponent, as a float alone is.
+    const decimals = magnitude == 0 or (magnitude >= 1e-7 and magnitude < 1 << 53);
+    const spelling = (if (decimals) std.mem.print(&buffer, "{}", .{value}) else std.mem.print(&buffer, "{e}", .{value})) catch aegis.assert.never("64 bytes hold a double's shortest form in either layout");
+    return kept(spelling, access);
+}
+
+/// `spelling` in the result's storage.
+fn kept(spelling: []const u8, access: anytype) @TypeOf(access.*).Error![]const u8 {
+    try access.chargeWork(spelling.len);
+    const copy = try access.alloc(u8, spelling.len);
+    @memcpy(copy, spelling);
+    return copy;
+}
+
+/// `lexeme`, one number as JSON5 spells one, written as a number of a format
+/// that is not JSON: an integer where it is spelled as one, never rounded, and
+/// otherwise the nearest double. `NumberOutOfRange` where the format's
+/// integers or a double do not reach it.
+fn writeNumber(lexeme: []const u8, access: anytype) @TypeOf(access.*).Error!void {
+    if (integral(lexeme)) return access.write(json5_tokens.integer(i128, lexeme, access.context) catch |err| return refusal(err));
+    return access.write(json5_tokens.floating(f64, lexeme, false, access.context) catch |err| return refusal(err));
+}
+
+/// Whether `lexeme` is spelled as an integer: digits alone, decimal or
+/// hexadecimal. `-0` is not one: only a float has a negative zero.
+fn integral(lexeme: []const u8) bool {
+    const negative = lexeme[0] == '-';
+    const unsigned = lexeme[@intFromBool(negative or lexeme[0] == '+')..];
+    const hexadecimal = unsigned.len > 1 and (unsigned[1] == 'x' or unsigned[1] == 'X');
+    const digits = if (hexadecimal) unsigned[2..] else unsigned;
+    if (negative and std.mem.allEqual(u8, digits, '0')) return false;
+    return hexadecimal or std.mem.findNone(u8, digits, "0123456789") == null;
+}
+
+/// Why a number that is checked is not written.
+fn refusal(err: core.DecodeError) error{ WorkLimit, NumberOutOfRange } {
+    return switch (err) {
+        error.WorkLimit => error.WorkLimit,
+        else => error.NumberOutOfRange,
+    };
+}

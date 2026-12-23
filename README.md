@@ -122,7 +122,11 @@ checked like the rest. The default limits are 16 MiB of input or output, 128
 levels, 1,048,576 items, 8 MiB strings, 64 KiB keys, 1,024 digits, 32 MiB of
 memory and 128 Mi units of work; `ParseOptions.limits` raises or lowers them.
 `json.Value` is a value of any shape, its numbers kept as written; `parseStdValue`
-reads into `std.json.Value` under the same limits. `json.jsonc.parse`, `parseOwned`
+reads into `std.json.Value` under the same limits. CBOR and MessagePack read into a
+`json.Value` too: an integer is its decimal digits, a float the shortest spelling that
+reads back as it, and a NaN or an infinity, which JSON cannot spell, is
+`error.UnsupportedValue`. Written to them, a number spelled as an integer is an integer and
+any other a float. `json.jsonc.parse`, `parseOwned`
 and `parseLeaky` read JSONC, the JSON of editors' settings and `tsconfig.json`: `//`
 and `/* */` comments wherever whitespace may be, and a comma after a container's last
 member or element, with JSON's options and promises; it is written as JSON. JSON5 is

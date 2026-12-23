@@ -3,6 +3,7 @@
 //! values both ways, and properties over generated items and bytes.
 const std = @import("std");
 const cbor = @import("cbor.zig");
+const json = @import("json.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -247,6 +248,77 @@ test "typed values both ways: text apart from bytes, tags and undefined refused"
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     try std.testing.expectError(error.NumberOutOfRange, cbor.write(&out.writer, @as(u128, 1 << 64), .{}));
+}
+
+test "a json.Value takes CBOR's numbers as JSON spells them, and is written back with the same values" {
+    // The item, its number in JSON, and what that is written as where it is not the item.
+    inline for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "00", "0", null },
+        .{ "20", "-1", null },
+        .{ "1bffffffffffffffff", "18446744073709551615", null },
+        .{ "3bffffffffffffffff", "-18446744073709551616", null },
+        .{ "f93e00", "1.5", null },
+        .{ "fb3ff199999999999a", "1.1", null },
+        .{ "f98000", "-0", null },
+        .{ "f90001", "5.960464477539063e-8", null },
+        .{ "f90400", "0.00006103515625", null },
+        .{ "fb7e37e43c8800759c", "1e300", null },
+        // A whole float below 2^53 is spelled, and written, as the integer it is.
+        .{ "f90000", "0", "00" },
+        .{ "fa47c35000", "100000", "1a000186a0" },
+        .{ "fb433fffffffffffff", "9007199254740991", "1b001fffffffffffff" },
+        // From 2^53 its shortest digits are not its own, and it stays a float.
+        .{ "fa5a000000", "9.007199254740992e15", null },
+        .{ "fa5f000000", "9.223372036854776e18", null },
+    }) |case| {
+        const input = bytesOf(case[0]);
+        var parsed = try cbor.parse(json.Value, gpa, &input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case[1], parsed.value.number);
+        const back = try written(parsed.value, .{});
+        defer gpa.free(back);
+        try std.testing.expectEqualSlices(u8, &bytesOf(case[2] orelse case[0]), back);
+    }
+    // JSON has no NaN and no infinity.
+    inline for (.{ "f97e00", "f97c00", "f9fc00" }) |hex|
+        try std.testing.expectError(error.UnsupportedValue, cbor.parse(json.Value, gpa, &bytesOf(hex), .{}));
+    // Nor has it bytes, tags or keys that are not text.
+    inline for (.{ "4161", "c11a514b67b0", "a10102" }) |hex|
+        try std.testing.expectError(error.UnexpectedType, cbor.parse(json.Value, gpa, &bytesOf(hex), .{}));
+    // Numbers inside containers, written as JSON and as CBOR.
+    const nested = bytesOf("a261618401f93e00f6f561626178");
+    var parsed = try cbor.parse(json.Value, gpa, &nested, .{});
+    defer parsed.deinit();
+    var text: std.Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    try json.write(&text.writer, parsed.value, .{});
+    try std.testing.expectEqualStrings("{\"a\":[1,1.5,null,true],\"b\":\"x\"}", text.written());
+    const back = try written(parsed.value, .{});
+    defer gpa.free(back);
+    try std.testing.expectEqualSlices(u8, &nested, back);
+}
+
+test "a json.Value's number is written to CBOR as an integer where it is spelled as one, and as a float otherwise" {
+    inline for (.{
+        .{ "5", "05" },
+        .{ "+5", "05" },
+        .{ "0x1F", "181f" },
+        .{ "5.0", "f94500" },
+        .{ "1e2", "f95640" },
+        .{ "0.1", "fb3fb999999999999a" },
+        .{ "-0x0", "f98000" },
+        .{ "-Infinity", "f9fc00" },
+        .{ "NaN", "f97e00" },
+    }) |case| {
+        const bytes = try written(json.Value{ .number = case[0] }, .{});
+        defer gpa.free(bytes);
+        try std.testing.expectEqualSlices(u8, &bytesOf(case[1]), bytes);
+    }
+    // An integer is never rounded, and a float past a double's range has no value here.
+    for ([_][]const u8{ "18446744073709551616", "-18446744073709551617", "1000000000000000000000000000000000000000000000000000000000000", "1e400" }) |number|
+        try std.testing.expectError(error.NumberOutOfRange, written(json.Value{ .number = number }, .{}));
+    for ([_][]const u8{ "", "-", "01", "1 " }) |number|
+        try std.testing.expectError(error.InvalidRaw, written(json.Value{ .number = number }, .{}));
 }
 
 test "tags by name: a value under its own, bignums, date-times and epoch seconds" {

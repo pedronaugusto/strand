@@ -462,6 +462,53 @@ test "typed values both ways: str apart from bin, extensions, integers apart fro
     try std.testing.expectEqualSlices(u8, &bytesOf("ca7f800001"), single);
 }
 
+test "a json.Value takes MessagePack's numbers as JSON spells them, and is written back with the same values" {
+    // The value, its number in JSON, and what that is written as where it is not the value.
+    inline for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "07", "7", null },
+        .{ "ff", "-1", null },
+        .{ "cfffffffffffffffff", "18446744073709551615", null },
+        .{ "d38000000000000000", "-9223372036854775808", null },
+        .{ "ca3fc00000", "1.5", null },
+        .{ "cb3ff199999999999a", "1.1", null },
+        // A float 32 is the double it widens to.
+        .{ "ca3dcccccd", "0.10000000149011612", null },
+        .{ "ca80000000", "-0", null },
+        // A whole float below 2^53 is spelled, and written, as the integer it is.
+        .{ "cac0400000", "-3", "fd" },
+        // From 2^53 it stays a float, one past the integers' range among them.
+        .{ "ca5f000000", "9.223372036854776e18", null },
+        .{ "cadf800000", "-1.8446744073709552e19", null },
+    }) |case| {
+        const input = bytesOf(case[0]);
+        var parsed = try msgpack.parse(json.Value, gpa, &input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case[1], parsed.value.number);
+        const back = try written(parsed.value, .{});
+        defer gpa.free(back);
+        try std.testing.expectEqualSlices(u8, &bytesOf(case[2] orelse case[0]), back);
+    }
+    // JSON has no NaN and no infinity.
+    inline for (.{ "ca7fc00000", "ca7f800000", "caff800000" }) |hex|
+        try std.testing.expectError(error.UnsupportedValue, msgpack.parse(json.Value, gpa, &bytesOf(hex), .{}));
+    // Nor has it binaries, extensions or keys that are not text.
+    inline for (.{ "c40161", "d40161", "810102" }) |hex|
+        try std.testing.expectError(error.UnexpectedType, msgpack.parse(json.Value, gpa, &bytesOf(hex), .{}));
+    // Numbers inside containers, written as JSON and as MessagePack.
+    const nested = bytesOf("82a1619401ca3fc00000c0c3a162a178");
+    var parsed = try msgpack.parse(json.Value, gpa, &nested, .{});
+    defer parsed.deinit();
+    var text: std.Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    try json.write(&text.writer, parsed.value, .{});
+    try std.testing.expectEqualStrings("{\"a\":[1,1.5,null,true],\"b\":\"x\"}", text.written());
+    const back = try written(parsed.value, .{});
+    defer gpa.free(back);
+    try std.testing.expectEqualSlices(u8, &nested, back);
+    // An integer the format has none for is refused, not rounded.
+    try std.testing.expectError(error.NumberOutOfRange, written(json.Value{ .number = "-9223372036854775809" }, .{}));
+}
+
 test "a tuple of scalars is read and written with no allocation" {
     const Tuple = struct { u32, i16, f64, bool, ?u8 };
     const value: Tuple = .{ 70000, -300, 2.5, true, null };

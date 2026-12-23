@@ -154,7 +154,14 @@ may borrow only in `parse`; owned decoding copies every retained span. Failed
 owned acquisition rolls its arena back. Caller-arena acquisition bounds requested allocations per operation and is
 leaky until reset; the caller owns its backing residency. Parsed owners and the
 push decoder additionally cap arena backing residency. Dynamic `Value` uses bounded codec access and preserves number lexemes,
-ordered keys, strings, arrays and null without lossy numeric conversion.
+ordered keys, strings, arrays and null without lossy numeric conversion. Read from a format
+whose events carry integers and floats (CBOR, MessagePack), it spells each as it is read: an
+integer in decimal digits, a float in the shortest digits that read back as it, with an
+exponent from 2^53, where those digits may be another integer's. A float JSON cannot spell is
+`UnsupportedValue`. Written to such a format, a lexeme of digits alone is an integer and is
+refused where the format has none so large; any other, `-0` among them, is the nearest
+double. So a whole float below 2^53 comes back as the integer it equals, and every other
+number as it was.
 
 Parsing rejects unknown fields unless opted into validated skipping and
 rejects duplicate wire keys, including unknown/skipped keys. Wire limits also

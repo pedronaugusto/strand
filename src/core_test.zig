@@ -195,6 +195,19 @@ test "S1 numeric conversion checks signed min and destination width without floa
     try std.testing.expectEqual(@as(i257, 255), try decoded(i257, &c, &.{ 2, 255 }));
 }
 
+test "S1 a json.Value takes a float only where a double holds it" {
+    const Value = @import("json.zig").Value;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: core.Context = .init(arena.allocator(), .{}, .borrowed);
+    var input: [17]u8 = undefined;
+    input[0] = 18;
+    std.mem.writeInt(u128, input[1..], @bitCast(@as(f128, 0.25)), .little);
+    try std.testing.expectEqualStrings("0.25", (try decoded(Value, &c, &input)).number);
+    std.mem.writeInt(u128, input[1..], @bitCast(@as(f128, 0.1)), .little);
+    try std.testing.expectError(error.InexactNumber, decoded(Value, &c, &input));
+}
+
 pub const Checked = struct {
     value: u8,
     pub fn strandDeserialize(access: anytype) core.DecodeError!Checked {

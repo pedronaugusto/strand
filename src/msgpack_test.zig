@@ -690,3 +690,15 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
 test "fuzz: any bytes are a value or refused, and a value read is written as itself in no more bytes" {
     try shakedown.check(gpa, {}, anyBytes, .{ .cases = 3000 });
 }
+
+test "a map's entries are allocated once, at the count its head gives" {
+    const n = 1000;
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(gpa);
+    try input.appendSlice(gpa, &.{ 0xde, n >> 8, n & 0xff });
+    for (0..n) |i| try input.appendSlice(gpa, &.{ 0xcd, @intCast(i >> 8), @intCast(i & 0xff), 0x07 });
+    var parsed = try msgpack.parse(Value, gpa, input.items, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(n, parsed.value.map.len);
+    try std.testing.expectEqual(n * @sizeOf(msgpack.Entry), parsed.requested_peak);
+}

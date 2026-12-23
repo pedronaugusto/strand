@@ -2,8 +2,11 @@
 //! boolean, an integer, a float, a string, a sequence, or a mapping whose
 //! keys are values too, in the order they were read.
 const std = @import("std");
+const core = @import("../core.zig");
 const schema = @import("schema.zig");
-pub const Entry = struct { key: Value, value: Value };
+/// A mapping's entry: the core's key and value pair, so the pairs a mapping is
+/// read as are its entries, with no copy.
+pub const Entry = core.Pair(Value, Value);
 pub const Value = union(enum) {
     /// Null is one of its values: it reads null itself.
     pub const strand_nullable = true;
@@ -29,12 +32,8 @@ pub const Value = union(enum) {
             .text => .{ .string = try access.read([]const u8) },
             .begin => |header| if (header.kind == .sequence)
                 .{ .sequence = try access.read([]const Value) }
-            else blk: {
-                const pairs = try access.readPairs(Value, Value);
-                const entries = try access.alloc(Entry, pairs.len);
-                for (entries, pairs) |*e, p| e.* = .{ .key = p.key, .value = p.value };
-                break :blk .{ .mapping = entries };
-            },
+            else
+                .{ .mapping = try access.readPairs(Value, Value) },
             else => error.UnexpectedType,
         };
     }

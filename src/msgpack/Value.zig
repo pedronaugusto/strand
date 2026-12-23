@@ -2,8 +2,11 @@
 //! -2^63 to 2^64 - 1, str apart from bin, extensions with their type and data,
 //! and a map's keys of any kind, in order.
 const std = @import("std");
+const core = @import("../core.zig");
 const Ext = @import("codecs.zig").Ext;
-pub const Entry = struct { key: Value, value: Value };
+/// A map's entry: the core's key and value pair, so the pairs a map is
+/// read as are its entries, with no copy.
+pub const Entry = core.Pair(Value, Value);
 pub const Value = union(enum) {
     /// Null is one of its values: it reads null itself.
     pub const strand_nullable = true;
@@ -37,12 +40,8 @@ pub const Value = union(enum) {
             .tag => .{ .ext = try access.read(Ext) },
             .begin => |header| if (header.kind == .sequence)
                 .{ .array = try access.read([]const Value) }
-            else blk: {
-                const pairs = try access.readPairs(Value, Value);
-                const entries = try access.alloc(Entry, pairs.len);
-                for (entries, pairs) |*e, p| e.* = .{ .key = p.key, .value = p.value };
-                break :blk .{ .map = entries };
-            },
+            else
+                .{ .map = try access.readPairs(Value, Value) },
             else => error.UnexpectedType,
         };
     }

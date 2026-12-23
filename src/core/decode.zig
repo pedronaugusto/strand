@@ -1459,7 +1459,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             var map = try self.begin(.map);
             defer map.abort();
             // A prior's entries come first, so the count sizes nothing then.
-            const hint = if (prior.len == 0) self.cursor.opened() else null;
+            const hint = if (prior.len == 0) map.header.len orelse self.cursor.opened() else null;
             var storage: []model.Pair(K, V) = &.{};
             var n: usize = 0;
             var index: EntryIndex = .{};

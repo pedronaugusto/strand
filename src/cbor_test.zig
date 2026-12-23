@@ -3,6 +3,7 @@
 //! values both ways, and properties over generated items and bytes.
 const std = @import("std");
 const cbor = @import("cbor.zig");
+const core = @import("core.zig");
 const json = @import("json.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
@@ -449,4 +450,38 @@ test "text_or_bytes is a text string when the bytes are UTF-8 and a byte string 
         try std.testing.expectEqual(@as(u8, if (std.unicode.utf8ValidateSlice(name)) 3 else 2), major);
         try std.testing.expectEqualSlices(u8, name, (try cbor.parseLeaky(OsName, a, out.buffered(), .{})).name);
     }
+}
+
+test "text is checked once, by the decoder, wherever it stands" {
+    // What the core asks before it checks a text itself.
+    comptime std.debug.assert(cbor.capabilities.utf8_text);
+    const Named = struct { n: u8 = 0 };
+    // 0xff alone: a text, a chunk of one, a key, a member passed over and its key.
+    inline for (.{ "61ff", "7f61ffff", "a161ff00", "a1616161ff", "a17f61ffff00" }) |hex| {
+        try std.testing.expectError(error.InvalidUtf8, cbor.parse(Value, gpa, &bytesOf(hex), .{}));
+        try std.testing.expectError(error.InvalidUtf8, cbor.parse(cbor.Raw, gpa, &bytesOf(hex), .{}));
+    }
+    inline for (.{ "a161ff00", "a1616161ff", "a16161a161ff00" }) |hex| {
+        try std.testing.expectError(error.InvalidUtf8, cbor.parse(Named, gpa, &bytesOf(hex), .{ .ignore_unknown_fields = true }));
+    }
+    // A character cut in two by its chunks is not text (RFC 8949, 3.2.3).
+    try std.testing.expectError(error.InvalidUtf8, cbor.parse([]const u8, gpa, &bytesOf("7f61c361a9ff"), .{}));
+}
+
+test "a map's entries are allocated once, at the count its head gives" {
+    const n = 1000;
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(gpa);
+    try input.appendSlice(gpa, &.{ 0xb9, n >> 8, n & 0xff });
+    for (0..n) |i| try input.appendSlice(gpa, &.{ 0x19, @intCast(i >> 8), @intCast(i & 0xff), 0x07 });
+
+    var typed = try cbor.parse(core.Pairs(u32, u32), gpa, input.items, .{});
+    defer typed.deinit();
+    try std.testing.expectEqual(n, typed.value.items.len);
+    try std.testing.expectEqual(n * @sizeOf(core.Pair(u32, u32)), typed.requested_peak);
+    // And a dynamic value's are the pairs read, with no copy.
+    var dynamic = try cbor.parse(Value, gpa, input.items, .{});
+    defer dynamic.deinit();
+    try std.testing.expectEqual(n, dynamic.value.map.len);
+    try std.testing.expectEqual(n * @sizeOf(cbor.Entry), dynamic.requested_peak);
 }

@@ -641,3 +641,18 @@ test "a map's keys are held inline to 4 KiB of their bytes, past which a write n
     try std.testing.expectError(error.OutOfMemory, yaml.write(&sink.writer, over, .{}));
     try yaml.write(&sink.writer, over, .{ .gpa = gpa });
 }
+
+test "a dynamic mapping's entries are the pairs read, with no copy" {
+    const n = 1000;
+    var input: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer input.deinit();
+    for (0..n) |i| try input.writer.print("k{d}: {d}\n", .{ i, i });
+    var typed = try yaml.parse(core.Pairs([]const u8, i64), std.testing.allocator, input.written(), .{});
+    defer typed.deinit();
+    var dynamic = try yaml.parse(yaml.Value, std.testing.allocator, input.written(), .{});
+    defer dynamic.deinit();
+    try std.testing.expectEqual(n, dynamic.value.mapping.len);
+    // The document's own memory is the same for both.
+    const wider = @sizeOf(yaml.Entry) - @sizeOf(core.Pair([]const u8, i64));
+    try std.testing.expectEqual(typed.requested_peak + n * wider, dynamic.requested_peak);
+}

@@ -557,3 +557,18 @@ test "a map of thousands of keys is written, and reads back as itself" {
         try std.testing.expectEqual(wrote.value, read.value);
     }
 }
+
+test "a dynamic table's entries are the pairs read, with no copy" {
+    const n = 1000;
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    for (0..n) |i| try input.writer.print("k{d} = {d}\n", .{ i, i });
+    var typed = try toml.parse(core.Pairs([]const u8, i64), gpa, input.written(), .{});
+    defer typed.deinit();
+    var dynamic = try toml.parse(toml.Value, gpa, input.written(), .{});
+    defer dynamic.deinit();
+    try std.testing.expectEqual(n, dynamic.value.table.len);
+    // The document's own memory is the same for both.
+    const wider = @sizeOf(toml.Entry) - @sizeOf(core.Pair([]const u8, i64));
+    try std.testing.expectEqual(typed.requested_peak + n * wider, dynamic.requested_peak);
+}

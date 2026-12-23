@@ -2,10 +2,13 @@
 //! floats, each kind of date and time its own, a table's keys in the order
 //! they were read.
 const std = @import("std");
+const core = @import("../core.zig");
 const codecs = @import("codecs.zig");
 const number = @import("number.zig");
 const temporal = @import("temporal.zig");
-pub const Entry = struct { key: []const u8, value: Value };
+/// A table's entry: the core's key and value pair, so the pairs a table is
+/// read as are its entries, with no copy.
+pub const Entry = core.Pair([]const u8, Value);
 pub const Value = union(enum) {
     string: []const u8,
     integer: i64,
@@ -36,12 +39,8 @@ pub const Value = union(enum) {
             },
             .begin => |header| if (header.kind == .sequence)
                 .{ .array = try access.read([]const Value) }
-            else blk: {
-                const pairs = try access.readPairs([]const u8, Value);
-                const entries = try access.alloc(Entry, pairs.len);
-                for (entries, pairs) |*e, p| e.* = .{ .key = p.key, .value = p.value };
-                break :blk .{ .table = entries };
-            },
+            else
+                .{ .table = try access.readPairs([]const u8, Value) },
             else => error.UnexpectedType,
         };
     }

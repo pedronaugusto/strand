@@ -133,7 +133,7 @@ pub fn needsLower(key: []const u8) bool {
 }
 /// `key` lowercased by Unicode's full mapping, as Python's `str.lower`.
 pub fn lower(w: *std.Io.Writer, key: []const u8) std.Io.Writer.Error!void {
-    try xenoglyph.case.write(.lower, key, w, .{});
+    try xenoglyph.case.write(w, .lower, key, .{});
 }
 
 /// Whether `key = value` reads back as that key: some bytes, none of them a

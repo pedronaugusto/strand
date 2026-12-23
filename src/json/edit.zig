@@ -13,6 +13,7 @@ const edit = @import("../core/edit.zig");
 const decoding = @import("Decoder.zig");
 const strings = @import("text.zig");
 const api = @import("api.zig");
+const work = @import("../core/work.zig");
 
 const Wire = decoding.Dialect(.jsonc);
 pub const Error = edit.Error;
@@ -51,6 +52,10 @@ const Place = struct {
     parent: ?Container = null,
     index: usize = 0,
 };
+/// What looking for a pointer gives: a place, or, where nothing is there, the
+/// container its last token names nothing in; null where the pointer does not
+/// reach one.
+const Reached = union(enum) { place: Place, missing: ?Container };
 
 /// A JSONC document held as its text, edited in place.
 pub const Edit = struct {
@@ -78,15 +83,19 @@ pub const Edit = struct {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const text = self.bytes();
         const path = try edit.Pointer.parse(pointer);
-        if (try self.find(a, path)) |place| {
-            const spelled = try self.spell(a, value, edit.indentation(text, place.start));
-            return self.commit(a, .{ .start = place.start, .end = place.end, .replacement = spelled });
-        }
+        return self.put(a, path, try self.find(a, path), value);
+    }
+    /// `set`, once `path` is looked for.
+    fn put(self: *Edit, a: std.mem.Allocator, path: edit.Pointer, reached: Reached, value: anytype) Error!void {
+        const container = switch (reached) {
+            .place => |place| {
+                const spelled = try self.spell(a, value, edit.indentation(self.bytes(), place.start));
+                return self.commit(a, .{ .start = place.start, .end = place.end, .replacement = spelled });
+            },
+            .missing => |within| within orelse return error.PathNotFound,
+        };
         const split = path.split() orelse return error.PathNotFound;
-        const parent = (try self.find(a, split.parent)) orelse return error.PathNotFound;
-        const container = try readContainer(a, text, parent.start, self.options) orelse return error.PathNotFound;
         if (container.object) {
             var name: std.Io.Writer.Allocating = .init(a);
             api.write(&name.writer, split.last.unescape(try a.alloc(u8, split.last.written.len)), .{}) catch |err| return inMemory(err);
@@ -103,9 +112,12 @@ pub const Edit = struct {
         const a = arena.allocator();
         const path = try edit.Pointer.parse(pointer);
         const split = path.split() orelse return error.PathNotFound;
-        const parent = (try self.find(a, split.parent)) orelse return error.PathNotFound;
-        const container = try readContainer(a, self.bytes(), parent.start, self.options) orelse return error.PathNotFound;
-        if (container.object) return self.set(pointer, value);
+        const reached = try self.find(a, path);
+        const container = switch (reached) {
+            .place => |place| place.parent,
+            .missing => |within| within,
+        } orelse return error.PathNotFound;
+        if (container.object) return self.put(a, path, reached, value);
         const at = if (split.last.isEnd()) container.children.len else split.last.index() orelse return error.PathNotFound;
         if (at > container.children.len) return error.PathNotFound;
         return self.add(a, container, at, null, value);
@@ -117,7 +129,10 @@ pub const Edit = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const text = self.bytes();
-        const place = (try self.find(a, try edit.Pointer.parse(pointer))) orelse return error.PathNotFound;
+        const place = switch (try self.find(a, try edit.Pointer.parse(pointer))) {
+            .place => |found| found,
+            .missing => return error.PathNotFound,
+        };
         const container = place.parent orelse return error.PathNotFound;
         const child = container.children[place.index];
         const after = space(text, child.value_end);
@@ -149,27 +164,30 @@ pub const Edit = struct {
         try self.commit(a, .{ .start = own_start, .end = own_end, .replacement = "" });
     }
 
-    /// The place `path` reaches, or null where nothing is there.
-    fn find(self: *Edit, a: std.mem.Allocator, path: edit.Pointer) Error!?Place {
+    /// The place `path` reaches, each container on the way to it read once.
+    fn find(self: *Edit, a: std.mem.Allocator, path: edit.Pointer) Error!Reached {
         const text = self.bytes();
         const root_start = space(text, 0);
-        var place: Place = .{ .start = root_start, .end = try valueEnd(text, root_start, self.options) };
+        if (path.done()) return .{ .place = .{ .start = root_start, .end = try valueEnd(text, root_start, self.options) } };
+        var place: Place = .{ .start = root_start, .end = undefined }; // `end` is set by the first token
         var rest = path;
         while (rest.next()) |token| {
-            const container = try readContainer(a, text, place.start, self.options) orelse return null;
+            const container = try readContainer(a, text, place.start, self.options) orelse return .{ .missing = null };
+            // Where the token is not the last, nothing is added for it.
+            const missing: Reached = .{ .missing = if (rest.done()) container else null };
             const k: usize = if (container.object) blk: {
                 // The last member of a name, as a reader keeping the last does.
                 var found: ?usize = null;
                 for (container.children, 0..) |child, i| if (try nameIs(a, child, token)) {
                     found = i;
                 };
-                break :blk found orelse return null;
-            } else token.index() orelse return null;
-            if (k >= container.children.len) return null;
+                break :blk found orelse return missing;
+            } else token.index() orelse return missing;
+            if (k >= container.children.len) return missing;
             const child = container.children[k];
             place = .{ .start = child.value_start, .end = child.value_end, .parent = container, .index = k };
         }
-        return place;
+        return .{ .place = place };
     }
 
     /// A new member or element at `at` among `container`'s: on a line of its
@@ -248,12 +266,24 @@ fn inMemory(err: Error) Error {
     return if (err == error.WriteFailed) error.OutOfMemory else err;
 }
 
-/// Whether `text` reads as JSONC.
+/// Whether `text` reads as JSONC: passed over as a value no one asks for is,
+/// with nothing made of it.
 fn check(gpa: std.mem.Allocator, text: []const u8, options: EditOptions) Error!void {
+    work.editRead();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    // Checked as every value is, kept as its bytes: no tree built to be dropped.
-    _ = try api.jsonc.parseLeaky(api.Raw, arena.allocator(), text, .{ .limits = options.limits, .duplicates = .last });
+    var c: core.Context = .init(arena.allocator(), options.limits, .borrowed);
+    c.acceptance.duplicates = .last;
+    checked(&c, text) catch |err| return if (err == error.OutOfMemory and c.allocation_limited) error.AllocationLimit else err;
+}
+fn checked(c: *core.Context, text: []const u8) Error!void {
+    try c.input(text.len);
+    var d: Wire = undefined;
+    d.init(c, text);
+    d.checking = true;
+    defer d.deinit();
+    if (!try d.pass(c)) return error.SyntaxError;
+    try d.endInput(c);
 }
 
 /// Where the white space and comments after `at` end.
@@ -288,6 +318,7 @@ fn lineRest(text: []const u8, at: usize) ?usize {
 
 /// Where the value at `start` ends.
 fn valueEnd(text: []const u8, start: usize, options: EditOptions) Error!usize {
+    work.editRead();
     var c: core.Context = .init(.failing, options.limits, .borrowed);
     var d: Wire = undefined;
     d.init(&c, text);
@@ -301,6 +332,7 @@ fn valueEnd(text: []const u8, start: usize, options: EditOptions) Error!usize {
 fn readContainer(a: std.mem.Allocator, text: []const u8, start: usize, options: EditOptions) Error!?Container {
     if (start >= text.len or (text[start] != '{' and text[start] != '[')) return null;
     const object = text[start] == '{';
+    work.editRead();
     var c: core.Context = .init(.failing, options.limits, .borrowed);
     var d: Wire = undefined;
     d.init(&c, text);

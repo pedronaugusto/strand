@@ -6,6 +6,7 @@ const std = @import("std");
 const json = @import("json.zig");
 const toml = @import("toml.zig");
 const yaml = @import("yaml.zig");
+const work = @import("core/work.zig");
 
 const gpa = std.testing.allocator;
 
@@ -74,6 +75,34 @@ test "JSONC: removals take their separators and their lines" {
     try std.testing.expectEqualStrings("{\n  \"a\": 1\n  // about b\n}\n", lines.bytes());
     try lines.set("/c", @as(u8, 3));
     try std.testing.expectEqualStrings("{\n  \"a\": 1,\n  \"c\": 3\n  // about b\n}\n", lines.bytes());
+}
+
+test "JSONC: an edit reads each container on its way once, and the text it makes once" {
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    var e = try json.jsonc.Edit.init(gpa, "{\"a\": {\"b\": [1, 2]}, \"c\": 3}", .{});
+    defer e.deinit();
+    try std.testing.expectEqual(1, counts.edit_reads);
+    // The containers read to find the place, a member there or not, and the check.
+    const edits = [_]struct { enum { set, insert, remove }, []const u8, usize }{
+        .{ .set, "/c", 2 },      .{ .set, "/d", 2 },        .{ .set, "/a/e", 3 },
+        .{ .insert, "/f", 2 },   .{ .insert, "/a/b/0", 4 }, .{ .insert, "/a/b/-", 4 },
+        .{ .remove, "/a/e", 3 }, .{ .set, "", 2 },
+    };
+    for (edits) |case| {
+        const action, const pointer, const reads = case;
+        counts = .{};
+        switch (action) {
+            .set => try e.set(pointer, @as(u8, 7)),
+            .insert => try e.insert(pointer, @as(u8, 7)),
+            .remove => try e.remove(pointer),
+        }
+        try std.testing.expectEqual(reads, counts.edit_reads);
+        // Nothing is parsed into a value or a tape to be dropped.
+        try std.testing.expectEqual(0, counts.parses);
+    }
+    try std.testing.expectEqualStrings("7", e.bytes());
 }
 
 test "JSONC: an edit that runs out of memory leaves the text as it was" {

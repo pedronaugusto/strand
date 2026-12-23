@@ -22,6 +22,8 @@ pub const Counts = struct {
     tail_bytes: usize = 0,
     /// Keys a TOML document's tables were asked for, each hashed.
     key_hashes: usize = 0,
+    /// Reads of a JSONC document, or of a container in it, by its editor.
+    edit_reads: usize = 0,
     /// Decimal spellings turned into floats.
     float_conversions: usize = 0,
 };
@@ -79,6 +81,12 @@ pub inline fn tail(bytes: usize) void {
 pub inline fn keyHash() void {
     if (builtin.is_test) if (observer) |counts| {
         counts.key_hashes += 1;
+    };
+}
+
+pub inline fn editRead() void {
+    if (builtin.is_test) if (observer) |counts| {
+        counts.edit_reads += 1;
     };
 }
 

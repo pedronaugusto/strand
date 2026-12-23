@@ -91,9 +91,30 @@ test "what is not JSON is a parse error, and what is not a message is invalid an
         .{ "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":\"x\",\"message\":\"\"}}", invalid, .{ .integer = 4 } },
         .{ "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":1}}", invalid, .{ .integer = 4 } },
         .{ "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":7}", invalid, .{ .integer = 4 } },
+        .{ "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"message\":\"\"}}", invalid, .{ .integer = 4 } },
         .{ "{\"jsonrpc\":\"2.0\",\"id\":4}", invalid, .{ .integer = 4 } },
         .{ "{\"jsonrpc\":\"2.0\",\"params\":{}}", invalid, null },
     }) |case| try expectRefused(case[0], case[1], case[2], .{});
+}
+
+test "a member of an error given twice is refused, however it is spelled" {
+    for ([_][]const u8{
+        "\"code\":1,\"message\":\"a\",\"code\":1",
+        "\"code\":1,\"message\":\"a\",\"message\":\"b\"",
+        "\"code\":1,\"message\":\"a\",\"data\":null,\"data\":2",
+        "\"code\":1,\"message\":\"a\",\"c\\u006fde\":2",
+    }) |members| {
+        var buffer: [128]u8 = undefined;
+        const bytes = try std.fmt.bufPrint(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{{{s}}}}}", .{members});
+        var why: jsonrpc.Diagnostics = .{};
+        try testing.expectError(error.Invalid, jsonrpc.decode(testing.failing_allocator, bytes, .{ .diagnostics = &why }));
+        try testing.expectEqual(jsonrpc.Code.invalid_request, why.code);
+        try testing.expectEqualStrings("a member of the error is given twice", why.reason);
+        try testing.expect(why.id.?.eql(.{ .integer = 4 }));
+    }
+    // A name JSON-RPC does not give an error is passed over, twice too.
+    const m = try jsonrpc.decode(testing.failing_allocator, "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"x\":1,\"code\":1,\"x\":2,\"message\":\"a\"}}", .{});
+    try testing.expectEqualStrings("a", m.failure.message);
 }
 
 test "an optional version still refuses 1.0" {

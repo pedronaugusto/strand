@@ -224,6 +224,7 @@ fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagn
         return .{ .failure = readFailure(arena, id, raw, limits) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return refuse(diagnostics, .invalid_request, "the error is not an object with a code and a message"),
+            error.Twice => return refuse(diagnostics, .invalid_request, "a member of the error is given twice"),
         } };
     }
     return refuse(diagnostics, .invalid_request, "neither a method, a result nor an error");
@@ -273,21 +274,22 @@ fn readString(arena: Allocator, raw: []const u8, limits: core.Limits) error{ Inv
     };
 }
 
-fn readFailure(arena: Allocator, id: ?Id, raw: []const u8, limits: core.Limits) error{ Invalid, OutOfMemory }!Failure {
-    var code: ?i64 = null;
-    var message: ?[]const u8 = null;
-    var data: ?[]const u8 = null;
+/// An error object's members, each given at most once.
+const failure_members = [_][]const u8{ "code", "message", "data" };
+
+fn readFailure(arena: Allocator, id: ?Id, raw: []const u8, limits: core.Limits) error{ Invalid, Twice, OutOfMemory }!Failure {
+    var seen: [failure_members.len]?[]const u8 = @splat(null);
     var members: json.Members = undefined;
     members.init(raw, .{ .limits = limits });
     while (members.next() catch return error.Invalid) |member| {
-        switch (member.which(&.{ "code", "message", "data" }) orelse continue) {
-            0 => code = json.intOf(i64, member.value) orelse return error.Invalid,
-            1 => message = try readString(arena, member.value, limits),
-            2 => data = member.value,
-            else => unreachable,
-        }
+        const index = member.which(&failure_members) orelse continue;
+        if (seen[index] != null) return error.Twice;
+        seen[index] = member.value;
     }
-    return .{ .id = id, .code = @fromBackingInt(code orelse return error.Invalid), .message = message orelse return error.Invalid, .data = data };
+    const raw_code, const raw_message, const data = seen;
+    const code = json.intOf(i64, raw_code orelse return error.Invalid) orelse return error.Invalid;
+    const message = try readString(arena, raw_message orelse return error.Invalid, limits);
+    return .{ .id = id, .code = @fromBackingInt(code), .message = message, .data = data };
 }
 
 // Writing. Each call writes one whole message and nothing after it: framing (a

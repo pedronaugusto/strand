@@ -374,7 +374,9 @@ field names and widths: a follower's checkpoint is a wire format.
 framing, and no client that matches answers to requests, since each peer needs its own. A
 message is read with `json.Members`, so what is not looked at is checked with the parser's
 grammar and limits and handed on as the bytes it was written as. Once every
-member is read the id is taken first, so a refusal of any other names the request it answers. A null or
+member is read the id is taken first, so a refusal of any other names the request it answers.
+No member JSON-RPC names may be given twice, in the envelope or in its error object: two
+readers could each take another of them. A null or
 fractional id is refused on purpose. A version that is there must be `"2.0"` whatever the
 options say; `.optional` only lets it be absent. The writers take the structs `decode`
 gives, and a fuzzed property holds that a message in any spelling, written and read again,

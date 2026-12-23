@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cbor` and `msgpack` `WriteOptions.allocator` is gone: the sorted profiles carry it, `.profile = .{ .deterministic = gpa }`.
 - `core.acquireLeaky` takes `AcquisitionOptions` in place of `Limits`: `.{ .limits = limits }`.
 - `urlencoded.write` reports `error.OutOfMemory` where it has no memory for a value that needs some, and `error.AllocationLimit` only past `limits.allocation_bytes`; it was `AllocationLimit` for both.
+- `Entry` of `cbor`, `msgpack`, `toml` and `yaml` is `core.Pair` of its key and value, with the fields it had, where it was a type of its own: code that tells the two types apart, by a `switch` on the type say, sees one.
 
 ### Added
 
@@ -36,7 +37,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `core.acquireLeaky` reads under the acceptance it is given and fills its diagnostics, as `core.acquire` does.
 - A write that needs memory past its own storage gives all of it back before it returns.
 - A JSON parse of up to about a kilobyte, a log line's, maps no memory: its tape is written on the stack. Each made some eleven system calls.
-- A map's entries are allocated once where the format gives its count (CBOR, MessagePack, TOML, YAML, INI, .env, CSV), where they grew by doubling, and a dynamic CBOR, MessagePack, TOML or YAML value holds the pairs read, not a copy of them. `Entry` in each of the four is `core.Pair`, with the fields it had.
+- A map's entries are allocated once where the format gives its count (CBOR, MessagePack, TOML, YAML, INI, .env, CSV), where they grew by doubling, and a dynamic CBOR, MessagePack, TOML or YAML value holds the pairs read, not a copy of them.
 - CBOR's text is checked for UTF-8 once.
 - YAML scalars and comments are read by runs of text, where each character went through every check and was copied on its own once a scalar had an escape. A quoted string's length is counted without writing it, the string is written in the pieces between its escapes, and whether a record's field name is plain is decided when it is compiled.
 - XML text is written after one look at it, a run at a time whatever it holds, where a line break, a tab, an escape or a character past ASCII gave the rest of it four; a start tag's attributes are walked once after they are checked but where they declare a namespace.
@@ -44,7 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `jsonl.Tail` reads a line longer than a block in work its length asks for: each block it read moved all of the line held so far, and looked through it again. A failed block read leaves what was held of the line as it was.
 - A TOML key is hashed and looked for once as it is read, a number that its length alone keeps in range is converted once, by what reads it, and a string written is held in its quoted length, where each took at least 131 bytes until the document was whole.
 - A JSONC edit reads each container on its pointer's way once and checks the text it makes in one pass that allocates nothing for it, where a member added read the document up to six times and then wrote its tape.
-- `json.write` writes a `std.json.Value` as it stands, with no allocator, where each number took 128 bytes of one and each array and object a copy. `json.parseStdValue` reads into one, and its arena holds nothing else, where it kept the `json.Value` it was made from.
+- `json.write` writes a `std.json.Value` as it stands, with no allocator, where each number took 128 bytes of one and each array and object a copy. `json.parseStdValue` reads into one, and its arena holds nothing else, where it kept the `json.Value` it was made from. Such a write that fails, on a NaN among its numbers say, may have written its beginning.
 - CBOR's and MessagePack's sorted profiles hold every map in the same storage, so a document of many maps allocates as its largest does, where each map took two allocations or more; a map whose keys were written in their order is not copied to be put in it.
 - A form's records and sequences are each read from their own pairs, where each looked through every pair after its first: a form of many groups (`user[1][name]=`, `user[2][name]=`) cost the square of their number.
 - A union tagged inside its record is read in one pass where the tag is the first member, as every writer here writes it: nested ones were each scanned again by every one around them. What is wrong in such a record is reported in input order, a tag given again included. A slice or a map in an arm is allocated once at its size from JSON.

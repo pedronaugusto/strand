@@ -3,6 +3,7 @@
 //! them may hold. Nothing here allocates; every scan is linear in what it reads.
 const std = @import("std");
 const aegis = @import("aegis");
+const work = @import("../core/work.zig");
 const literal = std.zig.string_literal;
 
 pub fn isSpace(b: u8) bool {
@@ -107,12 +108,34 @@ pub fn stringEnd(input: []const u8, from: usize) error{SyntaxError}!usize {
     return literalEnd(input, from, '"');
 }
 
-/// The bytes a string literal means, `token` being the literal with its quotes.
-pub fn unescapedLength(token: []const u8) error{SyntaxError}!usize {
-    var discarding: std.Io.Writer.Discarding = .init(&.{});
-    switch (literal.parseWrite(&discarding.writer, token) catch return error.SyntaxError) {
-        .success => return @intCast(discarding.fullCount()), // safe: at most the literal's own length.
+/// The bytes the escape at `at` means, in `buffer`; `at` moves past it.
+fn escaped(token: []const u8, at: *usize, buffer: *[4]u8) error{SyntaxError}![]const u8 {
+    const by_number = token[at.* + 1] == 'u';
+    const cp = switch (literal.parseEscapeSequence(token, at)) {
+        .success => |cp| cp,
         .failure => return error.SyntaxError,
+    };
+    if (by_number) return buffer[0 .. std.unicode.utf8Encode(cp, buffer) catch return error.SyntaxError];
+    buffer[0] = @intCast(cp); // safe: any other escape is of one byte
+    return buffer[0..1];
+}
+/// Where the next backslash of a literal's body is, or where the body ends.
+fn nextEscape(token: []const u8, from: usize) usize {
+    return std.mem.findScalarPos(u8, token, from, '\\') orelse token.len - 1;
+}
+
+/// How many bytes a string literal means, `token` being the literal with its
+/// quotes, as `stringEnd` found where it ends.
+pub fn unescapedLength(token: []const u8) error{SyntaxError}!usize {
+    var n: usize = 0;
+    var at: usize = 1;
+    while (true) {
+        const next = nextEscape(token, at);
+        n += next - at;
+        at = next;
+        if (at == token.len - 1) return n;
+        var buffer: [4]u8 = undefined;
+        n += (try escaped(token, &at, &buffer)).len;
     }
 }
 
@@ -158,15 +181,53 @@ const Checked = struct {
 };
 
 /// The bytes a string literal means into `out`, as long as `unescapedLength`
-/// measured them. What is no string literal is a syntax error, as it is
-/// there, and so is a literal that outgrows `out`.
+/// measured them: each run between two escapes in one copy. An escape that is
+/// none is a syntax error, as it is there.
 pub fn unescape(token: []const u8, out: []u8) error{SyntaxError}!void {
-    var writer: std.Io.Writer = .fixed(out);
-    switch (literal.parseWrite(&writer, token) catch return error.SyntaxError) {
-        .success => {},
-        .failure => return error.SyntaxError,
+    var n: usize = 0;
+    var at: usize = 1;
+    while (true) {
+        const next = nextEscape(token, at);
+        if (next > at) {
+            work.scalarPiece();
+            @memcpy(out[n..][0 .. next - at], token[at..next]);
+            n += next - at;
+            at = next;
+        }
+        if (at == token.len - 1) break;
+        var buffer: [4]u8 = undefined;
+        const meant = try escaped(token, &at, &buffer);
+        work.scalarPiece();
+        @memcpy(out[n..][0..meant.len], meant);
+        n += meant.len;
     }
-    aegis.assert.invariant(writer.end == out.len, "the literal fills the length measured for it");
+    aegis.assert.invariant(n == out.len, "the literal fills the length measured for it");
+}
+
+test unescape {
+    const letters: [4096]u8 = @splat('a');
+    const Case = struct { []const u8, usize };
+    for ([_]Case{
+        .{ "\"\\n\"", 1 },
+        .{ "\"a\\tb\\\\\\\"c\\'\"", 7 },
+        .{ "\"\\x41\\u{e9}\\u{1F600}\\r z\"", 5 },
+        .{ "\"" ++ letters ++ "\\n" ++ letters ++ "\"", 3 },
+    }) |case| {
+        const want = try literal.parseAlloc(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(want);
+        const out = try std.testing.allocator.alloc(u8, try unescapedLength(case[0]));
+        defer std.testing.allocator.free(out);
+        var counts: work.Counts = .{};
+        work.observe(&counts);
+        defer work.observe(null);
+        try unescape(case[0], out);
+        try std.testing.expectEqualStrings(want, out);
+        try std.testing.expectEqual(case[1], counts.scalar_pieces);
+    }
+    for ([_][]const u8{ "\"\\q\"", "\"\\x4\"", "\"\\u{\"", "\"\\u{}\"", "\"\\u{d800}\"", "\"\\u{110000}\"", "\"a\\u\"" }) |token| {
+        try std.testing.expectError(error.InvalidLiteral, literal.parseAlloc(std.testing.allocator, token));
+        try std.testing.expectError(error.SyntaxError, unescapedLength(token));
+    }
 }
 
 pub const Character = struct { value: u21, end: usize };

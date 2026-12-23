@@ -222,40 +222,40 @@ pub fn bare(key: []const u8) bool {
     return true;
 }
 
+/// The letter after the backslash of a character's short escape, or null.
+fn shortEscape(byte: u8) ?u8 {
+    return switch (byte) {
+        '"' => '"',
+        '\\' => '\\',
+        0x08 => 'b',
+        '\t' => 't',
+        '\n' => 'n',
+        0x0c => 'f',
+        '\r' => 'r',
+        else => null,
+    };
+}
+/// The bytes `quoted` writes for `value`.
+pub fn quotedLength(value: []const u8) usize {
+    var n: usize = 2;
+    for (value) |byte| n += if (shortEscape(byte) != null) 2 else if (ordinary(byte)) 1 else 6;
+    return n;
+}
 /// `value` as a basic string: quoted, with a quote, a backslash and every
 /// control character escaped (`\uXXXX` where no short escape exists, which
 /// TOML 1.0 reads too).
-pub fn quoted(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!usize {
-    var written: usize = 2;
+pub fn quoted(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!void {
     try writer.writeByte('"');
     var start: usize = 0;
     for (value, 0..) |byte, i| {
-        const short: ?u8 = switch (byte) {
-            '"' => '"',
-            '\\' => '\\',
-            0x08 => 'b',
-            '\t' => 't',
-            '\n' => 'n',
-            0x0c => 'f',
-            '\r' => 'r',
-            else => null,
-        };
+        const short = shortEscape(byte);
         if (short == null and ordinary(byte)) continue;
         try writer.writeAll(value[start..i]);
-        written += i - start;
-        if (short) |s| {
-            try writer.writeAll(&.{ '\\', s });
-            written += 2;
-        } else {
-            try writer.print("\\u{X:0>4}", .{byte});
-            written += 6;
-        }
+        if (short) |s| try writer.writeAll(&.{ '\\', s }) else try writer.print("\\u{X:0>4}", .{byte});
         start = i + 1;
     }
     try writer.writeAll(value[start..]);
-    written += value.len - start;
     try writer.writeByte('"');
-    return written;
 }
 
 test "each kind of string, its end and its value" {
@@ -292,9 +292,9 @@ test "a string written is read back as itself" {
     var buffer: [128]u8 = undefined;
     for ([_][]const u8{ "", "plain", "quote \" and \\ back", "\x00\x1f\x7f\ttab", "é \u{1F600}" }) |value| {
         var writer: std.Io.Writer = .fixed(&buffer);
-        const n = try quoted(&writer, value);
+        try quoted(&writer, value);
         const spelled = writer.buffered();
-        try std.testing.expectEqual(spelled.len, n);
+        try std.testing.expectEqual(spelled.len, quotedLength(value));
         const scanned = try scan(spelled, 0, .basic, false);
         var out: [128]u8 = undefined;
         try decode(scanned, .basic, out[0..scanned.len]);

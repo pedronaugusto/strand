@@ -607,7 +607,7 @@ fn sectionEnd(r: *const Read, n: u32) usize {
 fn spellKey(a: std.mem.Allocator, name: []const u8) Error![]const u8 {
     if (strings.bare(name)) return name;
     var out: std.Io.Writer.Allocating = .init(a);
-    _ = strings.quoted(&out.writer, name) catch return error.OutOfMemory;
+    strings.quoted(&out.writer, name) catch return error.OutOfMemory;
     return out.written();
 }
 fn spellPath(a: std.mem.Allocator, keys: []const []const u8) Error![]const u8 {

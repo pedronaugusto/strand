@@ -163,4 +163,5 @@ test {
     _ = @import("text.zig");
     _ = @import("codecs.zig");
     _ = @import("syntax.zig");
+    _ = @import("Encoder.zig");
 }

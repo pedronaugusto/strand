@@ -13,6 +13,7 @@ const aegis = @import("aegis");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
 const key_index = @import("../core/key_index.zig");
+const work = @import("../core/work.zig");
 const text = @import("text.zig");
 const number = @import("number.zig");
 const temporal = @import("temporal.zig");
@@ -196,15 +197,27 @@ fn ReaderOf(comptime recording: bool) type {
             c.data.len += 1;
             self.parents.items[child] = container;
         }
-        /// The node under `name` in `table`, if there is one.
-        fn find(self: *Reader, table: u32, name: []const u8) Error!?u32 {
+        /// Where a key is in a table: the node under it, or the place a node takes.
+        const Spot = union(enum) {
+            found: u32,
+            free: struct {
+                hash: u64,
+                /// The node the new one goes below, on `side`; `none` in an empty table.
+                at: u32 = none,
+                side: u1 = 0,
+            },
+        };
+        /// The place of `name` in `table`. It holds until another key is added to that table.
+        fn find(self: *Reader, table: u32, name: []const u8) Error!Spot {
             try self.c.chargeWork(name.len + 1);
+            work.keyHash();
+            const hash = std.hash.Wyhash.hash(0, name);
             const members = self.nodes.items[table].data;
-            if (members.len == 0) return null;
+            if (members.len == 0) return .{ .free = .{ .hash = hash } };
             const sought: Sought = .{ .reader = self, .key = name };
-            return switch (try key_index.find(sought, members.start, std.hash.Wyhash.hash(0, name))) {
-                .found => |n| n,
-                .free => null,
+            return switch (try key_index.find(sought, members.start, hash)) {
+                .found => |n| .{ .found = n },
+                .free => |place| .{ .free = .{ .hash = hash, .at = place.at, .side = place.side } },
             };
         }
         /// A key looked for in a table.
@@ -221,21 +234,16 @@ fn ReaderOf(comptime recording: bool) type {
                 return std.mem.eql(u8, name, sought.key);
             }
         };
-        /// Adds `child` to `table` under `segment`, whose key the table does not have.
-        fn add(self: *Reader, table: u32, segment: Segment, child: u32) Error!void {
+        /// Adds `child` to `table` under `segment`, at the place `find` gave for
+        /// its key, with no other added to `table` since.
+        fn add(self: *Reader, table: u32, segment: Segment, spot: Spot, child: u32) Error!void {
+            const free = spot.free;
+            aegis.assert.invariant((free.at == none) == (self.nodes.items[table].data.len == 0), "the place found is still the key's");
             self.nodes.items[child].key = .{ .start = segment.key.start, .len = segment.key.len };
             self.nodes.items[child].key_decoded = segment.key.decoded;
             try self.link(table, child);
-            const name = self.keyBytes(segment.key);
-            const hash = std.hash.Wyhash.hash(0, name);
-            self.links.items[child] = .{ .hash = hash };
-            const first = self.nodes.items[table].data.start;
-            if (first == child) return;
-            const sought: Sought = .{ .reader = self, .key = name };
-            switch (try key_index.find(sought, first, hash)) {
-                .found => aegis.assert.invariant(false, "a key given twice was refused before it is linked"),
-                .free => |place| self.links.items[place.at].below[place.side] = child,
-            }
+            self.links.items[child] = .{ .hash = free.hash };
+            if (free.at != none) self.links.items[free.at].below[free.side] = child;
         }
         /// How many containers lie above `table`.
         fn depthOf(self: *const Reader, table: u32) usize {
@@ -350,7 +358,9 @@ fn ReaderOf(comptime recording: bool) type {
         /// inline one, and into the last table of an array of tables; a dotted
         /// key passes only through what dotted keys made.
         fn descend(self: *Reader, from: u32, segment: Segment, comptime by_header: bool, depth: usize) Error!u32 {
-            if (try self.find(from, self.keyBytes(segment.key))) |found| {
+            const spot = try self.find(from, self.keyBytes(segment.key));
+            if (spot == .found) {
+                const found = spot.found;
                 const n = self.nodes.items[found];
                 switch (n.kind) {
                     .table => {
@@ -363,7 +373,7 @@ fn ReaderOf(comptime recording: bool) type {
                 return error.SyntaxError;
             }
             const made = try self.node(.{ .kind = .table, .state = if (by_header) .implicit else .dotted, .at = segment.at }, depth);
-            try self.add(from, segment, made);
+            try self.add(from, segment, spot, made);
             return made;
         }
 
@@ -374,7 +384,8 @@ fn ReaderOf(comptime recording: bool) type {
             for (segments[0 .. segments.len - 1]) |s| t = try self.descend(t, s, true, self.depthOf(t) + 1);
             const last = segments[segments.len - 1];
             const depth = self.depthOf(t) + 1;
-            const found = try self.find(t, self.keyBytes(last.key));
+            const spot = try self.find(t, self.keyBytes(last.key));
+            const found: ?u32 = if (spot == .found) spot.found else null;
             if (!array_header) {
                 if (found) |existing| {
                     // Only a table made on the way to another is defined later.
@@ -385,7 +396,7 @@ fn ReaderOf(comptime recording: bool) type {
                     return existing;
                 }
                 const defined = try self.node(.{ .kind = .table, .state = .header, .at = last.at }, depth);
-                try self.add(t, last, defined);
+                try self.add(t, last, spot, defined);
                 return defined;
             }
             const list = if (found) |existing| blk: {
@@ -394,7 +405,7 @@ fn ReaderOf(comptime recording: bool) type {
                 break :blk existing;
             } else blk: {
                 const made = try self.node(.{ .kind = .array, .state = .of_tables, .at = last.at }, depth);
-                try self.add(t, last, made);
+                try self.add(t, last, spot, made);
                 break :blk made;
             };
             const element = try self.node(.{ .kind = .table, .state = .header, .at = last.at }, depth + 1);
@@ -419,13 +430,14 @@ fn ReaderOf(comptime recording: bool) type {
                 t = try self.descend(t, s, false, d);
             }
             const last = segments[segments.len - 1];
-            if (try self.find(t, self.keyBytes(last.key)) != null) return error.SyntaxError;
+            const spot = try self.find(t, self.keyBytes(last.key));
+            if (spot == .found) return error.SyntaxError;
             const child = try self.value(d + 1);
             if (recording) {
                 self.spans.nodes.items[child].end = self.here();
                 self.spans.nodes.items[child].entry = entry;
             }
-            try self.add(t, last, child);
+            try self.add(t, last, spot, child);
         }
 
         // Values.
@@ -461,19 +473,9 @@ fn ReaderOf(comptime recording: bool) type {
             const scanned = number.scan(token) orelse return error.SyntaxError;
             if (limit.exceeds(scanned.len, self.c.limits.numeric_bytes)) return error.LengthLimit;
             const ref: Ref = if (scanned.len == token.len) .{ .start = start, .len = self.here() - start } else try self.decode(scanned.len, .{ .number = token });
-            const spelling = self.keyBytes(ref);
             // Outside TOML's signed 64 bits, or past a binary64's range, a number
             // is refused here, whatever it is read into.
-            switch (scanned.kind) {
-                .integer => if (number.integerValue(spelling) == null) return error.NumberOutOfRange,
-                .float => {
-                    const body = if (spelling[0] == '-') spelling[1..] else spelling;
-                    if (!std.mem.eql(u8, body, "inf") and !std.mem.eql(u8, body, "nan")) {
-                        const v = std.fmt.parseFloat(f64, spelling) catch return error.SyntaxError;
-                        if (!std.math.isFinite(v)) return error.NumberOutOfRange;
-                    }
-                },
-            }
+            if (!number.inRange(self.keyBytes(ref), scanned.kind)) return error.NumberOutOfRange;
             return self.node(.scalar(if (scanned.kind == .integer) .integer else .float, ref, start), depth);
         }
         /// After a bare value: what may follow one.

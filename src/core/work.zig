@@ -20,6 +20,10 @@ pub const Counts = struct {
     /// Bytes of a file read backwards looked at for the start of their line,
     /// or moved to make room before them.
     tail_bytes: usize = 0,
+    /// Keys a TOML document's tables were asked for, each hashed.
+    key_hashes: usize = 0,
+    /// Decimal spellings turned into floats.
+    float_conversions: usize = 0,
 };
 
 threadlocal var observer: ?*Counts = null;
@@ -69,6 +73,18 @@ pub inline fn attributeStep() void {
 pub inline fn tail(bytes: usize) void {
     if (builtin.is_test and !@inComptime()) if (observer) |counts| {
         counts.tail_bytes += bytes;
+    };
+}
+
+pub inline fn keyHash() void {
+    if (builtin.is_test) if (observer) |counts| {
+        counts.key_hashes += 1;
+    };
+}
+
+pub inline fn floatConversion() void {
+    if (builtin.is_test and !@inComptime()) if (observer) |counts| {
+        counts.float_conversions += 1;
     };
 }
 

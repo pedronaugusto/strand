@@ -143,9 +143,10 @@ pub fn text(self: *Self, value: []const u8, c: *core.Context) Error!void {
 }
 /// `value` as a basic string, in the tree's storage.
 fn quote(self: *Self, value: []const u8) Error![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(self.arena.allocator());
-    _ = strings.quoted(&out.writer, value) catch return error.OutOfMemory;
-    return out.written();
+    const out = self.arena.allocator().alloc(u8, strings.quotedLength(value)) catch |err| return fail(err);
+    var writer: std.Io.Writer = .fixed(out);
+    strings.quoted(&writer, value) catch unreachable; // unreachable: `out` is the length it writes.
+    return out;
 }
 pub fn bytes(_: *Self, _: []const u8, _: *core.Context) Error!void {
     return error.UnsupportedValue;
@@ -229,7 +230,8 @@ fn section(node: Node) bool {
 }
 fn writeKey(self: *Self, value: []const u8, c: *core.Context) Error!void {
     if (strings.bare(value)) return self.put(value, c);
-    try self.put(try self.quote(value), c);
+    try c.output(strings.quotedLength(value));
+    try strings.quoted(self.writer, value);
 }
 fn writePath(self: *Self, path: []const []const u8, c: *core.Context) Error!void {
     for (path, 0..) |part, i| {
@@ -309,4 +311,14 @@ fn document(self: *Self, c: *core.Context) Error!void {
 /// After the value: the document is written once its root closes.
 pub fn finish(self: *Self) Error!void {
     if (self.root == null or self.stack.items.len != 0) return error.UnsupportedValue;
+}
+
+test "a string is held in its quoted length" {
+    var out: std.Io.Writer.Discarding = .init(&.{});
+    var self: Self = undefined;
+    self.init(&out.writer, std.testing.allocator, .inline_value, &.{});
+    defer self.deinit();
+    for (0..1000) |_| try std.testing.expectEqualStrings("\"a\\nb\\u0001\"", try self.quote("a\nb\x01"));
+    // 12,000 bytes, in blocks each half as large again as those before.
+    try std.testing.expect(self.arena.queryCapacity() < 48 * 1024);
 }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
+const work = @import("../core/work.zig");
 /// A number as a `T`: any number whose value is whole and in range, or under
 /// `Integers.digits` only one written as an integer (digits, a minus only for
 /// a signed type), anything else `UnexpectedType`.
@@ -111,6 +112,7 @@ fn spelled(comptime T: type, text: []const u8) core.DecodeError!T {
 }
 pub fn floating(comptime T: type, text: []const u8, exact: bool, c: *core.Context) core.DecodeError!T {
     try c.chargeWork(text.len);
+    work.floatConversion();
     const value = std.fmt.parseFloat(T, text) catch return error.NumberOutOfRange;
     if (!std.math.isFinite(value)) return error.NumberOutOfRange;
     if (exact and !try isExact(T, value, text, c)) return error.InexactNumber;

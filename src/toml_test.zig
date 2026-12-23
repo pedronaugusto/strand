@@ -9,6 +9,7 @@ const std = @import("std");
 const toml = @import("toml.zig");
 const core = @import("core.zig");
 const fixtures = @import("testing/fixtures.zig");
+const work = @import("core/work.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -571,4 +572,20 @@ test "a dynamic table's entries are the pairs read, with no copy" {
     // The document's own memory is the same for both.
     const wider = @sizeOf(toml.Entry) - @sizeOf(core.Pair([]const u8, i64));
     try std.testing.expectEqual(typed.requested_peak + n * wider, dynamic.requested_peak);
+}
+
+test "a key is hashed once, and an ordinary float converted once" {
+    const n = 1000;
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    for (0..n) |i| try input.writer.print("k{d} = {d}.25\n", .{ i, i });
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    var parsed = try toml.parse(core.Pairs([]const u8, f64), gpa, input.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(n, parsed.value.items.len);
+    try std.testing.expectEqual(999.25, parsed.value.items[999].value);
+    try std.testing.expectEqual(n, counts.key_hashes);
+    try std.testing.expectEqual(n, counts.float_conversions);
 }

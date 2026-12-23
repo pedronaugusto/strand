@@ -6,6 +6,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
 const json = @import("../json/number.zig");
+const work = @import("../core/work.zig");
 
 pub const Kind = enum { integer, float };
 
@@ -96,6 +97,25 @@ pub fn integerValue(spelling: []const u8) ?i64 {
     return std.fmt.parseInt(i64, spelling, 10) catch null;
 }
 
+/// Whether a number `scan` found to be of `kind`, in its normal spelling, is
+/// in TOML's range: a signed 64-bit integer, a float a binary64 holds. One
+/// that is so by its length is not converted: what reads it converts it.
+pub fn inRange(spelling: []const u8, kind: Kind) bool {
+    switch (kind) {
+        .integer => {
+            // 18 digits are below 2^63; in another radix they need not be.
+            const decimal = spelling.len < 2 or spelling[0] != '0';
+            return (decimal and spelling.len <= 18) or integerValue(spelling) != null;
+        },
+        .float => {
+            // Fewer than 300 digits are below 1e300, and `inf` and `nan` have no `e`.
+            if (spelling.len < 300 and std.mem.findAny(u8, spelling, "eE") == null) return true;
+            work.floatConversion();
+            return std.math.isFinite(std.fmt.parseFloat(f64, spelling) catch return false);
+        },
+    }
+}
+
 /// Whether a normal spelling is a float's.
 fn isFloat(spelling: []const u8) bool {
     if (spelling.len == 0 or spelling[0] == '+' or std.mem.findScalar(u8, spelling, '_') != null) return false;
@@ -151,6 +171,23 @@ test "the grammar, and each spelling's normal form" {
     }
     for ([_][]const u8{ ".7", "7.", "3.e+20", "01", "1__0", "_1", "1_", "+0x1", "0x", "0b2", "1e", "1.0e", "inf_", "+-1", "Inf", "0X1", "1e1.5", "-0x1" }) |token|
         try std.testing.expectEqual(null, scan(token));
+}
+
+test "a number's range, by its length or by its value" {
+    const nines: [400]u8 = @splat('9');
+    for ([_][]const u8{ "0", "-0", "-7", nines[0..18], "9223372036854775807", "-9223372036854775808", "0x7fffffffffffffff" }) |spelling|
+        try std.testing.expect(inRange(spelling, .integer));
+    for ([_][]const u8{ nines[0..19], "9223372036854775808", "-9223372036854775809", "0x8000000000000000" }) |spelling|
+        try std.testing.expect(!inRange(spelling, .integer));
+    var buffer: [402]u8 = undefined;
+    for ([_]usize{ 1, 297, 298, 308 }) |whole|
+        try std.testing.expect(inRange(try std.mem.print(&buffer, "{s}.5", .{nines[0..whole]}), .float));
+    for ([_]usize{ 310, 400 }) |whole|
+        try std.testing.expect(!inRange(try std.mem.print(&buffer, "{s}.5", .{nines[0..whole]}), .float));
+    for ([_][]const u8{ "inf", "-inf", "nan", "-nan", "1.5", "1e308", "-1E-400" }) |spelling|
+        try std.testing.expect(inRange(spelling, .float));
+    for ([_][]const u8{ "1e309", "-2.0E308" }) |spelling|
+        try std.testing.expect(!inRange(spelling, .float));
 }
 
 test "a spelling as an integer and as a float" {

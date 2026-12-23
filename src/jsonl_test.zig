@@ -2,7 +2,7 @@
 //! introduce each declaration live beside it, in the file that declares it;
 //! these are the ones that need a stream, a malformed line, or a look at
 //! where memory came from.
-const work_module = @import("json/work.zig");
+const work_module = @import("core/work.zig");
 
 const builtin = @import("builtin");
 const std = @import("std");

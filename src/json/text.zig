@@ -4,7 +4,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
-const work = @import("work.zig");
+const work = @import("../core/work.zig");
 
 /// What a string that is not Unicode is: refused, or read with each byte that
 /// does not begin a UTF-8 sequence, and each surrogate escape without its

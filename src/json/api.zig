@@ -11,7 +11,7 @@ const indent = @import("indent.zig");
 const route = @import("route.zig");
 const object_members = @import("members.zig");
 const control = @import("control.zig");
-const work = @import("work.zig");
+const work = @import("../core/work.zig");
 /// This file, for the namespaces below that declare its names again.
 const api = @This();
 pub const Format = decoding.Format;

@@ -10,6 +10,10 @@ pub const Counts = struct {
     lane_searches: usize = 0,
     scalar_string_bytes: usize = 0,
     regions: usize = 0,
+    /// A YAML scalar's value put together: the pieces it was given in.
+    scalar_pieces: usize = 0,
+    /// Strings asked, as they are written, whether YAML has them plain.
+    plain_checks: usize = 0,
 };
 
 threadlocal var observer: ?*Counts = null;
@@ -34,6 +38,19 @@ pub inline fn parse() void {
 pub inline fn regions(n: usize) void {
     if (builtin.is_test) if (observer) |counts| {
         counts.regions += n;
+    };
+}
+
+pub inline fn scalarPiece() void {
+    if (builtin.is_test) if (observer) |counts| {
+        counts.scalar_pieces += 1;
+    };
+}
+
+/// Nothing where the answer is known when it is compiled.
+pub inline fn plainCheck() void {
+    if (builtin.is_test and !@inComptime()) if (observer) |counts| {
+        counts.plain_checks += 1;
     };
 }
 

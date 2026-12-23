@@ -96,7 +96,7 @@ fn expectSameEverywhere(comptime grammar: Grammar, comptime shape: json.Shape, i
 }
 
 test "a tape on the stack and one in regions read alike, up to the size that parts them" {
-    const work = @import("../json/work.zig");
+    const work = @import("../core/work.zig");
     const gpa = testing.allocator;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);

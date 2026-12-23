@@ -13,6 +13,7 @@ const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
 const schema = @import("schema.zig");
 const scanner = @import("scanner.zig");
+const work = @import("../core/work.zig");
 pub const Format = Decoder.Format;
 pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
@@ -199,15 +200,14 @@ fn placed(self: *Self, len: usize, spelled: ?[]const u8, c: *core.Context) Error
 fn string(self: *Self, value: []const u8, c: *core.Context) Error!void {
     const flow = if (self.top()) |f| f.flow else self.flow;
     if (plain(value, flow)) return self.scalarValue(value, c);
-    var counting: std.Io.Writer.Discarding = .init(&.{});
-    try quote(&counting.writer, value);
     self.quoting = value;
-    try self.placed(std.math.cast(usize, counting.fullCount()) orelse return error.OutputLimit, null, c);
+    try self.placed(std.math.cast(usize, quotedLength(value)) orelse return error.OutputLimit, null, c);
 }
 
 /// Whether `value` is written plain: it reads back as the same string,
 /// in a flow collection when `flow` says it is in one.
 pub fn plain(value: []const u8, flow: bool) bool {
+    work.plainCheck();
     if (value.len == 0 or value.len > 512) return false;
     if (schema.resolve(value) != .string) return false;
     switch (value[0]) {
@@ -242,44 +242,79 @@ fn printable(cp: u21) bool {
         else => false,
     };
 }
+/// How a double-quoted string has a character: as it is, by a name, or by its
+/// number in so many hexadecimal digits.
+const Spelling = union(enum) { itself, named: []const u8, hex2, hex4, hex8 };
+fn spelling(cp: u21) Spelling {
+    return switch (cp) {
+        '"' => .{ .named = "\\\"" },
+        '\\' => .{ .named = "\\\\" },
+        '\n' => .{ .named = "\\n" },
+        '\t' => .{ .named = "\\t" },
+        '\r' => .{ .named = "\\r" },
+        0 => .{ .named = "\\0" },
+        0x85 => .{ .named = "\\N" },
+        0x2028 => .{ .named = "\\L" },
+        0x2029 => .{ .named = "\\P" },
+        0xFEFF => .hex4,
+        else => if (printable(cp)) .itself else if (cp < 0x80) .hex2 else if (cp <= 0xFFFF) .hex4 else .hex8,
+    };
+}
+/// The character at `i`, which starts no run of ASCII that is itself.
+fn charAt(value: []const u8, i: usize) struct { cp: u21, len: usize } {
+    // The input is UTF-8, as text is checked before it is written.
+    const char = scanner.decodeChar(value[i..]) orelse return .{ .cp = 0xFFFD, .len = @min(3, value.len - i) };
+    return .{ .cp = char.cp, .len = char.len };
+}
+/// Where the run of ASCII that a double-quoted string has as it is ends.
+fn quotedRun(value: []const u8, from: usize) usize {
+    return scanner.asciiRun(value, from, ' ', "\"\\");
+}
+/// How many bytes `quote` writes of `value`.
+pub fn quotedLength(value: []const u8) u64 {
+    var n: u64 = 2;
+    var i: usize = 0;
+    while (true) {
+        const run = quotedRun(value, i);
+        n += run - i;
+        i = run;
+        if (i == value.len) return n;
+        const char = charAt(value, i);
+        n += switch (spelling(char.cp)) {
+            .itself => char.len,
+            .named => |name| name.len,
+            .hex2 => 4,
+            .hex4 => 6,
+            .hex8 => 10,
+        };
+        i += char.len;
+    }
+}
 /// `value` double-quoted, every character that is not printable, and the
-/// line breaks, escaped.
+/// line breaks, escaped, and what is between them in one piece.
 pub fn quote(out: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!void {
     try out.writeByte('"');
+    var written: usize = 0;
     var i: usize = 0;
-    while (i < value.len) {
-        const b = value[i];
-        if (b < 0x80) {
-            switch (b) {
-                '"' => try out.writeAll("\\\""),
-                '\\' => try out.writeAll("\\\\"),
-                '\n' => try out.writeAll("\\n"),
-                '\t' => try out.writeAll("\\t"),
-                '\r' => try out.writeAll("\\r"),
-                0 => try out.writeAll("\\0"),
-                0x01...0x08, 0x0B, 0x0C, 0x0E...0x1F, 0x7F => try out.print("\\x{X:0>2}", .{b}),
-                else => try out.writeByte(b),
+    while (true) {
+        i = quotedRun(value, i);
+        if (i == value.len) break;
+        const char = charAt(value, i);
+        const how = spelling(char.cp);
+        if (how != .itself) {
+            try out.writeAll(value[written..i]);
+            switch (how) {
+                .itself => unreachable, // unreachable: asked above
+                .named => |name| try out.writeAll(name),
+                .hex2 => try out.print("\\x{X:0>2}", .{char.cp}),
+                .hex4 => try out.print("\\u{X:0>4}", .{char.cp}),
+                .hex8 => try out.print("\\U{X:0>8}", .{char.cp}),
             }
-            i += 1;
-            continue;
+            written = i + char.len;
         }
-        // The input is UTF-8, as text is checked before it is written.
-        const char = scanner.decodeChar(value[i..]) orelse scanner.decodeChar("\u{FFFD}").?;
-        const len = @min(char.len, value.len - i);
-        const cp = char.cp;
-        if (printable(cp) and cp != 0x85 and cp != 0xFEFF and cp != 0x2028 and cp != 0x2029) {
-            try out.writeAll(value[i..][0..len]);
-        } else if (cp == 0x85) {
-            try out.writeAll("\\N");
-        } else if (cp == 0x2028) {
-            try out.writeAll("\\L");
-        } else if (cp == 0x2029) {
-            try out.writeAll("\\P");
-        } else if (cp <= 0xFFFF) {
-            try out.print("\\u{X:0>4}", .{cp});
-        } else try out.print("\\U{X:0>8}", .{cp});
-        i += len;
+        i += char.len;
     }
+    try out.writeAll(value[written..]);
     try out.writeByte('"');
 }
 
@@ -332,6 +367,18 @@ pub fn nullValue(self: *Self, c: *core.Context) Error!void {
 pub fn unit(self: *Self, c: *core.Context) Error!void {
     try self.checkKey(.{ .kind = .null }, c);
     try self.scalarValue("null", c);
+}
+/// A record's field, whose name is a constant: whether it is plain is known
+/// when it is compiled.
+pub fn field(self: *Self, comptime name: []const u8, c: *core.Context) Error!void {
+    const plain_block, const plain_flow = comptime found: {
+        @setEvalBranchQuota(10_000 + 1000 * name.len);
+        break :found .{ plain(name, false), plain(name, true) };
+    };
+    const frame = self.top() orelse return error.UnsupportedValue;
+    if (!frame.mapping or !frame.key_next) return error.UnsupportedValue;
+    if (if (frame.flow) plain_flow else plain_block) return self.scalarValue(name, c);
+    try self.string(name, c);
 }
 /// A record's field name: a key.
 pub fn key(self: *Self, value: []const u8, c: *core.Context) Error!void {

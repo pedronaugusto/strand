@@ -18,7 +18,7 @@ const limit = @import("../core/limit.zig");
 const decoding = @import("Decoder.zig");
 const strings = @import("text.zig");
 const json5_tokens = @import("json5.zig");
-const work = @import("work.zig");
+const work = @import("../core/work.zig");
 const Region = aegis.Region;
 
 /// The tape of one input.

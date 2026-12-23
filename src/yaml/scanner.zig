@@ -11,6 +11,7 @@
 //! those bytes, in the decoded bytes where it is not (a folded line, an
 //! escape). The decoded bytes are working storage the caller gives back.
 const std = @import("std");
+const work = @import("../core/work.zig");
 
 pub const Error = error{ SyntaxError, OutOfMemory, InputLimit };
 
@@ -26,6 +27,26 @@ pub fn decodeChar(bytes: []const u8) ?struct { cp: u21, len: u3 } {
         else => std.unicode.utf8Decode4(bytes[0..4].*) catch return null,
     };
     return .{ .cp = cp, .len = len };
+}
+
+const lanes = 16;
+const Lane = @Vector(lanes, u8);
+/// Where the run of ASCII from `low` to `~` that has none of `stops` ends,
+/// from `from`: a vector at a time.
+pub inline fn asciiRun(bytes: []const u8, from: usize, comptime low: u8, comptime stops: []const u8) usize {
+    var i = from;
+    while (i + lanes <= bytes.len) : (i += lanes) {
+        const v: Lane = bytes[i..][0..lanes].*;
+        var stop = (v < @as(Lane, @splat(low))) | (v > @as(Lane, @splat('~')));
+        inline for (stops) |b| stop |= v == @as(Lane, @splat(b));
+        if (std.simd.firstTrue(stop)) |n| return i + n;
+    }
+    while (i < bytes.len) : (i += 1) {
+        const b = bytes[i];
+        if (b < low or b > '~') break;
+        if (comptime stops.len > 0) if (std.mem.findScalar(u8, stops, b) != null) break;
+    }
+    return i;
 }
 
 /// A place in the text.
@@ -125,6 +146,7 @@ const Builder = struct {
     }
     /// The input from `from` to `to`.
     fn input(self: *Builder, from: u32, to: u32) Error!void {
+        work.scalarPiece();
         if (!self.decoded) {
             if (self.start == self.end) {
                 self.start = from;
@@ -141,6 +163,7 @@ const Builder = struct {
     }
     fn bytes(self: *Builder, b: []const u8) Error!void {
         if (b.len == 0) return;
+        work.scalarPiece();
         if (!self.decoded) try self.spill();
         try self.scanner.decoded.appendSlice(self.scanner.allocator, b);
     }
@@ -263,6 +286,22 @@ pub const Scanner = struct {
     fn advanceAscii(self: *Scanner, n: u32) void {
         self.at.index += n;
         self.at.column += n;
+    }
+    /// Advances over the ASCII from `low` to `~` that has none of `stops`:
+    /// how much there was.
+    fn advanceRun(self: *Scanner, comptime low: u8, comptime stops: []const u8) u32 {
+        const n: u32 = @intCast(asciiRun(self.input, self.at.index, low, stops) - self.at.index); // safe: the input's length is a u32
+        self.advanceAscii(n);
+        return n;
+    }
+    /// Advances over what is left of the line, all of it printable.
+    fn advanceLine(self: *Scanner) Error!void {
+        while (true) {
+            _ = self.advanceRun(' ', "");
+            if (self.eof() or self.isBreakAt(0)) return;
+            if (!self.printableAt()) return self.fail();
+            self.advance();
+        }
     }
     /// Advances over a line break: `\n`, `\r\n` or `\r`.
     fn advanceBreak(self: *Scanner) void {
@@ -396,10 +435,7 @@ pub const Scanner = struct {
             if (!self.eof() and self.cur() == '#') {
                 // A comment is set apart from what comes before it.
                 if (self.at.column > 0 and !isBlank(self.input[self.at.index - 1])) return self.fail();
-                while (!self.eof() and !self.isBreakAt(0)) {
-                    if (!self.printableAt()) return self.fail();
-                    self.advance();
-                }
+                try self.advanceLine();
             }
             if (!self.eof() and self.isBreakAt(0)) {
                 self.newLine();
@@ -773,10 +809,7 @@ pub const Scanner = struct {
             trailing = 0;
             leading_blank = isBlank(self.cur());
             const from = self.at.index;
-            while (!self.eof() and !self.isBreakAt(0)) {
-                if (!self.printableAt()) return self.fail();
-                self.advance();
-            }
+            try self.advanceLine();
             try builder.input(from, self.at.index);
             // The last line ends with the input as with a line break.
             leading_break = true;
@@ -857,8 +890,13 @@ pub const Scanner = struct {
         const quote: u8 = if (double) '"' else '\'';
         while (true) {
             if (self.eof()) return self.fail();
-            // A run of characters.
+            // The characters up to white space, a run at a time.
             while (!self.isBlankzAt(0)) {
+                const run_start = self.at.index;
+                if (self.advanceRun('!', "\"'\\") > 0) {
+                    try builder.input(run_start, self.at.index);
+                    continue;
+                }
                 const c = self.cur();
                 if (c == quote) {
                     if (!double and self.byteAt(1) == '\'') {
@@ -1001,18 +1039,22 @@ pub const Scanner = struct {
                     if (self.flow_level > 0 and isFlowIndicator(self.byteAt(1))) break;
                 }
                 if (self.flow_level > 0 and isFlowIndicator(c)) break;
-                if (!self.printableAt()) return self.fail();
+                const from = self.at.index;
+                // What no check above or below asks about, else the one
+                // character they let through.
+                if (self.advanceRun('!', ":,[]{}") == 0) {
+                    if (!self.printableAt()) return self.fail();
+                    self.advance();
+                }
                 if (pending) {
                     if (leading_blanks) {
                         if (breaks == 1) try builder.byte(' ') else for (0..breaks - 1) |_| try builder.byte('\n');
                     } else {
-                        try builder.input(whitespace_start, self.at.index);
+                        try builder.input(whitespace_start, from);
                     }
                     pending = false;
                     leading_blanks = false;
                 }
-                const from = self.at.index;
-                self.advance();
                 try builder.input(from, self.at.index);
                 any = true;
             }

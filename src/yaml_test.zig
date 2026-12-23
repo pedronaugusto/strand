@@ -12,6 +12,8 @@ const fixtures = @import("testing/fixtures.zig");
 const yaml = @import("yaml.zig");
 const core = @import("core.zig");
 const schema = @import("yaml/schema.zig");
+const Encoder = @import("yaml/Encoder.zig");
+const work = @import("core/work.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
 
@@ -655,4 +657,114 @@ test "a dynamic mapping's entries are the pairs read, with no copy" {
     // The document's own memory is the same for both.
     const wider = @sizeOf(yaml.Entry) - @sizeOf(core.Pair([]const u8, i64));
     try std.testing.expectEqual(typed.requested_peak + n * wider, dynamic.requested_peak);
+}
+
+test "a scalar is put together from the runs of its text, not a character at a time" {
+    const letters: [4096]u8 = @splat('a');
+    const Case = struct { input: []const u8, want: []const u8, pieces: usize };
+    inline for ([_]Case{
+        .{ .input = "a word of a scalar", .want = "a word of a scalar", .pieces = 9 },
+        .{ .input = &letters, .want = &letters, .pieces = 1 },
+        .{ .input = "\"\\n" ++ letters ++ "\"", .want = "\n" ++ letters, .pieces = 2 },
+        .{ .input = "'" ++ letters ++ "'", .want = &letters, .pieces = 1 },
+        .{ .input = "|-\n  " ++ letters ++ "\n  # " ++ letters, .want = letters ++ "\n# " ++ letters, .pieces = 3 },
+        .{ .input = "https://example.com/a?b=[c]", .want = "https://example.com/a?b=[c]", .pieces = 6 },
+    }) |case| {
+        var counts: work.Counts = .{};
+        work.observe(&counts);
+        defer work.observe(null);
+        var parsed = try yaml.parse([]const u8, gpa, case.input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case.want, parsed.value);
+        try std.testing.expectEqual(case.pieces, counts.scalar_pieces);
+    }
+}
+
+test "every byte ends a run of a scalar's text where it did a character" {
+    // Each byte at each place in and past a vector of plain letters.
+    var text: [40]u8 = undefined;
+    for (1..0x80) |b| for ([_]usize{ 1, 15, 16, 17, 38 }) |at| {
+        text = @splat('a');
+        text[at] = @intCast(b);
+        const printable = (b >= 0x20 and b != 0x7f) or b == '\t';
+        // In a double-quoted scalar what is printable is itself but a quote and
+        // a backslash, which are not whole here, and a line break folds.
+        const input = try std.mem.concat(gpa, u8, &.{ "\"", &text, "\"" });
+        defer gpa.free(input);
+        if (yaml.parse([]const u8, gpa, input, .{})) |parsed_| {
+            var parsed = parsed_;
+            defer parsed.deinit();
+            if (b != '\n' and b != '\r') {
+                try std.testing.expect(printable and b != '"');
+                if (b != '\\') try std.testing.expectEqualStrings(&text, parsed.value);
+            }
+        } else |_| try std.testing.expect(!printable or b == '"' or b == '\\');
+        if (!printable) continue;
+        const literal = try std.mem.concat(gpa, u8, &.{ "|-\n ", &text });
+        defer gpa.free(literal);
+        var parsed = try yaml.parse([]const u8, gpa, literal, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(&text, parsed.value);
+    };
+}
+
+/// A writer with no room of its own, which counts what it is given.
+const Pieces = struct {
+    writer: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain } },
+    calls: usize = 0,
+    bytes: u64 = 0,
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *Pieces = @alignCast(@fieldParentPtr("writer", w));
+        const n = std.Io.Writer.countSplat(data, splat);
+        self.calls += 1;
+        self.bytes += n;
+        return n;
+    }
+};
+
+fn quotedAsLongAsSaid(_: void, case: *shakedown.Case) !void {
+    const s = case.source;
+    // Whole characters of every kind, those escaped among them.
+    var value: std.ArrayList(u8) = .empty;
+    for (0..gen.intRange(s, usize, 0, 12)) |_| {
+        const odd = [_][]const u8{ "\"", "\\", "\n", "\t", "\r", "\x00", "\x01", "\x1f", "\x7f", "\u{80}", "\u{85}", "\u{a0}", "\u{2028}", "\u{2029}", "\u{feff}", "\u{ffff}", "\u{1f600}", "a run of plain ASCII" };
+        try value.appendSlice(case.gpa, if (gen.boolean(s)) odd[gen.intRange(s, usize, 0, odd.len - 1)] else try gen.string(s, case.gpa, .{ .max_len = 24 }));
+    }
+    var out: Pieces = .{};
+    try Encoder.quote(&out.writer, value.items);
+    try std.testing.expectEqual(out.bytes, Encoder.quotedLength(value.items));
+    // And it reads back.
+    var sink: std.Io.Writer.Allocating = .init(case.gpa);
+    try Encoder.quote(&sink.writer, value.items);
+    try std.testing.expectEqualStrings(value.items, try yaml.parseLeaky([]const u8, case.gpa, sink.written(), .{}));
+}
+
+test "a double-quoted string is as long as it is said to be, and written in the pieces between its escapes" {
+    try shakedown.check(gpa, {}, quotedAsLongAsSaid, .{ .cases = 2000 });
+    const letters: [4096]u8 = @splat('a');
+    var out: Pieces = .{};
+    try Encoder.quote(&out.writer, &letters);
+    // The quotes, and the text between them.
+    try std.testing.expectEqual(3, out.calls);
+    out.calls = 0;
+    try Encoder.quote(&out.writer, letters ++ "\n" ++ letters);
+    try std.testing.expectEqual(5, out.calls);
+}
+
+test "whether a record's field name is plain is asked once, when it is compiled" {
+    const Record = struct { id: u32 = 1, port: u16 = 2, true: u8 = 3, @"a: b": u8 = 4, @"x,y": u8 = 5 };
+    var counts: work.Counts = .{};
+    work.observe(&counts);
+    defer work.observe(null);
+    const records: [100]Record = @splat(.{});
+    const text = try written(@as([]const Record, &records));
+    defer gpa.free(text);
+    try std.testing.expect(std.mem.startsWith(u8, text, "- id: 1\n  port: 2\n  \"true\": 3\n  \"a: b\": 4\n  x,y: 5\n"));
+    // The two that are quoted alone.
+    try std.testing.expectEqual(2 * records.len, counts.plain_checks);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try yaml.write(&out.writer, Record{}, .{ .flow = true });
+    try std.testing.expectEqualStrings("{id: 1, port: 2, \"true\": 3, \"a: b\": 4, \"x,y\": 5}", out.written());
 }

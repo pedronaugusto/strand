@@ -614,3 +614,22 @@ test "YAML: a node replaced takes its anchor; an alias left without one is refus
     try std.testing.expectEqualStrings("base: &b {x: 1}\nuse: 2\n", e.bytes());
     try std.testing.expectError(error.PathNotFound, e.set("/use/x", true));
 }
+
+test "YAML: a pair in a flow sequence is no mapping in braces, whatever its value ends with" {
+    var added = try yaml.Edit.init(gpa, "[a: {x: 1}]\n", .{});
+    defer added.deinit();
+    try added.set("/0/b", @as(u8, 1));
+    try std.testing.expectEqualStrings("[{a: {x: 1}, b: 1}]\n", added.bytes());
+
+    var removed = try yaml.Edit.init(gpa, "[a: {x: 1}]\n", .{});
+    defer removed.deinit();
+    try removed.remove("/0/a");
+    try std.testing.expectEqualStrings("[{}]\n", removed.bytes());
+
+    // A mapping whose first key is one in braces.
+    var braces = try yaml.Edit.init(gpa, "[{{a: 1}: {b: 2}, c: 3}]\n", .{});
+    defer braces.deinit();
+    try braces.set("/0/d", @as(u8, 4));
+    try braces.remove("/0/c");
+    try std.testing.expectEqualStrings("[{{a: 1}: {b: 2}, d: 4}]\n", braces.bytes());
+}

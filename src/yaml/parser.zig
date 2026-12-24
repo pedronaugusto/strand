@@ -34,6 +34,9 @@ pub const Event = struct {
     explicit: bool = false,
     /// A collection is in flow style.
     flow: bool = false,
+    /// Where the bracket that opens it is; null for a pair in a flow sequence
+    /// (`[a: b]`), which has none.
+    bracket: ?u32 = null,
     style: Style = .plain,
     /// The anchor's name (or the alias's); none when empty.
     anchor: Ref = .{},
@@ -351,12 +354,14 @@ pub const Parser = struct {
                 self.state = .flow_sequence_first_entry;
                 event.kind = .sequence_start;
                 event.flow = true;
+                event.bracket = token.start.index;
                 return event;
             },
             .flow_mapping_start => {
                 self.state = .flow_mapping_first_key;
                 event.kind = .mapping_start;
                 event.flow = true;
+                event.bracket = token.start.index;
                 return event;
             },
             .block_sequence_start => if (block) {

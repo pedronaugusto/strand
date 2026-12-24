@@ -167,6 +167,8 @@ pub const NodeSpan = struct {
     entry: u32,
     /// A collection is written in flow style.
     flow: bool = false,
+    /// Where the bracket that opens it is: none for a pair in a flow sequence.
+    bracket: ?u32 = null,
     /// Its last text is a block scalar, which ends so.
     tail: ?Tail = null,
 };
@@ -336,7 +338,11 @@ fn BuilderOf(comptime recording: bool) type {
                             else => return self.fail(at, error.UnexpectedType),
                         }
                         const position = try self.add(.{ .kind = kind, .tag = tag, .at = at });
-                        if (recording) self.spans.nodes.items[position].flow = event.flow;
+                        if (recording) {
+                            const span = &self.spans.nodes.items[position];
+                            span.flow = event.flow;
+                            span.bracket = event.bracket;
+                        }
                         try self.anchor(event, position);
                         try self.enter(position, self.expanded - 1);
                     },

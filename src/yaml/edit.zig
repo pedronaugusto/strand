@@ -364,8 +364,7 @@ fn writtenNowhere(r: *const Read, k: u32, n: u32) bool {
 }
 /// Whether flow mapping `n` is written in braces: not a pair in a flow sequence.
 fn braced(r: *const Read, n: u32) bool {
-    const s = r.span(n);
-    return s.end > s.start and r.text[s.end - 1] == '}';
+    return r.span(n).bracket != null;
 }
 /// Past the white space, line breaks and comments from `at`.
 fn skipGap(text: []const u8, at: usize) usize {

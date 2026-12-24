@@ -31,6 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `json.Value` is read from CBOR and MessagePack with its numbers, which were `error.UnexpectedType`: an integer as its decimal digits, a float as the shortest spelling that reads back as it. A NaN or an infinity is `error.UnsupportedValue`, and a float no `f64` holds `error.InexactNumber`.
 - A `json.Value` is written to every format that has its shapes, where only JSON's compiled: a number spelled as an integer is written as one, any other as an `f64`, and one out of the format's range is `error.NumberOutOfRange`.
 - Every format names what a parse and a write of a type can fail with, `ParseError(T)` and `WriteError(T)`; `csv.Writer(Row)` names `Error`.
+- `core.Capabilities.repeated_members`: a format says that an item of a sequence is a member of its own, its key given again.
 
 ### Changed
 
@@ -81,6 +82,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `jsonl.Decoder.push` refuses a line that `limits.allocation_bytes` has no room for once, with `error.AllocationLimit`, and passes over the rest of it as it does a line past `max_line_bytes`. It consumed nothing of it, so every later push failed the same way. What earlier records left held is given back before a line is refused for it, and after. With `max_line_bytes` and `limits.input_bytes` both without bound, it reads, where every push was `error.InputLimit`.
 - `jsonl.Tail.last` under `.on_malformed = .skip` holds only the records it returns: each line passed over stayed in the result, so that looking for a few records in a long log of others held as much as the log.
 - `xml` reads each union of a list tagged inside its element (`strand.tag`) from its own element. Where the tag was not the first member, every one after the first was read from the last member of the one before it, so its fields took their defaults, or it was refused. A value a codec holds (`hold`) from a sequence was misread alike, and what is refused in a list is now placed at the item it is in.
+- `xml` reads a union written with a tag and a content (`strand.tag`, `strand.content`) back where the content is a sequence: every element of its name is an item, as for a field, where two were `error.DuplicateField` and one was opened for items inside it. A content that is an attribute or the element's text is read too. A value a codec holds from a record is read as a field of the type would be.
 
 ## [0.17.1] - 2026-12-22
 

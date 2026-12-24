@@ -21,6 +21,9 @@ pub const Capabilities = struct {
     /// The format validates every text event as UTF-8 before handing it over,
     /// so mapping does not look at the bytes a second time.
     utf8_text: bool = false,
+    /// A member of a sequence is one key for each item, wherever they stand
+    /// (XML's elements of one name), so a key that comes again is more of it.
+    repeated_members: bool = false,
 };
 pub const schema_capabilities: Capabilities = .{ .nested_optional = true, .max_integer_bits = std.math.maxInt(usize), .max_float_bits = std.math.maxInt(usize) };
 pub const Description = struct {

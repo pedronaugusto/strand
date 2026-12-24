@@ -984,7 +984,10 @@ an arm and `xml.Element` reads its own name. A record does not take namespace
 declarations; a map, which takes everything an element has (`xml.Element`, `core.Pairs`),
 does. A place in the walk is a node, so a union tagged inside its element is read by
 walking from its place again, the place being that of the node the next value is read
-from (`valueOffset`), which in a list is not the last one read. An XML value is no one span of its text (its entities are
+from (`valueOffset`), which in a list is not the last one read. The place of a member's
+value is marked as one, so that a union's content, or a value a codec holds, read again as a
+sequence is every element of its name, as a field is; a content whose element comes again
+and is no sequence is refused as given twice (`Capabilities.repeated_members`). An XML value is no one span of its text (its entities are
 read in place), so there is no `xml.Raw`.
 
 `xml.Element` is a name and the entries of its content in order, keyed as a record's

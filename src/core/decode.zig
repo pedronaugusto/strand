@@ -876,6 +876,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             var tag: ?[]const u8 = null;
             var before: usize = 0;
             var payload: ?Region = null;
+            // Where the content came again, which only a sequence's may.
+            var again: ?usize = null;
             var count: usize = 0;
             while (!try self.atEnd()) {
                 if (count >= self.context.limits.container_items) return error.ItemLimit;
@@ -903,7 +905,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     before = count - 1;
                     tag = if (span.lifetime == .transient) try self.context.retain(span.bytes, .transient, .copy) else span.bytes;
                 } else if (@hasField(@TypeOf(opt), "content") and try self.equals(name, opt.content)) {
-                    if (payload != null) return error.DuplicateField;
+                    if (payload != null) {
+                        if (comptime !Backend.capabilities.repeated_members) return error.DuplicateField;
+                        if (again == null) again = self.backend.offset();
+                        try self.skip();
+                        continue;
+                    }
                     const payload_start = self.valueStart();
                     try self.skip();
                     payload = .{ .start = payload_start, .end = self.backend.offset() };
@@ -935,7 +942,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 inline for (v.aliases) |alias| matches = matches or try self.equals(tag_name, alias);
                 if (matches) {
                     const value = if (@hasField(@TypeOf(opt), "content")) blk: {
-                        const span = payload orelse return error.MissingField;
+                        const span = payload orelse {
+                            // Where each item is a member, no member is no
+                            // items, as such a format writes an empty slice.
+                            const f = @typeInfo(F);
+                            if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
+                            return error.MissingField;
+                        };
+                        try self.contentOnce(F, again);
                         var backend: Replayed(Backend) = undefined;
                         self.backend.replay(&backend, span.start, span.end);
                         defer if (@hasDecl(Backend, "deinit")) backend.deinit();
@@ -958,6 +972,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (@hasField(@TypeOf(opt), "other")) {
                 const F = @FieldType(T, opt.other);
                 if (F == void) return @unionInit(T, opt.other, {});
+                try self.contentOnce(F, again);
                 const span: Region = payload orelse .{ .start = record_start, .end = record_end };
                 var backend: Replayed(Backend) = undefined;
                 self.backend.replay(&backend, span.start, span.end);
@@ -965,6 +980,18 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 return @unionInit(T, opt.other, try deserialize(F, &backend, self.context, reading));
             }
             return error.UnknownVariant;
+        }
+        /// Refuses a union's content that came again, at `again`, where the
+        /// payload `F` is no sequence for it to be another item of.
+        fn contentOnce(self: *Self, comptime F: type, again: ?usize) error{DuplicateField}!void {
+            const at = again orelse return;
+            switch (comptime expectedKind(F, .{})) {
+                .sequence, .tuple => {},
+                else => {
+                    if (self.context.diagnostics) |d| d.offset = at;
+                    return error.DuplicateField;
+                },
+            }
         }
         /// An array or a vector; an array read into `prior`, a `*const T` or
         /// `null` known when compiled, reads each element into the one there.

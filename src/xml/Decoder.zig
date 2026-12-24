@@ -32,6 +32,7 @@ pub const capabilities: core.Capabilities = .{
     .scalar_roots = true,
     .indefinite_containers = true,
     .utf8_text = true,
+    .repeated_members = true,
 };
 
 pub const parseInteger = text.parseInteger;
@@ -81,7 +82,13 @@ failed_at: ?usize,
 root_done: bool = false,
 /// A replay reads one value again: an element read as a child is.
 replayed: bool = false,
+/// The value a replay reads is a member's, as its place said.
+replayed_member: bool = false,
 const Self = @This();
+
+/// Marks the place of a member's value, which an element's alone would not
+/// say: read again as a sequence, it is the children of that name.
+const member_value: usize = 1 << (@bitSizeOf(usize) - 1);
 
 /// Starts `self` over `bytes`, which the caller has charged to `c.input`.
 /// The document is read onto `allocator`, charged to `c`, and given back by
@@ -114,11 +121,12 @@ fn oom(c: *core.Context) Error {
 pub fn offset(self: *const Self) usize {
     return self.at;
 }
-/// The node the next value is read from, or the last one where none is left.
+/// The node the next value is read from, or the last one where none is left:
+/// a member's value marked as one.
 pub fn valueOffset(self: *const Self) usize {
-    if (self.frames.items.len == 0) return self.at;
+    if (self.frames.items.len == 0) return if (self.replayed_member) self.at | member_value else self.at;
     return switch (self.frames.items[self.frames.items.len - 1]) {
-        .element => |e| e.value orelse e.peeked orelse self.at,
+        .element => |e| if (e.value) |j| j | member_value else e.peeked orelse self.at,
         .group => |g| if (g.left != 0) g.at else self.at,
         .children => |ch| ch.at orelse self.at,
         .arm => |a| a.node,
@@ -128,17 +136,19 @@ pub fn valueOffset(self: *const Self) usize {
 pub fn place(self: *const Self, at: usize) usize {
     if (self.failed_at) |failed| return failed;
     const d = self.doc orelse return 0;
-    if (at >= d.nodes.items.len) return d.source.len;
-    return d.nodes.items[at].at;
+    const node = at & ~member_value;
+    if (node >= d.nodes.items.len) return d.source.len;
+    return d.nodes.items[node].at;
 }
 pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
     @compileError("an XML value is no one span of its text (its entities are read in place): read it as a type or as xml.Element");
 }
-/// Starts `into` at the node `from`, to read the one value there again.
+/// Starts `into` at the place `from`, to read the one value there again.
 pub fn replay(self: *const Self, into: *Self, from: usize, _: usize) void {
-    into.* = .{ .input = self.input, .options = self.options, .root_name = null, .allocator = self.allocator, .doc = self.doc, .owner = false, .at = @intCast(from), .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
+    into.* = .{ .input = self.input, .options = self.options, .root_name = null, .allocator = self.allocator, .doc = self.doc, .owner = false, .at = @intCast(from & ~member_value), .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
     into.frames = .initBuffer(&into.frame_buffer);
     into.replayed = true;
+    into.replayed_member = from & member_value != 0;
 }
 
 fn push(self: *Self, c: *core.Context, frame: Frame) Error!void {
@@ -181,7 +191,7 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
         .element => |*e| {
             if (e.value) |j| {
                 e.value = null;
-                return self.memberValue(d, c, e, j, request);
+                return self.memberValue(d, c, e.end, j, request);
             }
             const found = if (e.peeked) |k| k else self.nextKey(d, e);
             e.peeked = null;
@@ -248,8 +258,13 @@ fn root(self: *Self, d: *const document.Document, c: *core.Context, request: cor
     if (self.root_done) return error.SyntaxError;
     self.root_done = true;
     const r = self.at;
-    if (self.replayed) return self.element(d, c, r, request);
     const node = d.nodes.items[r];
+    if (self.replayed) {
+        if (self.replayed_member) return self.memberValue(d, c, try parentEnd(d, c, r), r, request);
+        // An item of a sequence may be a run of text.
+        if (node.kind == .text) return scalar(d.value(node), c, request);
+        return self.element(d, c, r, request);
+    }
     if (self.root_name) |wanted| if (!std.mem.eql(u8, d.name(node), wanted)) return error.UnexpectedType;
     switch (request.expected) {
         // The root's name is the arm, as an element is a union's arm in a
@@ -293,8 +308,20 @@ fn nextChild(d: *const document.Document, from: u32, end: u32, mixed: bool) ?u32
     return null;
 }
 
-/// The value of member `j` of element `e`, its key given.
-fn memberValue(self: *Self, d: *const document.Document, c: *core.Context, e: anytype, j: u32, request: core.Request) Error!core.Event {
+/// Where the element that holds node `j` ends: the nearest before it that
+/// ends after it.
+fn parentEnd(d: *const document.Document, c: *core.Context, j: u32) Error!u32 {
+    var i = j;
+    while (i > 0) {
+        i -= 1;
+        try c.chargeWork(1);
+        if (d.nodes.items[i].end > j) return d.nodes.items[i].end;
+    }
+    return d.nodes.items[j].end;
+}
+
+/// The value of member `j` of an element that ends at `end`, its key given.
+fn memberValue(self: *Self, d: *const document.Document, c: *core.Context, end: u32, j: u32, request: core.Request) Error!core.Event {
     const node = d.nodes.items[j];
     if (node.kind != .element) return scalar(d.value(node), c, request);
     if (request.expected != .sequence and request.expected != .tuple) return self.element(d, c, j, request);
@@ -302,7 +329,7 @@ fn memberValue(self: *Self, d: *const document.Document, c: *core.Context, e: an
     const name = d.name(node);
     var count: u32 = 0;
     var k = j;
-    while (k < e.end) : (k = d.nodes.items[k].end) {
+    while (k < end) : (k = d.nodes.items[k].end) {
         const other = d.nodes.items[k];
         // The bytes compared, which later looks at the names grouped compare too.
         try c.chargeWork(if (other.kind == .element) @min(d.name(other).len, name.len) + 1 else 1);

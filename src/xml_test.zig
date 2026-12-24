@@ -289,6 +289,63 @@ test "each union of a list tagged inside its element is read from its own elemen
     try std.testing.expectEqual(@as(usize, 3), d.line);
 }
 
+test "a union's content that is a sequence is every element of its name, as a field's is" {
+    const Point = struct { x: u8 };
+    const Message = union(enum) {
+        names: []const []const u8,
+        points: []const Point,
+        pair: [2]u8,
+        one: Point,
+        word: []const u8,
+        none,
+        pub const strand = .{ .tag = "t", .content = "c" };
+    };
+    const options: xml.WriteOptions = .{ .root = "r", .declaration = false };
+    for ([_]Message{
+        .{ .names = &.{ "a", "b" } },
+        .{ .names = &.{"a"} },
+        .{ .names = &.{} },
+        .{ .points = &.{.{ .x = 1 }} },
+        .{ .points = &.{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } } },
+        .{ .pair = .{ 4, 5 } },
+        .{ .one = .{ .x = 6 } },
+        .{ .word = "w" },
+    }) |message| {
+        const out = try written(message, options);
+        defer gpa.free(out);
+        var back = try xml.parse(Message, gpa, out, .{});
+        defer back.deinit();
+        try std.testing.expectEqualDeep(message, back.value);
+    }
+    const two = try written(Message{ .names = &.{ "a", "b" } }, options);
+    defer gpa.free(two);
+    try std.testing.expectEqualStrings("<r><t>names</t><c>a</c><c>b</c></r>", two);
+    // Before the tag, and apart from one another.
+    var apart = try xml.parse(struct { m: []const Message }, gpa, "<r><m><c>x</c><t>word</t></m><m><c>a</c><t>names</t><c>b</c></m></r>", .{});
+    defer apart.deinit();
+    try std.testing.expectEqualDeep(&[_]Message{ .{ .word = "x" }, .{ .names = &.{ "a", "b" } } }, apart.value.m);
+    // One value given twice is still refused, where it came again.
+    var d: core.Diagnostics = .{};
+    try std.testing.expectError(error.DuplicateField, xml.parse(Message, gpa, "<r><t>word</t>\n<c>a</c>\n<c>b</c></r>", .{ .diagnostics = &d }));
+    try std.testing.expectEqual(@as(usize, 3), d.line);
+    try std.testing.expectError(error.MissingField, xml.parse(Message, gpa, "<r><t>word</t></r>", .{}));
+    // The content may be an attribute or the element's text.
+    const Attribute = union(enum) {
+        n: u8,
+        pub const strand = .{ .tag = "@t", .content = "@c" };
+    };
+    var attribute = try xml.parse(Attribute, gpa, "<r t=\"n\" c=\"7\"/>", .{});
+    defer attribute.deinit();
+    try std.testing.expectEqual(@as(u8, 7), attribute.value.n);
+    const Text = union(enum) {
+        n: u8,
+        pub const strand = .{ .tag = "@t", .content = "$text" };
+    };
+    var run = try xml.parse(struct { v: []const Text }, gpa, "<r><v t=\"n\">7</v><v t=\"n\">8</v></r>", .{});
+    defer run.deinit();
+    try std.testing.expectEqualDeep(&[_]Text{ .{ .n = 7 }, .{ .n = 8 } }, run.value.v);
+}
+
 test "what XML cannot hold is refused when written" {
     const T = struct { a: []const u8 };
     var buffer: [64]u8 = undefined;

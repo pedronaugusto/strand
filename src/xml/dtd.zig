@@ -56,6 +56,10 @@ const Reader = struct {
     taking: bool = true,
     /// The parameter entities being read, for a reference to one inside itself.
     reading: std.ArrayList([]const u8) = .empty,
+    /// The general entities an attribute's default is being read through, the
+    /// same way. A list of its own: a general entity and a parameter entity of
+    /// one name are two entities (XML 1.0, 4.2).
+    expanding: std.ArrayList([]const u8) = .empty,
     failed_at: *usize,
     /// Where the text being read starts in the input, when it is the input.
     base: ?usize,
@@ -140,8 +144,6 @@ const Reader = struct {
         if (r.reading.items.len >= r.c.limits.depth) return error.DepthLimit;
         try r.reading.append(r.allocator, n);
         defer _ = r.reading.pop();
-        // Its replacement text may move as declarations add to the buffer:
-        // read from a copy of it.
         // Read from a copy kept as long as the tables: the buffer may move
         // as declarations add to it, and the names it declares stay.
         try r.dtd.copies.ensureUnusedCapacity(r.allocator, 1);
@@ -408,11 +410,11 @@ const Reader = struct {
                         continue;
                     };
                     if (found.kind != .internal) return false;
-                    for (r.reading.items) |open| if (std.mem.eql(u8, open, e.name)) return false;
-                    if (r.reading.items.len >= r.c.limits.depth) return error.DepthLimit;
+                    for (r.expanding.items) |open| if (std.mem.eql(u8, open, e.name)) return false;
+                    if (r.reading.items.len + r.expanding.items.len >= r.c.limits.depth) return error.DepthLimit;
                     try r.c.chargeWork(found.len + 1);
-                    try r.reading.append(r.allocator, e.name);
-                    defer _ = r.reading.pop();
+                    try r.expanding.append(r.allocator, e.name);
+                    defer _ = r.expanding.pop();
                     if (!try r.attributeText(r.dtd.replacementOf(found))) return false;
                 },
             }
@@ -437,6 +439,7 @@ pub fn read(c: *core.Context, allocator: std.mem.Allocator, dtd: *Dtd, subset: [
     if (external) dtd.unread = true;
     var r: Reader = .{ .dtd = dtd, .allocator = allocator, .c = c, .failed_at = failed_at, .base = at, .namespaces = namespaces };
     defer r.reading.deinit(allocator);
+    defer r.expanding.deinit(allocator);
     try r.declarations(subset);
 }
 
@@ -506,7 +509,11 @@ test "an internal subset's entities" {
     try std.testing.expectEqualStrings("xA&f;", dtd.replacementOf((try dtd.general.get(&c, "e")).?));
     try std.testing.expectEqualStrings("G", dtd.replacementOf((try dtd.general.get(&c, "g")).?));
     try std.testing.expectEqual(Entity.Kind.external, (try dtd.general.get(&c, "ext")).?.kind);
-    for ([_][]const u8{ "<!ENTITY e \"%p;\">", "<!ELEMENT a (b|c,d)>", "<!ENTITY a>", "<!FOO>", "<!ENTITY % p '<!ENTITY'> %p;", "<!ATTLIST a x CDATA \"&u;\">" }) |bad| {
+    // A general entity and a parameter entity of one name are two.
+    var alike: Dtd = .{};
+    defer alike.deinit(std.testing.allocator);
+    try read(&c, std.testing.allocator, &alike, "<!ENTITY x \"v\"><!ENTITY % x \"<!ATTLIST r a CDATA '&#38;x;'>\"> %x;", 0, false, true, &failed);
+    for ([_][]const u8{ "<!ENTITY x \"&#38;x;\"><!ATTLIST r a CDATA '&x;'>", "<!ENTITY % x \"&#37;x;\"> %x;", "<!ENTITY e \"%p;\">", "<!ELEMENT a (b|c,d)>", "<!ENTITY a>", "<!FOO>", "<!ENTITY % p '<!ENTITY'> %p;", "<!ATTLIST a x CDATA \"&u;\">" }) |bad| {
         var d: Dtd = .{};
         defer d.deinit(std.testing.allocator);
         try std.testing.expectError(error.SyntaxError, read(&c, std.testing.allocator, &d, bad, 0, false, true, &failed));

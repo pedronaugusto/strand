@@ -120,6 +120,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `null` that empties a sequence or a map under `.nulls = .keep` is held to the field's `validate`, as an empty one written out is: a field that refuses an empty list took `null` for one.
 - `jsonl.Tail.prev` that failed to read a block, or had no memory for one, goes on with the line it was at when it is called again. The front of a line past `max_line_bytes` was returned as a whole line, and with `.record_separator` what had been read of any line was lost.
 - `json.schema.of` names a `skip_decode` field in what is read, as a member of any value, and leaves a union with a tag and a content open to other members where the reader passes over them (`.ignore_unknown_fields`, unless the type refuses them). Both were read and refused by the schema.
+- `xml` reads a doctype whose parameter entity has the name of a general one that an attribute's default in it refers to: the two are apart (XML 1.0, 4.2), and it was `error.SyntaxError`, as an entity inside itself is.
 
 ## [0.17.1] - 2026-12-22
 

@@ -99,6 +99,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Edit.set` puts a struct, a map or a list of one member below its key (`a:`, then `  c: 1`), as it does one of several, and below a `---` that has the root on its line: it was written on the line itself, `a: c: 1`, and refused with `error.SyntaxError`.
 - `yaml.Edit` counts no column for a byte-order mark: a member added to a document that starts with one was indented by its three bytes, which made it part of the text of the entry before it, or was refused.
 - `toml.Edit` adds a key to a table that dotted keys make inside braces (`x = { a.b = 1 }`, a key in `/x/a`), beside the others with its prefix, where it wrote a section the document cannot have and was refused.
+- `toml.Edit.set` of a path under a value that is no table (`/a/b` of `a = 1`) is `error.PathNotFound`, as in JSONC and YAML; it was `error.SyntaxError`.
 
 ## [0.17.1] - 2026-12-22
 

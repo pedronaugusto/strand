@@ -871,3 +871,9 @@ test "TOML: keys of a dotted table inside braces go between them" {
     try emptied.remove("/x/a/b");
     try std.testing.expectEqualStrings("x = { c.d = 1, a = {} }\n", emptied.bytes());
 }
+
+test "TOML: a key under a value that is no table is a path to nothing" {
+    var e = try toml.Edit.init(gpa, "a = 1\nb = \"s\"\nc = [1]\n", .{});
+    defer e.deinit();
+    for ([_][]const u8{ "/a/b", "/b/b", "/c/b", "/c/0/b" }) |path| try std.testing.expectError(error.PathNotFound, e.set(path, @as(u8, 2)));
+}

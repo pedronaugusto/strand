@@ -261,6 +261,8 @@ pub const Edit = struct {
             const index = at orelse if (token.isEnd()) p.count() else return error.PathNotFound;
             return self.addEntry(a, r, parent, index, try self.spellInline(a, value));
         }
+        // Anything else takes no key.
+        if (p.kind != .table) return error.PathNotFound;
         const name = token.unescape(try a.alloc(u8, token.written.len));
         const keys = try tableKeys(a, r, parent_path);
         if (inlineContainer(r, parent)) {

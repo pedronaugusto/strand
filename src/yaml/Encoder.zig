@@ -334,11 +334,15 @@ pub fn integer(self: *Self, value: anytype, c: *core.Context) Error!void {
     if (limit.exceeds(spelled.len, c.limits.numeric_bytes)) return error.LengthLimit;
     try self.scalarValue(spelled, c);
 }
+/// A float key's bits: zero is one number, and so is NaN.
+fn floatBits(v: f64) u128 {
+    return if (std.math.isNan(v)) 1 else if (v == 0) 0 else @as(u64, @bitCast(v));
+}
 /// The shortest spelling that reads back as the same binary64, with a
 /// fraction or an exponent so that it reads as a float.
 pub fn floating(self: *Self, value: anytype, c: *core.Context) Error!void {
     const v: f64 = @floatCast(value);
-    try self.checkKey(.{ .kind = .float, .bits = if (std.math.isNan(v)) 1 else if (v == 0) 0 else @as(u64, @bitCast(v)) }, c);
+    try self.checkKey(.{ .kind = .float, .bits = floatBits(v) }, c);
     if (std.math.isFinite(value) and @as(@TypeOf(value), @floatCast(v)) != value) return error.NumberOutOfRange;
     if (std.math.isNan(v)) return self.scalarValue(".nan", c);
     if (std.math.isInf(v)) return self.scalarValue(if (v < 0) "-.inf" else ".inf", c);
@@ -427,11 +431,23 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
     }
     try self.after(c);
 }
-pub fn validateRaw(_: *Self, _: []const u8, _: *core.Context) Error!void {
-    @compileError("YAML has no Raw value");
+/// What is written as it stands in YAML is a number alone, one no type of
+/// Zig's need hold (`yaml.Value`'s `number`): any other text could end what it
+/// stands in.
+pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
+    try c.node();
+    if (limit.exceeds(payload.len, c.limits.numeric_bytes)) return error.LengthLimit;
+    try c.chargeWork(payload.len);
+    if (schema.number(payload) == null) return error.InvalidRaw;
 }
-pub fn raw(_: *Self, _: []const u8, _: *core.Context) Error!void {
-    @compileError("YAML has no Raw value");
+pub fn raw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
+    // As a key it is what a reader takes it for: its value, or its spelling
+    // where that is past what a value holds.
+    try self.checkKey(switch (schema.number(payload).?) { // `validateRaw` checked it
+        .integer => if (schema.integer(i128, payload)) |n| .{ .kind = .integer, .bits = @bitCast(n) } else .{ .kind = .integer, .text = payload },
+        else => if (schema.float(payload)) |f| .{ .kind = .float, .bits = floatBits(f) } else .{ .kind = .float, .text = payload },
+    }, c);
+    try self.scalarValue(payload, c);
 }
 
 /// After the value: the document is whole.

@@ -129,6 +129,38 @@ test "a plain scalar is what the type asks for, else what the core schema says, 
     try std.testing.expectError(error.UnexpectedType, yaml.parse(Value, gpa, "!!map [a]", .{}));
 }
 
+test "a number past 128 bits or a binary64 is a value as it is spelled, written so and told apart as a key" {
+    const text = "commit: 1234567e890\nid: 1234567890123456789012345678901234567890\nlow: -1e999\nhex: 0x123456789abcdef0123456789abcdef01\n1e999: a\n2e999: b\n";
+    var parsed = try yaml.parse(Value, gpa, text, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("1234567e890", parsed.value.field("commit").?.number);
+    try std.testing.expectEqualStrings("1234567890123456789012345678901234567890", parsed.value.field("id").?.number);
+    try std.testing.expectEqualStrings("b", parsed.value.get(.{ .number = "2e999" }).?.string);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try yaml.write(&out.writer, parsed.value, .{});
+    try std.testing.expectEqualStrings(text, out.written());
+
+    // One either type holds is that type's.
+    var edges = try yaml.parse(Value, gpa, "[170141183460469231731687303715884105727, -170141183460469231731687303715884105728, 170141183460469231731687303715884105728, 1.7976931348623157e308, 1e309, 1e-999]", .{});
+    defer edges.deinit();
+    const items = edges.value.sequence;
+    try std.testing.expectEqual(std.math.maxInt(i128), items[0].integer);
+    try std.testing.expectEqual(std.math.minInt(i128), items[1].integer);
+    try std.testing.expectEqualStrings("170141183460469231731687303715884105728", items[2].number);
+    try std.testing.expectEqual(std.math.floatMax(f64), items[3].float);
+    try std.testing.expectEqualStrings("1e309", items[4].number);
+    try std.testing.expectEqual(@as(f64, 0), items[5].float);
+
+    // Only a number is written as it stands, a key once, and a type that asks for one is still refused.
+    var buffer: [128]u8 = undefined;
+    var fixed: std.Io.Writer = .fixed(&buffer);
+    for ([_][]const u8{ "x", "", "1: 2", "1 # c", "1\n2" }) |bad| try std.testing.expectError(error.InvalidRaw, yaml.write(&fixed, Value{ .number = bad }, .{}));
+    const twice: Value = .{ .mapping = &.{ .{ .key = .{ .number = "0x1" }, .value = .null }, .{ .key = .{ .integer = 1 }, .value = .null } } };
+    try std.testing.expectError(error.DuplicateField, yaml.write(&fixed, twice, .{}));
+    try std.testing.expectError(error.NumberOutOfRange, yaml.parse(f64, gpa, "1e999", .{}));
+}
+
 test "a tag the core schema lacks is refused: no application type is read from one" {
     for ([_][]const u8{ "!foo bar", "!!binary aGk=", "--- !!set\n? a", "%TAG !e! tag:example.com,2000:\n--- !e!x 1", "!<tag:yaml.org,2002:python/object> {}", "a: !Ref b" }) |input| {
         try std.testing.expectError(error.UnsupportedValue, yaml.parse(Value, gpa, input, .{}));

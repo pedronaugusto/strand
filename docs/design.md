@@ -891,7 +891,8 @@ keys of the mappings open are held in a stack, each mapping's the tree of
 A plain scalar is resolved where it is read, as YAML lets an application resolve one:
 when the type asks for text, a number, a boolean or a unit and the spelling is one, it
 is that; otherwise it is what the core schema says (null, a boolean, an integer, a
-float, else a string), which is also what `yaml.Value` and a skipped value get. A
+float, else a string), which is also what `yaml.Value` and a skipped value get (a number neither `i128` nor `f64`
+holds is a `yaml.Value` by its spelling, as it is a key). A
 quoted or block scalar is always a string. So a string field reads `1.10` as written
 and a float field as 1.1, a null is null only where an optional is read, and `yes` is
 never a boolean. The core asks a map's key for the key's own type (`Pairs(u16, ...)`

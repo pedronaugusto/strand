@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `urlencoded.write` reports `error.OutOfMemory` where it has no memory for a value that needs some, and `error.AllocationLimit` only past `limits.allocation_bytes`; it was `AllocationLimit` for both.
 - `Entry` of `cbor`, `msgpack`, `toml` and `yaml` is `core.Pair` of its key and value, with the fields it had, where it was a type of its own: code that tells the two types apart, by a `switch` on the type say, sees one.
 - `cbor.write` in `.deterministic` and `.length_first`, and `msgpack.write` in `.deterministic`, refuse a `Raw` with `error.UnsupportedValue`, where its bytes went out as they were, whatever their encoding, and the document was not deterministic. Parse the `Raw` as a `cbor.Value` or a `msgpack.Value` and write that.
+- `yaml.Value` has one more arm, `number`: a number neither an `i128` nor an `f64` holds, as it is spelled. A `switch` over a value that names every arm names it too; written to another format than YAML it is `error.NumberOutOfRange`.
 
 ### Added
 
@@ -110,6 +111,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.schema.of` has a struct's comptime fields, each as its one value: a record written with one was refused by the schema of its own type.
 - TOML's least integer, -2^63, is read into a float field declared `.exact`, which holds it, where it was `error.InexactNumber`.
 - `toml.Value.eql` and `yaml.Value.eql` compare two tables whose keys come in one order in one pass, where each key was looked for from the first and the cost was the square of their number.
+- `yaml.Value` reads a document with a number past 128 bits or past a binary64's range (`commit: 1234567e890`), which was refused whole with `error.NumberOutOfRange`, and `yaml.write` writes it back as it was spelled.
 
 ## [0.17.1] - 2026-12-22
 

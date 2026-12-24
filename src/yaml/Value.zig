@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("../core.zig");
 const schema = @import("schema.zig");
+const Format = @import("Decoder.zig").Format;
 /// A mapping's entry: the core's key and value pair, so the pairs a mapping is
 /// read as are its entries, with no copy.
 pub const Entry = core.Pair(Value, Value);
@@ -14,6 +15,10 @@ pub const Value = union(enum) {
     boolean: bool,
     integer: i128,
     float: f64,
+    /// A number neither of the two holds, an integer past 128 bits or a float
+    /// past a binary64's range, as it is spelled. Two are the same when they are
+    /// spelled alike, as a mapping's keys are told apart.
+    number: []const u8,
     string: []const u8,
     sequence: []const Value,
     mapping: []const Entry,
@@ -25,7 +30,9 @@ pub const Value = union(enum) {
                 break :blk .null;
             },
             .boolean => .{ .boolean = try access.read(bool) },
-            .number => |spelling| if (schema.number(spelling.bytes) == .integer)
+            .number => |spelling| if (!held(spelling.bytes))
+                .{ .number = try access.number() }
+            else if (schema.number(spelling.bytes) == .integer)
                 .{ .integer = try access.read(i128) }
             else
                 .{ .float = try access.read(f64) },
@@ -43,6 +50,7 @@ pub const Value = union(enum) {
             .boolean => |b| try access.write(b),
             .integer => |n| try access.write(n),
             .float => |f| try access.write(f),
+            .number => |spelling| if (comptime @TypeOf(access.*).Format == Format) try access.raw(Format, spelling) else return error.NumberOutOfRange,
             .string => |s| try access.write(s),
             .sequence => |items| try access.writeSequence(items),
             .mapping => |entries| try access.writePairs(entries),
@@ -59,6 +67,7 @@ pub const Value = union(enum) {
             .boolean => |x| x == b.boolean,
             .integer => |x| x == b.integer,
             .float => |f| f == b.float or (std.math.isNan(f) and std.math.isNan(b.float)),
+            .number => |x| std.mem.eql(u8, x, b.number),
             .string => |x| std.mem.eql(u8, x, b.string),
             .sequence => |x| x.len == b.sequence.len and for (x, b.sequence) |p, q| {
                 if (!p.eql(q)) break false;
@@ -78,6 +87,16 @@ pub const Value = union(enum) {
     }
 };
 
+/// Whether an `i128` or an `f64` holds the number `spelling` spells, or it
+/// spells none, which reading it as one then says.
+fn held(spelling: []const u8) bool {
+    // 128 bits hold any integer this short, and a binary64 the range of any
+    // float with fewer digits than 300 and no exponent.
+    return switch (schema.number(spelling) orelse return true) {
+        .integer => spelling.len <= 32 or schema.integer(i128, spelling) != null,
+        else => (spelling.len < 300 and std.mem.findAny(u8, spelling, "eE") == null) or schema.float(spelling) != null,
+    };
+}
 /// Whether two mappings have the same keys with the same values. Each key is looked
 /// for first after the last one found, so two in one order, or one of them
 /// turned round, are compared in one pass.

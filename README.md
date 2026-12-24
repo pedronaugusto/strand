@@ -606,7 +606,8 @@ reads into a string as `1.10` and into a float as 1.1), and otherwise what the c
 schema says: null, a boolean, an integer, a float, else a string. No YAML 1.1 forms:
 `yes`, `on` and `0b1` are strings. A tag the core schema lacks (`!foo`, `!!binary`) is
 refused rather than read with its meaning dropped, and so is a key given twice in a
-mapping. `yaml.Value` holds any document, mapping keys of any kind included. The writer
+mapping. `yaml.Value` holds any document, mapping keys of any kind included, and a number
+past 128 bits or a binary64's range as it is spelled. The writer
 quotes a string only where it would read back as something else.
 [examples/deploy.zig](examples/deploy.zig) reads a stream of services.
 

@@ -144,6 +144,9 @@ test "unknown members of an arm follow ignore_unknown_fields, and the tag is not
         "{\"z\":1,\"z\":2,\"type\":\"ping\"}",
     }) |line| try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, line, passing));
     try testing.expect(try json.parseLeaky(Closed, a, "{\"y\":1,\"type\":\"ping\",\"z\":2}", passing) == .ping);
+    // And among those of a record the catch-all takes.
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Open, a, "{\"type\":\"new\",\"z\":1,\"z\":2}", .{}));
+    try testing.expect(try json.parseLeaky(Open, a, "{\"y\":1,\"type\":\"new\",\"z\":2}", .{}) == .unknown);
 }
 
 /// An expression, each operator's operand another: what nests tagged unions.

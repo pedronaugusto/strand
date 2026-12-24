@@ -272,9 +272,6 @@ fn indexed(comptime V: type, names: *key_index.Names(V), c: *ctx.Context, name: 
     };
 }
 
-/// A record that knows none of its members.
-const NoFields = struct {};
-
 /// Where a value lies in the input, to be replayed.
 const Region = struct { start: usize, end: usize };
 
@@ -979,7 +976,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             }
             if (@hasField(@TypeOf(opt), "other")) {
                 const F = @FieldType(T, opt.other);
-                if (F == void) return @unionInit(T, opt.other, {});
+                if (F == void) {
+                    // What it does not know it takes as it is, but for a name
+                    // given twice: beside a content that was seen above.
+                    if (comptime !@hasField(@TypeOf(opt), "content")) if (count != 1) try self.besideTag(record_start, record_end, opt.tag, before);
+                    return @unionInit(T, opt.other, {});
+                }
                 const span: Region = payload orelse .{ .start = record_start, .end = record_end };
                 var backend: Replayed(Backend) = undefined;
                 self.backend.replay(&backend, span.start, span.end);
@@ -990,15 +992,27 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             }
             return error.UnknownVariant;
         }
-        /// The members beside the tag of an arm that has no field: passed over
-        /// by the reading of a record with none, so that a name given twice is
-        /// refused among them as in any record.
+        /// Looks at the members beside the tag of a record whose arm has nothing
+        /// in it to hold them, passed over already: a name given twice is refused
+        /// among them, as in any record.
         fn besideTag(self: *Self, start_at: usize, end_at: usize, tag: []const u8, before: usize) Error!void {
+            if (self.context.acceptance.duplicates != .reject) return;
             var backend: Replayed(Backend) = undefined;
             self.backend.replay(&backend, start_at, end_at);
             defer if (@hasDecl(Backend, "deinit")) backend.deinit();
             var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = tag, .before = before };
-            _ = try deserialize(NoFields, &filtered, self.context, reading);
+            var beside: Cursor(Filtered(Replayed(Backend)), reading) = .{ .backend = &filtered, .context = self.context };
+            _ = try beside.start(.record);
+            defer self.context.leave();
+            var ignored: Ignored = .{};
+            defer ignored.deinit(self.context);
+            while (!try beside.atEnd()) {
+                const name = try beside.key();
+                if (try beside.passFormatting()) continue;
+                try ignored.add(self.context, name);
+                try beside.skip();
+            }
+            try beside.end();
         }
         /// Passes over the member whose key was just read, one no name of the
         /// type is, where the format says it is only how the text is laid out

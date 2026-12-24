@@ -430,6 +430,31 @@ test "YAML: values replaced by collections and back, entries of entries" {
     try std.testing.expectEqualStrings("a: 5\nlist: [7]\n", e.bytes());
 }
 
+test "YAML: a collection of one member goes below its key, as one of several does" {
+    const cases = [_][4][]const u8{
+        // The document, the path, and what is there with `c: 1` and with `- 1` put in it.
+        .{ "a: 1 # one\nb: 2\n", "/a", "a:\n  c: 1 # one\nb: 2\n", "a:\n  - 1 # one\nb: 2\n" },
+        .{ "a:\nb: 2\n", "/a", "a:\n  c: 1\nb: 2\n", "a:\n  - 1\nb: 2\n" },
+        .{ "a:\n  x: 1\n  y: 2\nb: 2\n", "/a", "a:\n  c: 1\nb: 2\n", "a:\n  - 1\nb: 2\n" },
+        .{ "o:\n  a: x\n", "/o/a", "o:\n  a:\n    c: 1\n", "o:\n  a:\n    - 1\n" },
+        .{ "--- x\n", "", "--- \nc: 1\n", "--- \n- 1\n" },
+        .{ "---\nx\n", "", "---\nc: 1\n", "---\n- 1\n" },
+        // After a `-` it starts on the line.
+        .{ "- x\n- y\n", "/0", "- c: 1\n- y\n", "- - 1\n- y\n" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s} on:\n{s}\n", .{ case[1], case[0] });
+        var map = try yaml.Edit.init(gpa, case[0], .{});
+        defer map.deinit();
+        try map.set(case[1], .{ .c = @as(u8, 1) });
+        try std.testing.expectEqualStrings(case[2], map.bytes());
+        var list = try yaml.Edit.init(gpa, case[0], .{});
+        defer list.deinit();
+        try list.set(case[1], [_]u16{1});
+        try std.testing.expectEqualStrings(case[3], list.bytes());
+    }
+}
+
 test "YAML: removals take their lines; flow collections; empty values" {
     const text =
         \\a: 1

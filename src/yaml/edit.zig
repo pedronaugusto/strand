@@ -26,6 +26,7 @@ const std = @import("std");
 const core = @import("../core.zig");
 const edit = @import("../core/edit.zig");
 const document = @import("document.zig");
+const scanner = @import("scanner.zig");
 const api = @import("api.zig");
 
 pub const Error = edit.Error;
@@ -312,13 +313,13 @@ fn find(a: std.mem.Allocator, r: *const Read, path: edit.Pointer) Error!?u32 {
 }
 
 /// Node `n` of a block collection, or the document's, replaced by `spelled`
-/// (a document, its line break last): on its line where it is one line,
-/// else a block at its column, or two past its key's.
+/// (a document, its line break last): on its line where it is one line and
+/// no block collection, else a block at its column, or two past its key's.
 fn placed(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8) Error!edit.Splice {
     const text = r.text;
     const s = r.span(n);
     const body = trimLine(spelled);
-    const one_line = std.mem.findScalar(u8, body, '\n') == null;
+    const one_line = std.mem.findScalar(u8, body, '\n') == null and !try isBlock(a, body);
     const parent = r.parents[n];
     if (parent == 0) {
         if (one_line or edit.blankBetween(text, layout.lineStart(text, s.start), s.start)) return .{ .start = s.start, .end = s.end, .replacement = body };
@@ -351,6 +352,18 @@ fn placed(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8) Err
     if (one_line) return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ gap, body }) };
     const indent = try spaces(a, column(text, s.start) + gap.len);
     return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ gap, try edit.indented(a, body, indent) }) };
+}
+/// Whether `body` is a block collection, which may not start on its key's
+/// line or on `---`'s, one line though it may be (`c: 1`, `- 1`).
+fn isBlock(a: std.mem.Allocator, body: []const u8) Error!bool {
+    var decoded: std.ArrayList(u8) = .empty;
+    var tokens: scanner.Scanner = .init(body, a, &decoded);
+    _ = try tokens.peek(); // the stream's start
+    tokens.skip();
+    return switch ((try tokens.peek()).kind) {
+        .block_mapping_start, .block_sequence_start => true,
+        else => false,
+    };
 }
 /// A mapping's value left empty with no `:` written for it (`{a, b: 1}`,
 /// `? a` alone), made `spelled`: `: value` after its key, on the key's line

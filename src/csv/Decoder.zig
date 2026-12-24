@@ -3,7 +3,8 @@
 //! field is text until the type asks for something else: a number in JSON's
 //! spelling, `true` or `false`, the raw bytes, or a null, which an empty
 //! unquoted field is where the type takes one. A quoted field with no doubled
-//! quote, and every unquoted one, is borrowed from the input.
+//! quote, and every unquoted one, is borrowed from the input. A byte-order mark
+//! before a document is no part of its first field.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -145,6 +146,7 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
                     .sequence, .tuple, .unknown => {},
                     else => return error.UnexpectedType,
                 }
+                if (std.mem.startsWith(u8, self.input, text.mark)) self.at = text.mark.len;
                 if (!self.header_read) try self.readHeader(c);
                 self.frame = .rows;
                 return .{ .begin = .{ .kind = .sequence } };

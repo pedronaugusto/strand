@@ -1,6 +1,7 @@
 //! CSV written as RFC 4180 writes it: the header's names, then a record per
 //! row, CRLF after each (or LF), a field quoted when it holds the delimiter,
-//! the quote or a line break, or is empty text, with its quotes doubled. A
+//! the quote or a line break, is empty text, or starts its row with a
+//! byte-order mark, with its quotes doubled. A
 //! row's fields go in the header's order: one the core leaves out (a null
 //! omitted, a default left off) is an empty field. A null is an empty field.
 //! A row with nothing on its line (its one field a null, or no field at all)
@@ -56,9 +57,11 @@ fn put(self: *Self, data: []const u8, c: *core.Context) Error!void {
 /// One field: the delimiter before it unless it is the row's first, then
 /// its bytes, quoted where they must be.
 fn putField(self: *Self, value: []const u8, quote_empty: bool, c: *core.Context) Error!void {
+    // Unquoted at the front of a document it would be taken for a byte-order mark.
+    const marked = self.column == 0 and std.mem.startsWith(u8, value, fields.mark);
     if (self.column > 0) try self.put(&.{self.dialect.delimiter}, c);
     self.column += 1;
-    const quoted = if (value.len == 0) quote_empty else fields.needsQuotes(value, self.dialect);
+    const quoted = if (value.len == 0) quote_empty else marked or fields.needsQuotes(value, self.dialect);
     if (self.column > 1 or quoted or value.len != 0) self.blank = false;
     if (!quoted) return self.put(value, c);
     try c.chargeWork(value.len);

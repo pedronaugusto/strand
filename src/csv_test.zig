@@ -142,6 +142,56 @@ test "rows streamed off a reader, across line breaks in quotes, numbered and pla
     try std.testing.expectEqual(null, try rows.next());
 }
 
+test "a byte-order mark before a document is no part of it, whole and streamed" {
+    const Pair = struct { name: []const u8, count: u8 };
+    const Cells = struct { []const u8, u8 };
+    const header: csv.ParseOptions = .{};
+    const bare: csv.ParseOptions = .{ .dialect = .{ .header = false } };
+    inline for (.{
+        .{ Pair, "\u{feff}name,count\r\na,1\r\n", header },
+        .{ Pair, "\u{feff}\"name\",count\na,1\n", header },
+        .{ Pair, "\u{feff}\r\nname,count\na,1\n", header },
+        .{ Cells, "\u{feff}a,1\n", bare },
+        .{ Cells, "\u{feff}\"a\",1", bare },
+    }) |case| {
+        const T, const input, const options = case;
+        const name = comptime std.meta.fieldNames(T)[0];
+        var parsed = try csv.parse([]const T, gpa, input, options);
+        defer parsed.deinit();
+        try std.testing.expectEqual(1, parsed.value.len);
+        try std.testing.expectEqualStrings("a", @field(parsed.value[0], name));
+        var owned = try csv.parseOwned([]const T, gpa, input, options);
+        defer owned.deinit();
+        try std.testing.expectEqualStrings("a", @field(owned.value[0], name));
+        var state: std.heap.ArenaAllocator = .init(gpa);
+        defer state.deinit();
+        const leaky = try csv.parseLeaky([]const T, state.allocator(), input, options);
+        try std.testing.expectEqualStrings("a", @field(leaky[0], name));
+        var source: std.Io.Reader = .fixed(input);
+        var rows: csv.Reader(T) = .init(gpa, &source, .{ .parse = options });
+        defer rows.deinit();
+        try std.testing.expectEqualStrings("a", @field((try rows.next()).?.value, name));
+        try std.testing.expectEqual(null, try rows.next());
+    }
+    // Only one is a mark, and only before everything else.
+    var twice = try csv.parse([]const Cells, gpa, "\u{feff}\u{feff}a,1\n\u{feff}b,2\n", bare);
+    defer twice.deinit();
+    try std.testing.expectEqualStrings("\u{feff}a", twice.value[0][0]);
+    try std.testing.expectEqualStrings("\u{feff}b", twice.value[1][0]);
+    // Text that starts with one is written so that it is read back as text.
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try csv.write(&out.writer, @as([]const Cells, &.{ .{ "\u{feff}a", 1 }, .{ "b", 2 } }), .{ .dialect = bare.dialect });
+    try std.testing.expectEqualStrings("\"\u{feff}a\",1\r\nb,2\r\n", out.written());
+    var again = try csv.parse([]const Cells, gpa, out.written(), bare);
+    defer again.deinit();
+    try std.testing.expectEqualStrings("\u{feff}a", again.value[0][0]);
+    var source: std.Io.Reader = .fixed(out.written());
+    var rows: csv.Reader(Cells) = .init(gpa, &source, .{ .parse = bare });
+    defer rows.deinit();
+    try std.testing.expectEqualStrings("\u{feff}a", (try rows.next()).?.value[0]);
+}
+
 test "a line of tabs or spaces is a row, whole and streamed" {
     const Three = struct { a: ?u8, b: ?u8, c: ?u8 };
     const One = struct { note: []const u8 };

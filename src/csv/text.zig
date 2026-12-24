@@ -2,6 +2,10 @@
 //! dialect that names its delimiter and quote.
 const std = @import("std");
 
+/// The UTF-8 byte-order mark, which may stand before a document and is no part
+/// of it.
+pub const mark = "\u{feff}";
+
 /// How a CSV document is spelled. RFC 4180's is the default: a comma, a
 /// double quote, a header record, CRLF after each record written. Either CRLF
 /// or LF ends a record read.

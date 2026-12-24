@@ -675,7 +675,8 @@ percent-encoded in uppercase hex, a space as `+`.
 
 CSV is RFC 4180 in a dialect: the delimiter and the quote are any two bytes but line
 breaks, the header is there or not, and the line ending written is CRLF or LF; either
-ends a record read. The decoder reads a document as a sequence of rows, a row as a
+ends a record read. A byte-order mark before a document is passed over, and text that
+starts a row with one is written quoted. The decoder reads a document as a sequence of rows, a row as a
 record whose keys are the header's names, in the order the columns stand (the core
 matches them to fields, refuses a name given twice and an unknown one by default), or,
 asked for a tuple or an array, as a sequence by position. Every row has the header's

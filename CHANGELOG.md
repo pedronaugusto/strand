@@ -61,6 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A CBOR item under more tags than `limits.depth` is `error.DepthLimit` where it is passed over, as an unknown field or a `cbor.Raw`, read or written: each tag took a call, and a million of them the stack. A tag now nests as deep there as in a `cbor.Value`.
 - `cbor.write` writes a `cbor.Raw` that holds a chunked string, and `cbor.write` and `msgpack.write` a `Raw` of more than 128 containers under a raised `limits.depth`: all were `error.OutOfMemory`. A value passed over, an unknown field's or a `Raw`'s, is checked where it lies and allocates nothing.
 - `csv.Writer.write` that refuses a row, on a NaN in its second column say, leaves nothing of it: its first fields stayed on the line, and the next row was written onto them. The header goes out with the first row written, not with one refused. After the destination itself fails within a row, every later row is `error.WriteFailed`, and `csv.Writer.broken` says so.
+- `csv.parse`, `parseOwned`, `parseLeaky` and `parseLeakySeeded` pass over a byte-order mark before the document, as `csv.Reader` does: it was part of the first column's name, so that a table Excel saved was `error.UnknownField`. Text that starts a row with one is written quoted, and reads back as it was.
 
 ## [0.17.1] - 2026-12-22
 

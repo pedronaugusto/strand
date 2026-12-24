@@ -1179,8 +1179,8 @@ whatever is put before them.
 
 The evidence is each format's suite: in every valid document of toml-test 1.1.0,
 yaml-test-suite and JSONTestSuite (and the yaml-test-suite's JSON, as JSONC), up to 64
-leaves set to 7 and 64 members removed (and in YAML a member added to each of 64
-collections), each result read back and compared, keyed
+leaves set to 7, 64 members removed and a member added to each of 64
+collections, each result read back and compared, keyed
 entries in any order, with the value the change makes by a model over the format's
 `Value` (`src/testing/edit_props.zig`); in TOML each member set to a table too; the text a set replaces holds no comment line;
 an edit refused leaves the text as it was. In YAML a value an alias repeats changes

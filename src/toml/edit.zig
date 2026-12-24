@@ -7,7 +7,8 @@
 //! A value written `key = value`, or in an array, is replaced where it is. A
 //! key added to a table goes after the last `key = value` line of its
 //! section (or inside its braces, for an inline table; under its dotted
-//! prefix, for a table dotted keys made), and a table or an array of tables
+//! prefix, for a table dotted keys made, on a line or inside the braces it is
+//! in), and a table or an array of tables
 //! added is a new section at the end of its parent's. A table made by
 //! headers is set by removing it and adding the new one; an element of an
 //! array of tables, by writing its section again where it is. Removing a
@@ -266,12 +267,15 @@ pub const Edit = struct {
             const member = try std.mem.concat(a, u8, &.{ try spellKey(a, name), " = ", try self.spellInline(a, value) });
             return self.addEntry(a, r, parent, null, member);
         }
-        if (p.state == .dotted) {
+        const braces = inlineAround(r, parent);
+        if (p.state == .dotted or braces != null) {
             // Under the dotted prefix of a key already there.
             const sibling = lastEntry(r, parent) orelse return error.PathNotFound;
             const s = r.span(sibling);
             const prefix = try dottedPrefix(a, text[s.entry..s.end], depthBetween(r, sibling, parent));
-            const line = try std.mem.concat(a, u8, &.{ layout.indentation(text, s.entry), prefix, try spellKey(a, name), " = ", try self.spellInline(a, value), "\n" });
+            const member = try std.mem.concat(a, u8, &.{ prefix, try spellKey(a, name), " = ", try self.spellInline(a, value) });
+            if (braces) |around| return self.addEntry(a, r, around, null, member);
+            const line = try std.mem.concat(a, u8, &.{ layout.indentation(text, s.entry), member, "\n" });
             const after = layout.lineEnd(text, s.end);
             return self.commit(a, &.{.{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, line) }});
         }

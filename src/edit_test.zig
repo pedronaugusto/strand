@@ -857,3 +857,17 @@ test "YAML: a byte-order mark takes no column" {
     try map.set("/a", .{ .c = @as(u8, 1) });
     try std.testing.expectEqualStrings(mark ++ "a:\n  c: 1\nb: 2\n", map.bytes());
 }
+
+test "TOML: keys of a dotted table inside braces go between them" {
+    var beside = try toml.Edit.init(gpa, "x = { a.b = 1 }\n", .{});
+    defer beside.deinit();
+    try beside.set("/x/c", @as(u8, 2));
+    try std.testing.expectEqualStrings("x = { a.b = 1, c = 2 }\n", beside.bytes());
+    try beside.set("/x/a/c", @as(u8, 3));
+    try std.testing.expectEqualStrings("x = { a.b = 1, c = 2, a.c = 3 }\n", beside.bytes());
+
+    var emptied = try toml.Edit.init(gpa, "x = { c.d = 1, a.b = 2 }\n", .{});
+    defer emptied.deinit();
+    try emptied.remove("/x/a/b");
+    try std.testing.expectEqualStrings("x = { c.d = 1, a = {} }\n", emptied.bytes());
+}

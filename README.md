@@ -862,7 +862,7 @@ read finds the next edit's place: a change that would leave text the reader refu
 an error, and the text is as it was. In YAML a node replaced takes its anchor with it,
 an alias left naming none is refused, and a stream holds at most one document, as
 `yaml.parse` reads one. Every valid document of toml-test, yaml-test-suite and
-JSONTestSuite has each leaf set and each member removed, and each must read back as
+JSONTestSuite has each leaf set, each member removed and one added to each collection, and each must read back as
 exactly that change; documents mutated from commented examples are fuzzed the same way.
 [examples/edit.zig](examples/edit.zig) edits a manifest, a service and a settings file.
 

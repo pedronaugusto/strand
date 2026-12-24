@@ -560,9 +560,11 @@ test "a deterministic profile refuses a raw item, whatever its bytes" {
         for ([_]cbor.Profile{ .{ .deterministic = gpa }, .{ .length_first = gpa } }) |profile| {
             var sink: std.Io.Writer.Allocating = .init(gpa);
             defer sink.deinit();
-            try std.testing.expectError(error.UnsupportedValue, cbor.write(&sink.writer, envelope, .{ .profile = profile }));
             try std.testing.expectError(error.UnsupportedValue, cbor.write(&sink.writer, envelope.body, .{ .profile = profile }));
             try std.testing.expectEqualSlices(u8, "", sink.written());
+            // The map around it has begun, and nothing of the raw item follows.
+            try std.testing.expectError(error.UnsupportedValue, cbor.write(&sink.writer, envelope, .{ .profile = profile }));
+            try std.testing.expectEqualSlices(u8, &bytesOf("a1"), sink.written());
         }
     }
     // Read as a value, it is written in the profile.

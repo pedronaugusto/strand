@@ -559,8 +559,11 @@ test "the deterministic profile refuses a raw value, whatever its bytes" {
         const envelope: Envelope = .{ .body = .{ .bytes = &payload } };
         var sink: std.Io.Writer.Allocating = .init(gpa);
         defer sink.deinit();
-        try std.testing.expectError(error.UnsupportedValue, msgpack.write(&sink.writer, envelope, .{ .profile = .{ .deterministic = gpa } }));
+        try std.testing.expectError(error.UnsupportedValue, msgpack.write(&sink.writer, envelope.body, .{ .profile = .{ .deterministic = gpa } }));
         try std.testing.expectEqualSlices(u8, "", sink.written());
+        // The map around it has begun, and nothing of the raw value follows.
+        try std.testing.expectError(error.UnsupportedValue, msgpack.write(&sink.writer, envelope, .{ .profile = .{ .deterministic = gpa } }));
+        try std.testing.expectEqualSlices(u8, &bytesOf("81"), sink.written());
     }
 }
 

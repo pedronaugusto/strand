@@ -90,6 +90,25 @@ const Tagged = union(enum) {
     dot,
     pub const strand = .{ .tag = "kind" };
 };
+/// Unions with an arm for any tag the others do not have.
+const Open = union(enum) {
+    circle: struct { radius: f32 },
+    dot,
+    unknown,
+    pub const strand = .{ .other = "unknown" };
+};
+const OpenTagged = union(enum) {
+    circle: struct { radius: f32 },
+    dot,
+    unknown,
+    pub const strand = .{ .tag = "kind", .other = "unknown", .variants = .{ .dot = .{ .aliases = &.{"point"} } } };
+};
+const OpenAdjacent = union(enum) {
+    count: u8,
+    dot,
+    unknown,
+    pub const strand = .{ .tag = "t", .content = "c", .other = "unknown" };
+};
 const Adjacent = union(enum) {
     count: u8,
     pub const strand = .{ .tag = "t", .content = "c" };
@@ -164,6 +183,48 @@ test "a description goes with a schema that is a word, and around one that has i
     }) |part| try testing.expect(std.mem.find(u8, text, part) != null);
 }
 
+/// `T` reads `document`, or refuses it, as the schema of what it reads says.
+fn agree(comptime T: type, document: []const u8, accepted: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    errdefer std.debug.print("{s} as {s}\n", .{ document, @typeName(T) });
+    const root = try json.parseLeaky(json.Value, a, comptime schema.of(T, .{}), .{});
+    const instance = try json.parseLeaky(json.Value, a, document, .{});
+    const read = if (json.parseLeaky(T, a, document, .{})) |_| true else |_| false;
+    const matched = if (checker.check(root, root, instance)) |_| true else |err| if (err == error.Mismatch) false else return err;
+    try testing.expectEqual(accepted, read);
+    try testing.expectEqual(accepted, matched);
+}
+
+test "a union with an arm for any other tag: one arm's schema is matched by what one arm reads" {
+    const Kept = union(enum) {
+        text: struct { s: []const u8 },
+        ping,
+        unknown: json.Raw,
+        pub const strand = .{ .tag = "type", .other = "unknown" };
+    };
+    try agree(Kept, "{\"type\":\"ping\"}", true);
+    try agree(Kept, "{\"type\":\"text\",\"s\":\"x\"}", true);
+    try agree(Kept, "{\"type\":\"new\",\"x\":[1]}", true);
+    try agree(Kept, "{\"type\":\"text\"}", false);
+    try agree(Kept, "{\"type\":1}", false);
+    try agree(Kept, "{\"x\":1}", false);
+    try agree(OpenTagged, "{\"kind\":\"point\"}", true);
+
+    try agree(Open, "{\"dot\":{}}", true);
+    try agree(Open, "{\"new\":[1]}", true);
+    try agree(Open, "{\"circle\":{}}", false);
+    try agree(Open, "{}", false);
+
+    try agree(OpenAdjacent, "{\"t\":\"count\",\"c\":1}", true);
+    try agree(OpenAdjacent, "{\"t\":\"dot\",\"c\":{}}", true);
+    try agree(OpenAdjacent, "{\"t\":\"dot\"}", false);
+    try agree(OpenAdjacent, "{\"t\":\"new\",\"c\":[1]}", true);
+    try agree(OpenAdjacent, "{\"t\":\"new\"}", true);
+    try agree(OpenAdjacent, "{\"t\":\"new\",\"x\":1}", false);
+}
+
 /// Every value strand writes for `T` matches both schemas derived for it:
 /// what is written, and what is read (what is written is read back).
 fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {
@@ -190,7 +251,7 @@ fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {
 }
 
 test "fuzz: every value written for a type matches the schema derived for it" {
-    inline for (.{ Search, Shape, Tagged, Adjacent, Tree, Forest, struct { bool, ?i32, [2]f64 } }) |T| {
+    inline for (.{ Search, Shape, Tagged, Adjacent, Tree, Forest, Open, OpenTagged, OpenAdjacent, struct { bool, ?i32, [2]f64 } }) |T| {
         try shake.check(testing.allocator, {}, written(T), .{ .cases = 300 });
     }
 }

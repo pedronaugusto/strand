@@ -102,6 +102,9 @@ fn at(root: Value, schema: Value, value: Value) Error!void {
                 if (named) |n| if (member(n.object, m.key) != null) continue;
                 try at(root, s, m.value);
             }
+        } else if (std.mem.eql(u8, key, "propertyNames")) {
+            if (value != .object) continue;
+            for (value.object) |m| try at(root, s, .{ .string = m.key });
         } else if (std.mem.eql(u8, key, "minProperties")) {
             if (value == .object and value.object.len < number(s.number)) return error.Mismatch;
         } else if (std.mem.eql(u8, key, "maxProperties")) {

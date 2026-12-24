@@ -106,6 +106,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.write` writes every finite float of a `std.json.Value`, in the spelling an `f64` has: past about 1e128 and below about 1e-125 it was `error.NumberOutOfRange`, and from 1e21 its decimals were written out. `json.json5.write` writes one that is not finite as `Infinity`, `-Infinity` or `NaN`, as it does an `f64`, where it was `error.UnsupportedValue`.
 - `json.json5` reads integers narrower than 8 bits; a type with one did not compile.
 - `json.schema.of` writes JSON for a field with a description whose type is a `json.Raw`, a `json.Value` or an optional of one, and for one of those at the root, where it cut a letter off the word `true`; a field's description on a type that has its own no longer gives the object two.
+- The schema of a union with an `other` arm takes the values of its named arms, which matched the arm for any other tag as well and so none of `oneOf`; an adjacently tagged arm with nothing in it has the content member it is written with and read by.
 
 ## [0.17.1] - 2026-12-22
 

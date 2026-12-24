@@ -235,6 +235,26 @@ const Gen = struct {
         return @typeInfo(F) != .optional;
     }
 
+    /// The arm of `T` that a tag no other arm has is read as, whatever comes
+    /// with it. The others' tags are left out of it, so that a value matches
+    /// one arm's schema alone.
+    fn catchAll(comptime g: Gen, comptime T: type) []const u8 {
+        const opt = descriptor.options(T);
+        var taken: []const u8 = "";
+        for (@typeInfo(T).@"union".field_names) |name| {
+            if (std.mem.eql(u8, name, opt.other)) continue;
+            const v = descriptor.variant(T, name);
+            const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{v.name} ++ v.aliases else &.{v.name};
+            taken = taken ++ (if (taken.len == 0) "" else ",") ++ list(spellings);
+        }
+        const others = if (taken.len == 0) "" else "\"not\":{\"enum\":[" ++ taken ++ "]}";
+        if (!@hasField(@TypeOf(opt), "tag")) return "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1" ++ (if (others.len == 0) "" else ",\"propertyNames\":{" ++ others ++ "}") ++ "}";
+        const content = @hasField(@TypeOf(opt), "content");
+        return "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ merge("{\"type\":\"string\"}", others) ++
+            (if (content) "," ++ string(opt.content) ++ ":true" else "") ++ "},\"required\":[" ++ string(opt.tag) ++ "]" ++
+            (if (content) ",\"additionalProperties\":false" else "") ++ "}";
+    }
+
     /// A tagged union, as its `strand` declaration spells it: externally
     /// (`{"arm": payload}`), internally (`{"tag": "arm", ...}`) or
     /// adjacently (`{"tag": "arm", "content": payload}`) tagged.
@@ -248,13 +268,9 @@ const Gen = struct {
             const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{v.name} ++ v.aliases else &.{v.name};
             const tag = if (spellings.len == 1) "{\"const\":" ++ string(v.name) ++ "}" else "{\"enum\":[" ++ list(spellings) ++ "]}";
             const arm = if (@hasField(@TypeOf(opt), "other") and std.mem.eql(u8, name, opt.other))
-                // The catch-all: any tag the others do not name, kept as it came.
-                (if (@hasField(@TypeOf(opt), "tag")) "{\"type\":\"object\",\"required\":[" ++ string(opt.tag) ++ "]}" else "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1}")
+                g.catchAll(T)
             else if (@hasField(@TypeOf(opt), "tag") and @hasField(@TypeOf(opt), "content"))
-                (if (F == void)
-                    "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "},\"required\":[" ++ string(opt.tag) ++ "],\"additionalProperties\":false}"
-                else
-                    "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "," ++ string(opt.content) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(opt.tag) ++ "," ++ string(opt.content) ++ "],\"additionalProperties\":false}")
+                "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "," ++ string(opt.content) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(opt.tag) ++ "," ++ string(opt.content) ++ "],\"additionalProperties\":false}"
             else if (@hasField(@TypeOf(opt), "tag")) internal: {
                 if (F == void) break :internal "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "},\"required\":[" ++ string(opt.tag) ++ "]" ++ (if (g.closed(T)) ",\"additionalProperties\":false" else "") ++ "}";
                 const p = g.properties(F, here, &.{opt.tag});

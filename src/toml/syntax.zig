@@ -180,6 +180,9 @@ fn ReaderOf(comptime recording: bool) type {
             if ((n.kind == .table or n.kind == .array) and depth >= self.c.limits.depth) return error.DepthLimit;
             const position = std.math.cast(u32, self.nodes.items.len) orelse return error.ItemLimit;
             if (position == none) return error.ItemLimit;
+            // A parse's items are counted by the cursor that reads the
+            // nodes; an editor has none.
+            if (recording) try self.c.node();
             self.nodes.append(self.allocator, n) catch |err| return self.fail(err);
             self.parents.append(self.allocator, none) catch |err| return self.fail(err);
             self.lasts.append(self.allocator, none) catch |err| return self.fail(err);

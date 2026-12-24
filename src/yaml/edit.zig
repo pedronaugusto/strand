@@ -91,11 +91,14 @@ const Member = struct { first: u32, last: u32 };
 
 fn readStream(a: std.mem.Allocator, text: []const u8, options: EditOptions) Error!Read {
     var c: core.Context = .init(a, options.limits, .borrowed);
+    // Everything the read holds is charged, the document's own nodes too.
+    var charged = c.scratch(a);
+    const memory = charged.allocator();
     try c.input(text.len);
     var failed: usize = 0;
     var spans: document.Spans = .{};
-    const doc = try document.readSpans(&c, a, text, &failed, &spans);
-    const parents = try a.alloc(u32, doc.nodes.items.len);
+    const doc = document.readSpans(&c, memory, text, &failed, &spans) catch |err| return limited(&c, err);
+    const parents = memory.alloc(u32, doc.nodes.items.len) catch |err| return limited(&c, err);
     @memset(parents, 0);
     for (doc.nodes.items, 0..) |n, i| {
         if (n.kind != .sequence and n.kind != .mapping) continue;
@@ -103,6 +106,10 @@ fn readStream(a: std.mem.Allocator, text: []const u8, options: EditOptions) Erro
         while (child < n.end) : (child = doc.nodes.items[child].end) parents[child] = @intCast(i);
     }
     return .{ .doc = doc, .spans = spans, .parents = parents, .text = text };
+}
+/// What reading on `c` failed with: the limit, where that is why memory ran out.
+fn limited(c: *const core.Context, err: Error) Error {
+    return if (err == error.OutOfMemory and c.allocation_limited) error.AllocationLimit else err;
 }
 /// `text` copied and read on an arena of its own: refused unless it is a
 /// stream of at most one document, as `yaml.parse` reads one.

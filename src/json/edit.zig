@@ -245,11 +245,13 @@ fn readContainer(a: std.mem.Allocator, text: []const u8, start: usize, options: 
     if (start >= text.len or (text[start] != '{' and text[start] != '[')) return null;
     work.editRead();
     var c = reading(a, options);
-    return containerAt(&c, a, text, start) catch |err| return limited(&c, err);
+    return containerAt(&c, text, start) catch |err| return limited(&c, err);
 }
-/// The object or array whose bracket is at `start`, its members on `a`.
-fn containerAt(c: *core.Context, a: std.mem.Allocator, text: []const u8, start: usize) Error!Container {
+/// The object or array whose bracket is at `start`, where its members lie held
+/// on `c`'s allocator, charged to it.
+fn containerAt(c: *core.Context, text: []const u8, start: usize) Error!Container {
     const object = text[start] == '{';
+    const a = c.allocator();
     var d: Wire = undefined;
     d.init(c, text);
     defer d.deinit();

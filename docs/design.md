@@ -1164,7 +1164,9 @@ rule.
 
 An edit is kept only if the text it makes reads whole. The editor holds the text and
 that read on an arena of its own (`edit.Held`), so the read that checked one edit finds
-the next one's place: a session of n edits reads the text n + 1 times. TOML and YAML
+the next one's place: a session of n edits reads the text n + 1 times. What the read
+holds, spans and parents too, is charged to `limits.allocation_bytes` as a parse's working
+storage is, and its nodes to `limits.items`. TOML and YAML
 check with the reader every parse uses, YAML refusing a second document as `parse`
 does; JSONC checks with its decoder reading the document as a `Raw`, checked as every
 value is and building nothing. A TOML edit of several commits (a table set, which is

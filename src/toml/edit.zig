@@ -68,11 +68,14 @@ const Read = struct {
 
 fn readDocument(a: std.mem.Allocator, text: []const u8, options: EditOptions) Error!Read {
     var c: core.Context = .init(a, options.limits, .borrowed);
+    // Everything the read holds is charged, the document's own nodes too.
+    var charged = c.scratch(a);
+    const memory = charged.allocator();
     try c.input(text.len);
     var failed: usize = 0;
     var spans: syntax.Spans = .{};
-    const doc = try syntax.readSpans(&c, a, text, options.version, &failed, &spans);
-    const parents = try a.alloc(u32, doc.nodes.items.len);
+    const doc = try syntax.readSpans(&c, memory, text, options.version, &failed, &spans);
+    const parents = memory.alloc(u32, doc.nodes.items.len) catch return if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory;
     @memset(parents, none);
     for (doc.nodes.items, 0..) |n, i| {
         if (n.kind != .table and n.kind != .array) continue;

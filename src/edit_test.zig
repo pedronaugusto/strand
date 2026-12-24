@@ -3,6 +3,7 @@
 //! members added at their siblings' indentation, removals taking their
 //! lines, and every edit read back before it is kept.
 const std = @import("std");
+const core = @import("core.zig");
 const json = @import("json.zig");
 const toml = @import("toml.zig");
 const yaml = @import("yaml.zig");
@@ -795,4 +796,20 @@ test "TOML: a key under a dotted table takes the prefix of one written beside it
     defer e.deinit();
     try e.remove("/a/b/c");
     try std.testing.expectEqualStrings("a.x = { k = 1 }\na.b = {}\n", e.bytes());
+}
+
+test "an edit holds what it reads to the limits it is given, as a parse is" {
+    const small: core.Limits = .{ .allocation_bytes = .fromRaw(64) };
+    try std.testing.expectError(error.AllocationLimit, toml.Edit.init(gpa, "a = [1, 2, 3, 4]", .{ .limits = small }));
+    try std.testing.expectError(error.AllocationLimit, yaml.Edit.init(gpa, "a: [1, 2, 3, 4]", .{ .limits = small }));
+    const few: core.Limits = .{ .items = 4 };
+    try std.testing.expectError(error.ItemLimit, toml.Edit.init(gpa, "a = [1, 2, 3, 4]", .{ .limits = few }));
+    try std.testing.expectError(error.ItemLimit, yaml.Edit.init(gpa, "a: [1, 2, 3, 4]", .{ .limits = few }));
+    try std.testing.expectError(error.ItemLimit, json.jsonc.Edit.init(gpa, "{\"a\": [1, 2, 3, 4]}", .{ .limits = few }));
+
+    // JSONC's is read with nothing held, and a container's members held to make a change.
+    var e = try json.jsonc.Edit.init(gpa, "[1, 2, 3, 4, 5, 6, 7, 8]", .{ .limits = small });
+    defer e.deinit();
+    try std.testing.expectError(error.AllocationLimit, e.set("/0", @as(u8, 9)));
+    try std.testing.expectEqualStrings("[1, 2, 3, 4, 5, 6, 7, 8]", e.bytes());
 }

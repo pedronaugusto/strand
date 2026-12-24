@@ -8,6 +8,7 @@
 //! input left before anything is counted or allocated for it.
 const std = @import("std");
 const core = @import("../core.zig");
+const limit = @import("../core/limit.zig");
 const wire = @import("wire.zig");
 pub const Format = enum { msgpack };
 pub const Error = core.DecodeError;
@@ -90,21 +91,31 @@ pub fn atEnd(self: *Self) Error!bool {
     return self.frame().remaining == 0;
 }
 
-pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
-    if (self.payload) |data| {
-        self.payload = null;
-        if (self.depth == 0) self.root_done = true;
-        try c.span(data.len, false);
-        try c.chargeWork(data.len);
-        return .{ .bytes = .{ .bytes = data, .lifetime = .borrowed } };
-    }
+/// Counts the value at `at` in the container being read: false where that
+/// is over.
+fn member(self: *Self) Error!bool {
     if (self.depth == 0) {
         if (self.root_done) return error.SyntaxError;
-    } else {
-        const f = self.frame();
-        if (f.remaining == 0) return self.pop();
-        f.remaining -= 1;
+        return true;
     }
+    const f = self.frame();
+    if (f.remaining == 0) return false;
+    f.remaining -= 1;
+    return true;
+}
+/// An extension's data, once its type is read.
+fn data(self: *Self, c: *core.Context) Error!?[]const u8 {
+    const found = self.payload orelse return null;
+    self.payload = null;
+    if (self.depth == 0) self.root_done = true;
+    try c.span(found.len, false);
+    try c.chargeWork(found.len);
+    return found;
+}
+
+pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
+    if (try self.data(c)) |found| return .{ .bytes = .{ .bytes = found, .lifetime = .borrowed } };
+    if (!try self.member()) return self.pop();
     const h = try wire.head(self.input, self.at);
     self.at += h.len;
     const event = try self.item(c, h, request);
@@ -124,29 +135,94 @@ fn item(self: *Self, c: *core.Context, h: wire.Head, request: core.Request) Erro
         .float32 => return .{ .floating = core.widenFloat(@as(f32, @bitCast(@as(u32, @intCast(h.argument))))) },
         .float64 => return .{ .floating = core.widenFloat(@as(f64, @bitCast(h.argument))) },
         .str, .bin => {
-            const content = try self.contents(c, h.argument);
-            if (h.family == .str) {
-                if (!std.unicode.utf8ValidateSlice(content)) return error.InvalidUtf8;
-                return .{ .text = .{ .bytes = content, .lifetime = .borrowed } };
-            }
-            return .{ .bytes = .{ .bytes = content, .lifetime = .borrowed } };
+            const span: core.Span = .{ .bytes = try self.contents(c, h), .lifetime = .borrowed };
+            return if (h.family == .str) .{ .text = span } else .{ .bytes = span };
         },
         .array, .map => {
+            const count = try self.length(h);
             const per: u64 = if (h.family == .map) 2 else 1;
-            // Every item is a byte at least: a count past the input left is
-            // not MessagePack, and nothing is counted for it.
-            const left = self.input.len - self.at;
-            if (h.argument > left / per) return error.SyntaxError;
             try self.push(c, .{ .remaining = h.argument * per });
             const kind: core.Kind = if (h.family == .array) .sequence else if (request.expected == .record or request.expected == .variant) .record else .map;
-            return .{ .begin = .{ .kind = kind, .len = @intCast(h.argument) } };
+            return .{ .begin = .{ .kind = kind, .len = count } };
         },
         .ext => {
-            if (h.argument > self.input.len - self.at) return error.SyntaxError;
-            const n: usize = @intCast(h.argument);
-            self.payload = self.input[self.at..][0..n];
-            self.at += n;
+            self.payload = try self.ahead(h.argument);
             return .{ .tag = @bitCast(@as(i64, h.ext_type)) };
+        },
+    }
+}
+
+/// How many items an array holds, or entries a map. Each is a byte at least,
+/// two for an entry: a count past the input left is not MessagePack, and
+/// nothing is counted for it.
+fn length(self: *const Self, h: wire.Head) Error!usize {
+    const per: u64 = if (h.family == .map) 2 else 1;
+    if (h.argument > (self.input.len - self.at) / per) return error.SyntaxError;
+    return @intCast(h.argument);
+}
+/// The `n` bytes at `at`, read.
+fn ahead(self: *Self, n: u64) Error![]const u8 {
+    if (n > self.input.len - self.at) return error.SyntaxError;
+    const len: usize = @intCast(n);
+    defer self.at += len;
+    return self.input[self.at..][0..len];
+}
+
+/// Passes over the next value, checked and charged as `core.Cursor.skip`
+/// checks and charges it through events, without making one: no frame is
+/// kept, so nothing is allocated.
+pub fn pass(self: *Self, c: *core.Context) Error!bool {
+    // An extension whose type a codec has read: its data is the value.
+    if (self.payload != null) {
+        try c.node();
+        try c.chargeWork(1);
+        if (try self.data(c)) |found| try c.chargeWork(found.len);
+        return true;
+    }
+    if (!try self.member()) return error.SyntaxError;
+    try self.passValue(c, false);
+    if (self.depth == 0) self.root_done = true;
+    return true;
+}
+/// The value at `at`. `c.enter` bounds the calls: one a container.
+fn passValue(self: *Self, c: *core.Context, is_key: bool) Error!void {
+    @setRuntimeSafety(true);
+    try c.node();
+    try c.chargeWork(1);
+    const h = try wire.head(self.input, self.at);
+    self.at += h.len;
+    switch (h.family) {
+        .nil, .boolean, .float32, .float64 => {},
+        .unsigned, .signed => {
+            const n = (try self.item(c, h, .{})).integer.magnitude.len;
+            if (limit.exceeds(n, c.limits.numeric_bytes)) return error.LengthLimit;
+            try c.chargeWork(n);
+        },
+        .str, .bin => {
+            const n = (try self.contents(c, h)).len;
+            try c.chargeWork(n);
+            if (is_key) try c.span(n, true);
+        },
+        .array, .map => {
+            const len = try self.length(h);
+            try c.enter();
+            defer c.leave();
+            try c.count(len);
+            for (0..len) |_| {
+                if (h.family == .map) try self.passValue(c, true);
+                try self.passValue(c, false);
+            }
+        },
+        .ext => {
+            // Its type is a tag, which is counted and nests like any other.
+            try c.enterHook();
+            defer c.leaveHook();
+            const n = (try self.ahead(h.argument)).len;
+            try c.node();
+            try c.chargeWork(1);
+            try c.span(n, false);
+            try c.chargeWork(n);
+            try c.chargeWork(n);
         },
     }
 }
@@ -159,14 +235,15 @@ fn integer(self: *Self, negative: bool, magnitude: u64) core.Event {
     return .{ .integer = .{ .negative = negative, .magnitude = self.magnitude[0..len] } };
 }
 
-/// A string's or binary's `n` bytes, borrowed.
-fn contents(self: *Self, c: *core.Context, n: u64) Error![]const u8 {
-    if (n > self.input.len - self.at) return error.SyntaxError;
-    const len: usize = @intCast(n);
-    try c.span(len, false);
-    try c.chargeWork(len);
-    defer self.at += len;
-    return self.input[self.at..][0..len];
+/// A string's or binary's bytes, borrowed; a string's are UTF-8.
+fn contents(self: *Self, c: *core.Context, h: wire.Head) Error![]const u8 {
+    const found = try self.ahead(h.argument);
+    // A string refused is refused where it starts.
+    errdefer self.at -= found.len;
+    try c.span(found.len, false);
+    try c.chargeWork(found.len);
+    if (h.family == .str and !std.unicode.utf8ValidateSlice(found)) return error.InvalidUtf8;
+    return found;
 }
 
 pub fn endInput(self: *Self, c: *core.Context) Error!void {

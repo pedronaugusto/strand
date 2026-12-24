@@ -421,6 +421,12 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     const options: cbor.ParseOptions = .{ .limits = .{ .work = 1 << 16, .depth = 32 } };
     var parsed = cbor.parse(Value, case.gpa, input, options) catch return;
     defer parsed.deinit();
+    // An item is one passed over too, and written back as it came.
+    var raw = try cbor.parse(cbor.Raw, case.gpa, input, options);
+    defer raw.deinit();
+    var kept: std.Io.Writer.Allocating = .init(case.gpa);
+    try cbor.write(&kept.writer, raw.value, .{});
+    try std.testing.expectEqualSlices(u8, input, kept.written());
     // What was read, written and read again, is the same item.
     var out: std.Io.Writer.Allocating = .init(case.gpa);
     try cbor.write(&out.writer, parsed.value, .{});
@@ -484,6 +490,54 @@ test "a value passed over nests its tags no deeper than the depth limit, and no 
     var peeked = try cbor.parse(Peeked, gpa, tags, .{ .limits = .{ .depth = 8 } });
     peeked.deinit();
     try std.testing.expectError(error.DepthLimit, cbor.parse(Peeked, gpa, million[3..], .{}));
+}
+
+test "a raw item is written back whatever its encoding, with no memory" {
+    // Chunked strings, one empty, one in a key; an indefinite array and map; a tagged chunked string.
+    inline for (.{ "7f61616162ff", "5f42010243030405ff", "7fff", "bf7f6161ff01ff", "9f7f6161ffff", "c07f6161ff", "a15f4101ff5f4102ff" }) |hex| {
+        const input = bytesOf(hex);
+        const read = try cbor.parseLeaky(cbor.Raw, std.testing.failing_allocator, &input, .{});
+        try std.testing.expectEqualSlices(u8, &input, read.bytes);
+        var buffer: [32]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try cbor.write(&out, read, .{});
+        try std.testing.expectEqualSlices(u8, &input, out.buffered());
+    }
+    // Deeper than the decoder keeps frames without memory.
+    const levels = 200;
+    const limits: core.Limits = .{ .depth = levels };
+    const deep: [levels + 1]u8 = @as([levels]u8, @splat(0x81)) ++ [_]u8{0};
+    var buffer: [levels + 1]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try cbor.write(&out, cbor.Raw{ .bytes = &deep }, .{ .limits = limits });
+    try std.testing.expectEqualSlices(u8, &deep, out.buffered());
+    // What is not one well-formed item is refused: chunks of another type, a chunk
+    // that is chunked, no break, a key with no value, an item too many, one too few.
+    inline for (.{ "7f4161ff", "7f7f6161ffff", "7f6161", "bf6161ff", "0000", "8201", "9f01", "ff", "a1", "c0" }) |hex| {
+        try std.testing.expectError(error.InvalidRaw, cbor.write(&out, cbor.Raw{ .bytes = &bytesOf(hex) }, .{}));
+        try std.testing.expectError(error.SyntaxError, cbor.parse(cbor.Raw, gpa, &bytesOf(hex), .{}));
+    }
+}
+
+test "a value passed over is held to the limits a value read is" {
+    const Named = struct { n: u8 = 0 };
+    inline for (.{
+        .{ "a1617863616263", core.Limits{ .string_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "a161787f6161626263ff", core.Limits{ .string_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "a16178a16361626300", core.Limits{ .key_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "a16178a17f6161626263ff00", core.Limits{ .key_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "a161781903e8", core.Limits{ .numeric_bytes = .fromRaw(1) }, error.LengthLimit },
+        .{ "a161789f000000ff", core.Limits{ .container_items = 2 }, error.ItemLimit },
+        .{ "a16178bf000000000000ff", core.Limits{ .container_items = 2 }, error.ItemLimit },
+        .{ "a1617883000000", core.Limits{ .items = 4 }, error.ItemLimit },
+        .{ "a16178818100", core.Limits{ .depth = 2 }, error.DepthLimit },
+    }) |case| {
+        const bytes = bytesOf(case[0]);
+        const limits: core.Limits = case[1];
+        try std.testing.expectError(case[2], cbor.parse(Named, gpa, &bytes, .{ .ignore_unknown_fields = true, .limits = limits }));
+        var parsed = try cbor.parse(Named, gpa, &bytes, .{ .ignore_unknown_fields = true });
+        parsed.deinit();
+    }
 }
 
 test "text is checked once, by the decoder, wherever it stands" {

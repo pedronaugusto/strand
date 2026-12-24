@@ -58,6 +58,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `zon` refuses a number literal Zig does not read (`007`, `5.`, `1__0`, `-0`) with `error.SyntaxError` wherever it stands: a `json.Value`, a codec's `access.number()`, a `Raw` and a field passed over took one as it was, where only a number's type refused it.
 - `zon` reads a float with underscores as the float of its digits. `0.0_05e94` stopped the program, in std's float reader, and `1.0_05e94` was read as 1.00e94.
 - A CBOR item under more tags than `limits.depth` is `error.DepthLimit` where it is passed over, as an unknown field or a `cbor.Raw`, read or written: each tag took a call, and a million of them the stack. A tag now nests as deep there as in a `cbor.Value`.
+- `cbor.write` writes a `cbor.Raw` that holds a chunked string, and `cbor.write` and `msgpack.write` a `Raw` of more than 128 containers under a raised `limits.depth`: all were `error.OutOfMemory`. A value passed over, an unknown field's or a `Raw`'s, is checked where it lies and allocates nothing.
 
 ## [0.17.1] - 2026-12-22
 

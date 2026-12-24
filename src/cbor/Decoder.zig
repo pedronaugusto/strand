@@ -9,6 +9,7 @@
 //! anything is counted or allocated for it.
 const std = @import("std");
 const core = @import("../core.zig");
+const limit = @import("../core/limit.zig");
 const wire = @import("wire.zig");
 pub const Format = enum { cbor };
 pub const Error = core.DecodeError;
@@ -99,32 +100,45 @@ pub fn atEnd(self: *Self) Error!bool {
     if (self.depth == 0 or self.tagged) return false;
     const f = self.frame();
     if (f.remaining) |n| return n == 0;
+    return self.atBreak();
+}
+fn atBreak(self: *const Self) Error!bool {
     if (self.at >= self.input.len) return error.SyntaxError;
     return self.input[self.at] == 0xff;
 }
 
-pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
+/// Counts the item at `at` in the container being read, or, where that is
+/// over, reads its break if it has one and says false.
+fn member(self: *Self) Error!bool {
     if (self.depth == 0) {
         if (self.root_done and !self.tagged) return error.SyntaxError;
     } else if (!self.tagged) {
         const f = self.frame();
         if (f.remaining) |n| {
-            if (n == 0) return self.pop();
+            if (n == 0) return false;
             f.remaining = n - 1;
         } else {
-            if (self.at >= self.input.len) return error.SyntaxError;
-            if (self.input[self.at] == 0xff) {
+            if (try self.atBreak()) {
                 self.at += 1;
                 if (f.map and f.read % 2 != 0) return error.SyntaxError;
-                return self.pop();
+                return false;
             }
             f.read += 1;
         }
     }
     self.tagged = false;
+    return true;
+}
+fn head(self: *Self) Error!wire.Head {
     const h = try wire.head(self.input, self.at);
     if (h.major == .simple and h.indefinite) return error.SyntaxError; // a break where no indefinite container is open
     self.at += h.len;
+    return h;
+}
+
+pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
+    if (!try self.member()) return self.pop();
+    const h = try self.head();
     const event = try self.item(c, h, request);
     if (self.depth == 0 and event != .begin and event != .tag) self.root_done = true;
     return event;
@@ -136,23 +150,11 @@ fn item(self: *Self, c: *core.Context, h: wire.Head, request: core.Request) Erro
         .negative => return self.integer(true, h.argument),
         .bytes, .text => {
             const span = try self.string(c, h);
-            if (h.major == .text) {
-                // A chunked text's chunks are each checked as they are joined.
-                if (!h.indefinite and !std.unicode.utf8ValidateSlice(span.bytes)) return error.InvalidUtf8;
-                return .{ .text = span };
-            }
-            return .{ .bytes = span };
+            return if (h.major == .text) .{ .text = span } else .{ .bytes = span };
         },
         .array, .map => {
+            const count = try self.length(h);
             const per: u64 = if (h.major == .map) 2 else 1;
-            var count: ?usize = null;
-            if (!h.indefinite) {
-                // Every item is a byte at least: a count past the input left is
-                // not well-formed, and nothing is counted for it.
-                const left = self.input.len - self.at;
-                if (h.argument > left / per) return error.SyntaxError;
-                count = @intCast(h.argument);
-            }
             try self.push(c, .{ .map = h.major == .map, .remaining = if (h.indefinite) null else h.argument * per });
             const kind: core.Kind = if (h.major == .array) .sequence else if (request.expected == .record or request.expected == .variant) .record else .map;
             return .{ .begin = .{ .kind = kind, .len = count } };
@@ -171,6 +173,72 @@ fn item(self: *Self, c: *core.Context, h: wire.Head, request: core.Request) Erro
     }
 }
 
+/// How many items an array holds, or entries a map: null where it ends at a
+/// break. Each is a byte at least, two for an entry: a count past the input
+/// left is not well-formed, and nothing is counted for it.
+fn length(self: *const Self, h: wire.Head) Error!?usize {
+    if (h.indefinite) return null;
+    const per: u64 = if (h.major == .map) 2 else 1;
+    if (h.argument > (self.input.len - self.at) / per) return error.SyntaxError;
+    return @intCast(h.argument);
+}
+
+/// Passes over the next item, checked and charged as `core.Cursor.skip` checks
+/// and charges it through events, without making one: a string's chunks are
+/// checked where they lie, not joined, and no frame is kept, so nothing is
+/// allocated.
+pub fn pass(self: *Self, c: *core.Context) Error!bool {
+    if (!try self.member()) return error.SyntaxError;
+    try self.passItem(c, false);
+    if (self.depth == 0) self.root_done = true;
+    return true;
+}
+/// The item at `at`, the tags before it with it. `c.enter` bounds the calls:
+/// one a container.
+fn passItem(self: *Self, c: *core.Context, is_key: bool) Error!void {
+    @setRuntimeSafety(true);
+    var tags: usize = 0;
+    defer for (0..tags) |_| c.leaveHook();
+    const h = while (true) {
+        try c.node();
+        try c.chargeWork(1);
+        const found = try self.head();
+        if (found.major != .tag) break found;
+        try c.enterHook();
+        tags += 1;
+    };
+    switch (h.major) {
+        .unsigned, .negative => {
+            const n = self.integer(h.major == .negative, h.argument).integer.magnitude.len;
+            if (limit.exceeds(n, c.limits.numeric_bytes)) return error.LengthLimit;
+            try c.chargeWork(n);
+        },
+        .bytes, .text => {
+            const n = if (h.indefinite) joined: {
+                const found = try self.chunks(c, h);
+                self.at = found.end + 1;
+                break :joined found.total;
+            } else (try self.string(c, h)).bytes.len;
+            try c.chargeWork(n);
+            if (is_key and tags == 0) try c.span(n, true);
+        },
+        .array, .map => {
+            const len = try self.length(h);
+            try c.enter();
+            defer c.leave();
+            if (len) |n| try c.count(n);
+            var count: usize = 0;
+            while (if (len) |n| count < n else !try self.atBreak()) : (count += 1) {
+                if (count >= c.limits.container_items) return error.ItemLimit;
+                if (h.major == .map) try self.passItem(c, true);
+                try self.passItem(c, false);
+            }
+            if (len == null) self.at += 1;
+        },
+        .tag, .simple => {},
+    }
+}
+
 /// An integer's event: `-1 - argument` when `negative`.
 fn integer(self: *Self, negative: bool, argument: u64) core.Event {
     const magnitude: u128 = if (negative) @as(u128, argument) + 1 else argument;
@@ -181,17 +249,36 @@ fn integer(self: *Self, negative: bool, argument: u64) core.Event {
 }
 
 /// A byte or text string's bytes: borrowed when definite; joined in the
-/// arena when chunked, each chunk a definite string of the same major type.
+/// arena when chunked. A text's are UTF-8.
 fn string(self: *Self, c: *core.Context, h: wire.Head) Error!core.Span {
     if (!h.indefinite) {
         if (h.argument > self.input.len - self.at) return error.SyntaxError;
         const n: usize = @intCast(h.argument);
         try c.span(n, false);
         try c.chargeWork(n);
-        defer self.at += n;
-        return .{ .bytes = self.input[self.at..][0..n], .lifetime = .borrowed };
+        const span = self.input[self.at..][0..n];
+        if (h.major == .text and !std.unicode.utf8ValidateSlice(span)) return error.InvalidUtf8;
+        self.at += n;
+        return .{ .bytes = span, .lifetime = .borrowed };
     }
-    // Two passes: find the chunks and their total, then join them.
+    const found = try self.chunks(c, h);
+    const out = try c.alloc(u8, found.total);
+    var written: usize = 0;
+    while (self.at < found.end) {
+        const chunk = try wire.head(self.input, self.at);
+        self.at += chunk.len;
+        const n: usize = @intCast(chunk.argument);
+        @memcpy(out[written..][0..n], self.input[self.at..][0..n]);
+        written += n;
+        self.at += n;
+    }
+    self.at += 1;
+    return .{ .bytes = out, .lifetime = .owned };
+}
+/// The chunks of a string from `at`, each a definite string of the same major
+/// type and a text's each UTF-8: the bytes they hold, and where the break
+/// after them is.
+fn chunks(self: *const Self, c: *core.Context, h: wire.Head) Error!struct { total: usize, end: usize } {
     var total: usize = 0;
     var scan = self.at;
     while (true) {
@@ -208,18 +295,7 @@ fn string(self: *Self, c: *core.Context, h: wire.Head) Error!core.Span {
         try c.chargeWork(n + 1);
     }
     try c.span(total, false);
-    const out = try c.alloc(u8, total);
-    var written: usize = 0;
-    while (self.input[self.at] != 0xff) {
-        const chunk = try wire.head(self.input, self.at);
-        self.at += chunk.len;
-        const n: usize = @intCast(chunk.argument);
-        @memcpy(out[written..][0..n], self.input[self.at..][0..n]);
-        written += n;
-        self.at += n;
-    }
-    self.at += 1;
-    return .{ .bytes = out, .lifetime = .owned };
+    return .{ .total = total, .end = scan };
 }
 
 pub fn endInput(self: *Self, c: *core.Context) Error!void {

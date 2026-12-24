@@ -721,7 +721,9 @@ the count `cbor.Value` nests by. A definite length is checked against
 the input left (every item is a byte at least) before the core counts it or anything
 is allocated; reserved additional information, an indefinite integer or tag, a break
 with nothing open, a two-byte simple value under 32 and an odd indefinite map are not
-well-formed.
+well-formed. An ignored value and a `Raw`, read or written, are passed over by the
+decoder itself (`Decoder.pass`, as MessagePack's), checked and charged as their events
+would be: chunks are not joined and no frame is kept, so nothing is allocated.
 
 The encoder writes preferred serialization: the shortest head for every argument, the
 shortest float that holds the value exactly, a NaN as half precision, definite lengths

@@ -10,6 +10,7 @@
 const std = @import("std");
 const testdata = @import("testdata");
 const msgpack = @import("msgpack.zig");
+const core = @import("core.zig");
 const json = @import("json.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
@@ -532,6 +533,41 @@ test "a raw value is checked when read and written back as it came" {
     var sink: std.Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
     try std.testing.expectError(error.InvalidRaw, msgpack.write(&sink.writer, Envelope{ .kind = "a", .body = .{ .bytes = &bytesOf("cd01") } }, .{}));
+}
+
+test "a raw value deeper than the decoder keeps frames is written with no memory" {
+    const levels = 200;
+    const deep: [levels + 1]u8 = @as([levels]u8, @splat(0x91)) ++ [_]u8{0};
+    const limits: core.Limits = .{ .depth = levels };
+    const read = try msgpack.parseLeaky(msgpack.Raw, std.testing.failing_allocator, &deep, .{ .limits = limits });
+    var buffer: [levels + 1]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try msgpack.write(&out, read, .{ .limits = limits });
+    try std.testing.expectEqualSlices(u8, &deep, out.buffered());
+    // What is not one whole value is refused: an item too many, one too few, a
+    // key with no value, a string and an extension cut short, one not UTF-8.
+    inline for (.{ "0000", "9200", "8100", "a261", "d501", "a1ff", "c1" }) |hex| {
+        try std.testing.expectError(error.InvalidRaw, msgpack.write(&out, msgpack.Raw{ .bytes = &bytesOf(hex) }, .{}));
+    }
+}
+
+test "a value passed over is held to the limits a value read is" {
+    const Named = struct { n: u8 = 0 };
+    inline for (.{
+        .{ "81a178a3616263", core.Limits{ .string_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "81a178c70305010203", core.Limits{ .string_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "81a17881a361626300", core.Limits{ .key_bytes = .fromRaw(2) }, error.LengthLimit },
+        .{ "81a178cd03e8", core.Limits{ .numeric_bytes = .fromRaw(1) }, error.LengthLimit },
+        .{ "81a17893000000", core.Limits{ .container_items = 2 }, error.ItemLimit },
+        .{ "81a17893000000", core.Limits{ .items = 4 }, error.ItemLimit },
+        .{ "81a178919100", core.Limits{ .depth = 2 }, error.DepthLimit },
+    }) |case| {
+        const bytes = bytesOf(case[0]);
+        const limits: core.Limits = case[1];
+        try std.testing.expectError(case[2], msgpack.parse(Named, gpa, &bytes, .{ .ignore_unknown_fields = true, .limits = limits }));
+        var parsed = try msgpack.parse(Named, gpa, &bytes, .{ .ignore_unknown_fields = true });
+        parsed.deinit();
+    }
 }
 
 test "the deterministic profile sorts each map by its encoded keys and refuses a key twice" {

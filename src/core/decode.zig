@@ -321,7 +321,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// member is fetched knowing the type it was asked for.
         fn atEnd(self: *Self) Error!bool {
             if (self.pending) |event| return event == .end;
-            if (comptime @hasDecl(Backend, "atEnd")) return self.backend.atEnd();
+            if (comptime tellsEnd(Backend)) return self.backend.atEnd();
             return try self.peek() == .end;
         }
         fn take(self: *Self) Error!model.Event {
@@ -856,6 +856,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             var entered = true;
             defer if (entered) self.context.leave();
             var tag: ?[]const u8 = null;
+            var before: usize = 0;
             var payload: ?Region = null;
             var count: usize = 0;
             while (!try self.atEnd()) {
@@ -881,6 +882,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             }
                         };
                     };
+                    before = count - 1;
                     tag = if (span.lifetime == .transient) try self.context.retain(span.bytes, .transient, .copy) else span.bytes;
                 } else if (@hasField(@TypeOf(opt), "content") and try self.equals(name, opt.content)) {
                     if (payload != null) return error.DuplicateField;
@@ -922,7 +924,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         var backend: Replayed(Backend) = undefined;
                         self.backend.replay(&backend, record_start, record_end);
                         defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                        var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .tag = opt.tag };
+                        var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = opt.tag, .before = before };
                         break :blk try deserialize(F, &filtered, self.context, reading);
                     };
                     return @unionInit(T, name, value);
@@ -1703,13 +1705,37 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Re
     };
 }
 
-/// A validated internal-tag replay suppresses exactly the routing key/value.
+/// Whether a backend says that a container is over without producing the next
+/// member's event, which `Cursor.atEnd` then needs not ask for before it knows
+/// what the member is read as. A wrapper says what the backend it wraps does.
+fn tellsEnd(comptime Backend: type) bool {
+    return if (@hasDecl(Backend, "tells_end")) Backend.tells_end else @hasDecl(Backend, "atEnd");
+}
+
+/// A record already scanned for its tag, read again without it.
 fn Filtered(comptime Backend: type) type {
     return struct {
         backend: *Backend,
+        context: *ctx.Context,
+        /// The tag's name, and how many members came before it.
         tag: []const u8,
+        before: usize,
+        dropped: bool = false,
+        /// A key read to see whether it was the tag's, for the next `next`.
+        held: ?model.Event = null,
+        held_at: usize = 0,
+        /// How many containers are open, the record first; which of its members
+        /// is next, and whether its key or its value is.
         level: usize = 0,
+        member: usize = 0,
         key_turn: bool = true,
+        pub const tells_end = tellsEnd(Backend);
+        /// A format whose keys are of any kind may read one by what is asked for,
+        /// which is not known here, so there the tag is the member at its place.
+        /// Text is text whoever asks, and there it is the member of its name: a
+        /// place would not do, as XML's elements of one name are one member when
+        /// they are read and many when they are passed over.
+        const by_place = Backend.capabilities.map_keys != .text_only;
         pub const Error = Backend.Error;
         pub const Format = Backend.Format;
         pub const capabilities = Backend.capabilities;
@@ -1723,7 +1749,7 @@ fn Filtered(comptime Backend: type) type {
             return error.UnexpectedType;
         }
         pub fn offset(self: *const Self) usize {
-            return self.backend.offset();
+            return if (self.held != null) self.held_at else self.backend.offset();
         }
         pub fn endInput(self: *Self, c: *ctx.Context) Error!void {
             try self.backend.endInput(c);
@@ -1742,27 +1768,52 @@ fn Filtered(comptime Backend: type) type {
         pub fn replay(self: *const Self, into: *Backend, start: usize, end: usize) void {
             self.backend.replay(into, start, end);
         }
-        pub fn next(self: *Self, c: *ctx.Context, request: model.Request) (ctx.DecodeError || Error)!model.Event {
-            while (true) {
-                var event = try self.backend.next(c, request);
-                if (self.level == 1 and self.key_turn and event == .text) {
-                    try c.chargeWork(event.text.bytes.len);
-                    if (std.mem.eql(u8, event.text.bytes, self.tag)) {
-                        _ = try self.backend.next(c, request);
-                        continue;
-                    }
-                    self.key_turn = false;
-                } else if (self.level == 1 and event != .end) self.key_turn = true;
-                if (event == .begin) {
-                    if (self.level == 0) if (event.begin.len) |n| {
-                        event.begin.len = n - 1;
-                    };
-                    self.level += 1;
-                } else if (event == .end) {
-                    self.level -= 1;
+        /// Reads the tag and its value where they are the record's next member.
+        fn passTag(self: *Self) (ctx.DecodeError || Error)!void {
+            if (self.level != 1 or !self.key_turn or self.dropped or self.held != null) return;
+            if (by_place and self.member != self.before) return;
+            self.held_at = self.backend.offset();
+            const key = try self.backend.next(self.context, .{ .expected = .text });
+            if (!by_place) {
+                if (key == .text) try self.context.chargeWork(@min(key.text.bytes.len, self.tag.len));
+                if (key != .text or !std.mem.eql(u8, key.text.bytes, self.tag)) {
+                    self.held = key;
+                    return;
                 }
-                return event;
             }
+            _ = try self.backend.next(self.context, .{ .expected = .text });
+            self.dropped = true;
+        }
+        /// Whether the container being read has no more members but the tag.
+        pub fn atEnd(self: *Self) (ctx.DecodeError || Error)!bool {
+            try self.passTag();
+            if (self.held) |event| return event == .end;
+            return self.backend.atEnd();
+        }
+        pub fn next(self: *Self, c: *ctx.Context, request: model.Request) (ctx.DecodeError || Error)!model.Event {
+            try self.passTag();
+            var event = self.held orelse try self.backend.next(c, request);
+            self.held = null;
+            switch (event) {
+                // Of the value after it: no key or value of its own.
+                .tag => {},
+                .end => self.level -= 1,
+                .begin => |*header| {
+                    if (self.level == 0) {
+                        if (header.len) |n| header.len = n - 1;
+                    } else self.turn();
+                    self.level += 1;
+                },
+                else => self.turn(),
+            }
+            return event;
+        }
+        /// A whole key or value was read, or begun, which is one of the record's
+        /// where only the record is open.
+        fn turn(self: *Self) void {
+            if (self.level != 1) return;
+            if (!self.key_turn) self.member += 1;
+            self.key_turn = !self.key_turn;
         }
     };
 }

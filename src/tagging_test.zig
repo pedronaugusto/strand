@@ -202,6 +202,120 @@ test "a tag that comes first and one that comes last read alike under every item
     }
 }
 
+/// An arm of every shape whose reading depends on what it is asked for.
+const Shaped = union(enum) {
+    run: struct {
+        modes: []const enum { fast, careful } = &.{},
+        pair: struct { u8, enum { on, off } } = .{ 0, .off },
+        inner: struct { type: []const u8 = "", n: u8 = 0 } = .{},
+        n: u8 = 0,
+    },
+    stop,
+    pub const strand = .{ .tag = "type" };
+};
+
+test "a tag reads alike first, last and between" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    inline for (.{
+        .{ json, [_][]const u8{
+            "{\"type\":\"run\",\"modes\":[\"fast\",\"careful\"],\"pair\":[1,\"on\"],\"inner\":{\"type\":\"x\",\"n\":2},\"n\":3}",
+            "{\"modes\":[\"fast\",\"careful\"],\"type\":\"run\",\"pair\":[1,\"on\"],\"inner\":{\"type\":\"x\",\"n\":2},\"n\":3}",
+            "{\"modes\":[\"fast\",\"careful\"],\"pair\":[1,\"on\"],\"inner\":{\"type\":\"x\",\"n\":2},\"n\":3,\"type\":\"run\"}",
+        } },
+        .{ strand_module.zon, [_][]const u8{
+            ".{ .type = \"run\", .modes = .{ .fast, .careful }, .pair = .{ 1, .on }, .inner = .{ .type = \"x\", .n = 2 }, .n = 3 }",
+            ".{ .modes = .{ .fast, .careful }, .type = \"run\", .pair = .{ 1, .on }, .inner = .{ .type = \"x\", .n = 2 }, .n = 3 }",
+            ".{ .modes = .{ .fast, .careful }, .pair = .{ 1, .on }, .inner = .{ .type = \"x\", .n = 2 }, .n = 3, .type = \"run\" }",
+        } },
+        .{ strand_module.yaml, [_][]const u8{
+            "{type: run, modes: [fast, careful], pair: [1, on], inner: {type: x, n: 2}, n: 3}",
+            "{modes: [fast, careful], type: run, pair: [1, on], inner: {type: x, n: 2}, n: 3}",
+            "{modes: [fast, careful], pair: [1, on], inner: {type: x, n: 2}, n: 3, type: run}",
+        } },
+        .{ strand_module.toml, [_][]const u8{
+            "type = 'run'\nmodes = ['fast', 'careful']\npair = [1, 'on']\ninner = { type = 'x', n = 2 }\nn = 3\n",
+            "modes = ['fast', 'careful']\ntype = 'run'\npair = [1, 'on']\ninner = { type = 'x', n = 2 }\nn = 3\n",
+            "modes = ['fast', 'careful']\npair = [1, 'on']\ninner = { type = 'x', n = 2 }\nn = 3\ntype = 'run'\n",
+        } },
+    }) |case| {
+        const format, const documents = case;
+        for (documents) |document| {
+            errdefer std.debug.print("\n{s}\n", .{document});
+            const run = (try format.parseLeaky(Shaped, a, document, .{})).run;
+            try testing.expectEqual(2, run.modes.len);
+            try testing.expect(run.modes[0] == .fast and run.modes[1] == .careful);
+            try testing.expectEqual(1, run.pair[0]);
+            try testing.expect(run.pair[1] == .on);
+            try testing.expectEqualStrings("x", run.inner.type);
+            try testing.expectEqual(2, run.inner.n);
+            try testing.expectEqual(3, run.n);
+        }
+    }
+    // An arm of nothing but the tag, and one whose only other member is unknown.
+    try testing.expect(try strand_module.zon.parseLeaky(Shaped, a, ".{ .type = \"stop\" }", .{}) == .stop);
+    try testing.expectError(error.UnknownField, strand_module.zon.parseLeaky(Shaped, a, ".{ .other = .x, .type = \"run\" }", .{}));
+    _ = (try strand_module.zon.parseLeaky(Shaped, a, ".{ .other = .{ .x }, .type = \"run\" }", .{ .ignore_unknown_fields = true })).run;
+    // A key YAML would read as a number, taken for what the arm asks.
+    const yaml = strand_module.yaml;
+    const Pages = union(enum) {
+        named: strand_module.core.Pairs([]const u8, []const u8),
+        numbered: strand_module.core.Pairs(u32, []const u8),
+        nested: struct { status: strand_module.core.Pairs([]const u8, []const u8) },
+        pub const strand = .{ .tag = "kind" };
+    };
+    inline for (.{ "{404: gone, 200: fine, kind: ", "{404: gone, kind: " }, .{ "}", ", 200: fine}" }) |head, tail| {
+        const named = (try yaml.parseLeaky(Pages, a, head ++ "named" ++ tail, .{})).named;
+        try testing.expectEqual(2, named.items.len);
+        try testing.expectEqualStrings("404", named.items[0].key);
+        try testing.expectEqualStrings("fine", named.items[1].value);
+        const numbered = (try yaml.parseLeaky(Pages, a, head ++ "numbered" ++ tail, .{})).numbered;
+        try testing.expectEqual(2, numbered.items.len);
+        try testing.expectEqual(200, numbered.items[1].key);
+    }
+    const nested = (try yaml.parseLeaky(Pages, a, "{status: {404: gone}, kind: nested}", .{})).nested;
+    try testing.expectEqualStrings("404", nested.status.items[0].key);
+}
+
+test "a value under a tag of its format, before the union's, is one value" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cbor = strand_module.cbor;
+    const Entry = union(enum) {
+        seen: struct { at: cbor.Epoch, type: u8 = 0, n: u8 },
+        other: strand_module.core.Pairs([]const u8, cbor.Value),
+        pub const strand = .{ .tag = "kind" };
+    };
+    // {"at": 1(5), "kind": "seen", "n": 7}, and the tag last.
+    for ([_][]const u8{
+        "\xa3\x62at\xc1\x05\x64kind\x64seen\x61n\x07",
+        "\xa3\x62at\xc1\x05\x61n\x07\x64kind\x64seen",
+        "\xbf\x62at\xc1\x05\x61n\x07\x64kind\x64seen\xff",
+    }) |input| {
+        const seen = (try cbor.parseLeaky(Entry, a, input, .{})).seen;
+        try testing.expectEqual(5, seen.at.seconds);
+        try testing.expectEqual(7, seen.n);
+    }
+    // {"a": 1(2), "kind": "other", "b": "kind"}: a value that spells the tag's name is no tag.
+    const other = (try cbor.parseLeaky(Entry, a, "\xa3\x61a\xc1\x02\x64kind\x65other\x61b\x64kind", .{})).other;
+    try testing.expectEqual(2, other.items.len);
+    try testing.expectEqualStrings("kind", other.items[1].value.text);
+}
+
+test "an XML union's tag is found after elements read as a list" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const List = union(enum) {
+        list: struct { a: []const u8, b: []const u16 },
+        pub const strand = .{ .tag = "type" };
+    };
+    const list = (try strand_module.xml.parseLeaky(List, arena.allocator(), "<r><b>1</b><b>2</b><a>x</a><b>3</b><type>list</type></r>", .{})).list;
+    try testing.expectEqualStrings("x", list.a);
+    try testing.expectEqualSlices(u16, &.{ 1, 2, 3 }, list.b);
+}
+
 test "a slice in an arm is allocated once, as it is in a plain record" {
     const n = 1000;
     const Items = struct { items: []const u32 };

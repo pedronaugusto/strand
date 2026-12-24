@@ -70,6 +70,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `zon` reads a whole number past 64 bits as the float nearest it. Each of its digits was rounded, so that an `f128` of 1e50 written came back as its neighbour, and an `f64` near a midpoint was one unit off.
 - `zon` reads a whole number written with zeros after its point into any integer that holds it: `100.0` as a `u8` was `error.NumberOutOfRange`, since the zeros were counted against the type.
 - `zon` passes over a byte-order mark before the document, as `std.zon` does, where it was `error.SyntaxError`.
+- A union tagged inside its record reads the same wherever its tag stands. After a member that is a list of names in ZON, or a map in YAML whose keys look like numbers, a tag was `error.UnexpectedType`, and after a CBOR item under a tag of its own its record was misread.
 
 ## [0.17.1] - 2026-12-22
 

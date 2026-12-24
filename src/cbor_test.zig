@@ -452,6 +452,40 @@ test "text_or_bytes is a text string when the bytes are UTF-8 and a byte string 
     }
 }
 
+test "a value passed over nests its tags no deeper than the depth limit, and no call a tag" {
+    const Named = struct { n: u8 = 0 };
+    const million = try gpa.alloc(u8, 1_000_000 + 4);
+    defer gpa.free(million);
+    // {"x": 0(0(0(... 0))))}
+    @memset(million, 0xc0);
+    million[0..3].* = .{ 0xa1, 0x61, 'x' };
+    million[million.len - 1] = 0;
+    try std.testing.expectError(error.DepthLimit, cbor.parse(cbor.Raw, gpa, million[3..], .{}));
+    try std.testing.expectError(error.DepthLimit, cbor.parse(Named, gpa, million, .{ .ignore_unknown_fields = true }));
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    try std.testing.expectError(error.DepthLimit, cbor.write(&sink.writer, cbor.Raw{ .bytes = million[3..] }, .{}));
+    try std.testing.expectEqual(@as(u64, 0), sink.fullCount());
+
+    // A tag costs the same depth whatever takes the value: at the limit all do, past it none.
+    const tags = million[million.len - 8 ..];
+    inline for (.{ Value, cbor.Raw }) |T| {
+        var at = try cbor.parse(T, gpa, tags, .{ .limits = .{ .depth = 8 } });
+        at.deinit();
+        try std.testing.expectError(error.DepthLimit, cbor.parse(T, gpa, tags, .{ .limits = .{ .depth = 7 } }));
+    }
+    // One read as an event first, then passed over.
+    const Peeked = struct {
+        pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!@This() {
+            _ = try access.peek();
+            try access.skip();
+            return .{};
+        }
+    };
+    var peeked = try cbor.parse(Peeked, gpa, tags, .{ .limits = .{ .depth = 8 } });
+    peeked.deinit();
+    try std.testing.expectError(error.DepthLimit, cbor.parse(Peeked, gpa, million[3..], .{}));
+}
+
 test "text is checked once, by the decoder, wherever it stands" {
     // What the core asks before it checks a text itself.
     comptime std.debug.assert(cbor.capabilities.utf8_text);

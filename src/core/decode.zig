@@ -1272,14 +1272,23 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     return;
                 }
             };
-            try self.context.node();
-            try self.context.chargeWork(1);
-            // Whatever the last request was, an ignored value may be anything.
-            self.request = .{};
-            switch (try self.take()) {
+            // The tags before a value belong to it and go with it. Each nests what
+            // follows it and holds no container open, so it is held to the depth
+            // limit as a codec that reads it is, by the hooks open.
+            var tags: usize = 0;
+            defer for (0..tags) |_| self.context.leaveHook();
+            const event = while (true) {
+                try self.context.node();
+                try self.context.chargeWork(1);
+                // Whatever the last request was, an ignored value may be anything.
+                self.request = .{};
+                const found = try self.take();
+                if (found != .tag) break found;
+                try self.context.enterHook();
+                tags += 1;
+            };
+            switch (event) {
                 .end => return error.SyntaxError,
-                // A tag belongs to the value after it, which goes with it.
-                .tag => return self.skip(),
                 .simple => {},
                 .text => |span| {
                     try self.context.span(span.bytes.len, false);

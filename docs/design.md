@@ -715,7 +715,9 @@ text chunks each UTF-8), arrays and maps of either length, and two events the co
 for formats that need them: `tag`, before the item it tags, and `simple`, for a simple
 value that is no boolean or null (`undefined` among them). A typed destination never
 asks for either, so it refuses them where they stand; `cbor.Value` and the tag codecs
-ask through their access (`tag()`, `simple()`). A definite length is checked against
+ask through their access (`tag()`, `simple()`). A tag opens no container, so a value
+passed over holds each it stands under to `limits.depth` by the count of nested codecs,
+the count `cbor.Value` nests by. A definite length is checked against
 the input left (every item is a byte at least) before the core counts it or anything
 is allocated; reserved additional information, an indefinite integer or tag, a break
 with nothing open, a two-byte simple value under 32 and an odd indefinite map are not

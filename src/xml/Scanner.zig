@@ -85,7 +85,6 @@ pub const Token = union(enum) {
     pi: Pi,
 };
 
-const Span32 = struct { start: u32, len: u32 };
 pub const Place = enum { prolog, after_doctype, inside, epilog };
 
 input: []const u8,
@@ -94,7 +93,7 @@ mode: Mode,
 place: Place,
 context: *core.Context,
 /// The open elements' names, for each end tag to match.
-open: std.ArrayList(Span32),
+open: std.ArrayList([]const u8),
 /// The names of the attributes read of the start tag being read, each
 /// given once.
 attribute_names: std.ArrayList([]const u8) = .empty,
@@ -391,7 +390,7 @@ fn startTag(self: *Self) Error!Token {
         if (self.open.items.len == 0 and self.mode == .document) self.place = .epilog;
     } else {
         if (self.open.items.len >= self.context.limits.depth) return error.DepthLimit;
-        try self.open.append(self.allocator, .{ .start = @intCast(at + 1), .len = @intCast(tag_name.len) });
+        try self.open.append(self.allocator, tag_name);
     }
     return .{ .start = .{ .name = tag_name, .raw = raw, .empty = empty } };
 }
@@ -414,8 +413,7 @@ fn endTag(self: *Self) Error!Token {
     const tag_name = try self.nameAt(at + 2);
     const i = self.spaces(at + 2 + tag_name.len);
     if (i >= input.len or input[i] != '>') return self.fail(i);
-    const top = self.open.pop().?;
-    if (!std.mem.eql(u8, tag_name, input[top.start..][0..top.len])) return self.fail(at);
+    if (!std.mem.eql(u8, tag_name, self.open.pop().?)) return self.fail(at);
     try self.context.chargeWork(i + 1 - at);
     self.at = i + 1;
     if (self.open.items.len == 0 and self.mode == .document) self.place = .epilog;

@@ -718,6 +718,28 @@ test "fuzz: generated typed values read back as they were, minified and indented
     try shakedown.check(gpa, {}, typedRoundTrip, .{ .cases = 400 });
 }
 
+test "the scanner reads elements past 4 GiB of its input" {
+    if (@bitSizeOf(usize) < 64) return error.SkipZigTest;
+    const text = "<a><b/></a>";
+    const at: usize = std.math.maxInt(u32);
+    // Pages mapped and never touched but the last; a system that promises no
+    // such map has nothing to read here.
+    const alignment: std.mem.Alignment = .@"1";
+    const pages = std.heap.page_allocator.rawAlloc(at + text.len, alignment, @returnAddress()) orelse return error.SkipZigTest;
+    const input = pages[0 .. at + text.len];
+    defer std.heap.page_allocator.rawFree(input, alignment, @returnAddress());
+    @memcpy(input[at..], text);
+    var scanner: xml.Scanner = undefined;
+    scanner.init(gpa, input, .{});
+    defer scanner.deinit();
+    scanner.at = at;
+    try std.testing.expectEqualStrings("a", (try scanner.next()).?.start.name);
+    try std.testing.expectEqualStrings("b", (try scanner.next()).?.start.name);
+    try std.testing.expectEqualStrings("b", (try scanner.next()).?.end);
+    try std.testing.expectEqualStrings("a", (try scanner.next()).?.end);
+    try std.testing.expectEqual(null, try scanner.next());
+}
+
 test "limits at their edges" {
     const depth = "<a><a><a></a></a></a>";
     // The scanner holds a document's nesting to the depth too.

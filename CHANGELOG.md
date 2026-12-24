@@ -86,6 +86,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `xml` reads an element that holds only white space (`<list>\n</list>`) as a record with no `$text` as it reads `<list/>`, where it was `error.UnknownField`. A type that has a `$text`, text and `xml.Element` still get the white space.
 - `xml.write` refuses a union at the root whose arm is a slice or an array with `error.UnsupportedValue`. It wrote an element for each item, or nothing, which is no document, and reported success.
 - `xml` places what it refuses in the input it was given: `Diagnostics.offset`, `line` and `column` were three bytes short after a UTF-8 byte-order mark, and in a UTF-16 document were a position in its text as UTF-8 looked up in the UTF-16.
+- `xml.Scanner` reads a document past 4 GiB: the first element opened past there stopped a safe build, and in any other could be matched with the wrong end tag.
 
 ## [0.17.1] - 2026-12-22
 

@@ -85,6 +85,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `xml` reads a union written with a tag and a content (`strand.tag`, `strand.content`) back where the content is a sequence: every element of its name is an item, as for a field, where two were `error.DuplicateField` and one was opened for items inside it. A content that is an attribute or the element's text is read too. A value a codec holds from a record is read as a field of the type would be.
 - `xml` reads an element that holds only white space (`<list>\n</list>`) as a record with no `$text` as it reads `<list/>`, where it was `error.UnknownField`. A type that has a `$text`, text and `xml.Element` still get the white space.
 - `xml.write` refuses a union at the root whose arm is a slice or an array with `error.UnsupportedValue`. It wrote an element for each item, or nothing, which is no document, and reported success.
+- `xml` places what it refuses in the input it was given: `Diagnostics.offset`, `line` and `column` were three bytes short after a UTF-8 byte-order mark, and in a UTF-16 document were a position in its text as UTF-8 looked up in the UTF-16.
 
 ## [0.17.1] - 2026-12-22
 

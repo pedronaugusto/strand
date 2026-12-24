@@ -61,8 +61,31 @@ pub const Options = struct {
     namespaces: bool = true,
 };
 
+/// The byte-order mark a document starts with, which is none of its text.
+pub const Mark = enum {
+    none,
+    utf8,
+    utf16_big,
+    utf16_little,
+
+    pub fn of(input: []const u8) Mark {
+        if (std.mem.startsWith(u8, input, "\xEF\xBB\xBF")) return .utf8;
+        if (std.mem.startsWith(u8, input, "\xFE\xFF")) return .utf16_big;
+        if (std.mem.startsWith(u8, input, "\xFF\xFE")) return .utf16_little;
+        return .none;
+    }
+    /// How a UTF-16 document's units are laid out.
+    pub fn endian(self: Mark) ?std.lang.Endian {
+        return switch (self) {
+            .none, .utf8 => null,
+            .utf16_big => .big,
+            .utf16_little => .little,
+        };
+    }
+};
+
 pub const Document = struct {
-    /// The document's text: the input, or its UTF-16 transcoded.
+    /// The document's text: the input after its mark, or its UTF-16 transcoded.
     source: []const u8,
     /// Whether `source` is the caller's input, which a result may borrow.
     borrowed: bool,
@@ -70,8 +93,7 @@ pub const Document = struct {
     decoded: std.ArrayList(u8),
     dtd: dtd_reader.Dtd,
     transcoded: ?[]u8,
-    /// The byte-order mark the input started with.
-    mark: enum { none, utf8, utf16 } = .none,
+    mark: Mark = .none,
 
     fn bytesOf(self: *const Document, source: Source) []const u8 {
         return switch (source) {
@@ -88,6 +110,19 @@ pub const Document = struct {
     }
     pub fn value(self: *const Document, node: Node) core.Span {
         return .{ .bytes = self.bytesOf(node.value_source)[node.value.start..][0..node.value.len], .lifetime = self.lifetime(node.value_source) };
+    }
+    /// Where in the input the byte at `at` of `source` was written: past the
+    /// mark, and in UTF-16 past two bytes for each unit before it.
+    pub fn inputOffset(self: *const Document, at: usize) usize {
+        switch (self.mark) {
+            .none => return at,
+            .utf8 => return 3 + at,
+            .utf16_big, .utf16_little => {
+                var units: usize = 1;
+                for (self.source[0..at]) |b| units += if (b >= 0xF0) 2 else if (b & 0xC0 != 0x80) 1 else 0;
+                return 2 * units;
+            },
+        }
     }
     pub fn deinit(self: *Document, allocator: std.mem.Allocator) void {
         self.nodes.deinit(allocator);
@@ -206,7 +241,7 @@ const Builder = struct {
         const utf8 = std.ascii.eqlIgnoreCase(e, "UTF-8") or std.ascii.eqlIgnoreCase(e, "UTF8");
         const utf16 = std.ascii.startsWithIgnoreCase(e, "UTF-16");
         switch (self.doc.mark) {
-            .utf16 => return if (utf16) {} else self.fail(0),
+            .utf16_big, .utf16_little => return if (utf16) {} else self.fail(0),
             .utf8 => return if (utf8) {} else self.fail(0),
             .none => {},
         }
@@ -545,18 +580,16 @@ const Builder = struct {
 };
 
 /// Reads `input` into its nodes, on `allocator` (charged to `c`).
-/// `failed_at` is set to where a document refused was found wrong.
+/// `failed_at` is set to where in `input` a document refused was found wrong.
 pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, options: Options, failed_at: *usize) Error!Document {
-    var doc: Document = .{ .source = input, .borrowed = true, .nodes = .empty, .decoded = .empty, .dtd = .{}, .transcoded = null };
+    var doc: Document = .{ .source = input, .borrowed = true, .nodes = .empty, .decoded = .empty, .dtd = .{}, .transcoded = null, .mark = .of(input) };
     errdefer doc.deinit(allocator);
-    if (std.mem.startsWith(u8, input, "\xEF\xBB\xBF")) {
+    if (doc.mark == .utf8) {
         doc.source = input[3..];
-        doc.mark = .utf8;
-    } else if (std.mem.startsWith(u8, input, "\xFE\xFF") or std.mem.startsWith(u8, input, "\xFF\xFE")) {
-        doc.transcoded = try transcode(c, allocator, input);
+    } else if (doc.mark.endian()) |endian| {
+        doc.transcoded = try transcode(c, allocator, input[2..], endian);
         doc.source = doc.transcoded.?;
         doc.borrowed = false;
-        doc.mark = .utf16;
     }
     if (doc.source.len >= std.math.maxInt(u32)) return error.InputLimit;
     // Every node is a few bytes of text at least: a first guess.
@@ -566,21 +599,22 @@ pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, o
     var scanner: Scanner = undefined;
     scanner.start(c, allocator, doc.source, .document);
     defer scanner.deinit();
-    builder.tokens(&scanner, .input) catch |err| return switch (err) {
-        error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
-        else => |e| e,
+    builder.tokens(&scanner, .input) catch |err| {
+        failed_at.* = doc.inputOffset(failed_at.*);
+        return switch (err) {
+            error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
+            else => |e| e,
+        };
     };
     return doc;
 }
 
-/// A UTF-16 document, by its byte-order mark, as UTF-8.
-fn transcode(c: *core.Context, allocator: std.mem.Allocator, input: []const u8) Error![]u8 {
-    const big = input[0] == 0xFE;
-    const body = input[2..];
+/// A UTF-16 document's units, after its byte-order mark, as UTF-8.
+fn transcode(c: *core.Context, allocator: std.mem.Allocator, body: []const u8, endian: std.lang.Endian) Error![]u8 {
     if (body.len % 2 != 0) return error.InvalidUtf8;
     const units = try allocator.alloc(u16, body.len / 2);
     defer allocator.free(units);
-    for (units, 0..) |*u, i| u.* = std.mem.nativeToLittle(u16, std.mem.readInt(u16, body[i * 2 ..][0..2], if (big) .big else .little));
+    for (units, 0..) |*u, i| u.* = std.mem.nativeToLittle(u16, std.mem.readInt(u16, body[i * 2 ..][0..2], endian));
     try c.chargeWork(body.len);
     return std.unicode.utf16LeToUtf8Alloc(allocator, units) catch |err| return switch (err) {
         error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,

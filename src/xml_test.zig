@@ -512,6 +512,59 @@ test "UTF-16 by its byte-order mark" {
     try std.testing.expectEqualStrings("\u{e9}", parsed.value);
 }
 
+/// `text` in UTF-16 with its byte-order mark.
+fn utf16(text: []const u8, endian: std.lang.Endian) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    try out.writer.writeInt(u16, 0xFEFF, endian);
+    const units = try std.unicode.utf8ToUtf16LeAlloc(gpa, text);
+    defer gpa.free(units);
+    for (units) |unit| try out.writer.writeInt(u16, std.mem.littleToNative(u16, unit), endian);
+    return out.toOwnedSlice();
+}
+
+test "what is refused is placed in the input as it was given, its byte-order mark and encoding included" {
+    const Row = struct { a: []const u8 = "", n: []const u8 = "", x: u8 = 0 };
+    const Case = struct { text: []const u8, at: []const u8, err: anyerror };
+    for ([_]Case{
+        .{ .text = "<r>\n<a>1</b></r>", .at = "</b>", .err = error.SyntaxError },
+        // Characters of one byte to four before it, one of them a line feed's
+        // byte in each half of its unit.
+        .{ .text = "<r>\n<a>\u{e9}\u{20ac}\u{1f600}\u{0a0a}</a>\n\n<n>\u{0a0a}</n> <x>y</x></r>", .at = "x>y", .err = error.UnexpectedType },
+        .{ .text = "<r><x>y</x></r>", .at = "x>y", .err = error.UnexpectedType },
+    }) |case| {
+        const at = std.mem.find(u8, case.text, case.at).?;
+        const line_start = if (std.mem.findScalarLast(u8, case.text[0..at], '\n')) |newline| newline + 1 else 0;
+        const line = std.mem.countScalar(u8, case.text[0..line_start], '\n') + 1;
+        var d: core.Diagnostics = .{};
+        try std.testing.expectError(case.err, xml.parse(Row, gpa, case.text, .{ .diagnostics = &d }));
+        try std.testing.expectEqual(at, d.offset);
+        try std.testing.expectEqual(line, d.line);
+        try std.testing.expectEqual(at - line_start + 1, d.column);
+
+        const marked = try std.mem.concat(gpa, u8, &.{ "\xEF\xBB\xBF", case.text });
+        defer gpa.free(marked);
+        try std.testing.expectError(case.err, xml.parse(Row, gpa, marked, .{ .diagnostics = &d }));
+        try std.testing.expectEqual(at + 3, d.offset);
+        try std.testing.expectEqual(line, d.line);
+        // The mark is on the first line.
+        try std.testing.expectEqual(at - line_start + 1 + @as(usize, if (line == 1) 3 else 0), d.column);
+
+        for ([_]std.lang.Endian{ .little, .big }) |endian| {
+            const wide = try utf16(case.text, endian);
+            defer gpa.free(wide);
+            const before = try utf16(case.text[0..at], endian);
+            defer gpa.free(before);
+            const lines = try utf16(case.text[0..line_start], endian);
+            defer gpa.free(lines);
+            try std.testing.expectError(case.err, xml.parse(Row, gpa, wide, .{ .diagnostics = &d }));
+            try std.testing.expectEqual(before.len, d.offset);
+            try std.testing.expectEqual(line, d.line);
+            try std.testing.expectEqual(before.len - (if (line == 1) 0 else lines.len) + 1, d.column);
+        }
+    }
+}
+
 fn sweep(a: std.mem.Allocator) !void {
     const input = "<!DOCTYPE r [<!ENTITY e \"&#x41;<b>x</b>\">]><r k=\"v&amp;\">t&e;<c><d/></c>&lt;</r>";
     var parsed = try xml.parseOwned(xml.Element, a, input, .{});

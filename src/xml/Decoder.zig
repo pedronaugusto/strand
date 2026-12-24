@@ -132,13 +132,30 @@ pub fn valueOffset(self: *const Self) usize {
         .arm => |a| a.node,
     };
 }
-/// Where in the text a place in the walk was written.
-pub fn place(self: *const Self, at: usize) usize {
+/// Sets `d` from the place in the walk it holds: the offset in the input, and
+/// the line and column there. In UTF-16 a line ends at a unit, and its column
+/// counts bytes as every format's does.
+pub fn locate(self: *const Self, d: *core.Diagnostics) void {
+    const at = @min(self.place(d.offset), self.input.len);
+    d.offset = at;
+    const endian = document.Mark.of(self.input).endian() orelse return d.locate(self.input);
+    var line: usize = 1;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i + 2 <= at) : (i += 2) {
+        if (std.mem.readInt(u16, self.input[i..][0..2], endian) != '\n') continue;
+        line += 1;
+        start = i + 2;
+    }
+    d.line = line;
+    d.column = at - start + 1;
+}
+/// Where in the input a place in the walk was written.
+fn place(self: *const Self, at: usize) usize {
     if (self.failed_at) |failed| return failed;
     const d = self.doc orelse return 0;
     const node = at & ~member_value;
-    if (node >= d.nodes.items.len) return d.source.len;
-    return d.nodes.items[node].at;
+    return d.inputOffset(if (node >= d.nodes.items.len) d.source.len else d.nodes.items[node].at);
 }
 pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
     @compileError("an XML value is no one span of its text (its entities are read in place): read it as a type or as xml.Element");

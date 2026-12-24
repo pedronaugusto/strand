@@ -46,10 +46,7 @@ fn Decode(comptime T: type) type {
             decoder.init(input, .{ .namespaces = self.options.namespaces }, self.options.root, scratch.allocator());
             defer decoder.deinit();
             return core.decodeAs(T, self.seed, &decoder, c, .{}) catch |err| {
-                if (c.diagnostics) |d| {
-                    d.offset = decoder.place(d.offset);
-                    d.locate(input);
-                }
+                if (c.diagnostics) |d| decoder.locate(d);
                 if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
                 return err;
             };

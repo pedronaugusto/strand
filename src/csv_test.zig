@@ -220,6 +220,22 @@ test "a row there was no memory for is not malformed, and is read by the next ca
     try std.testing.expect(at >= 2);
 }
 
+test "a row past the allocation limit is refused, and the reader reads on" {
+    // Whether the field is exactly its digits is worked out in scratch, which
+    // the limit counts and this many digits are past.
+    const Exact = struct {
+        x: f64,
+        pub const strand = .{ .fields = .{ .x = .{ .exact = true } } };
+    };
+    var source: std.Io.Reader = .fixed("x\n0.5" ++ @as([100]u8, @splat('0')) ++ "\n0\n");
+    var rows: csv.Reader(Exact) = .init(gpa, &source, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(200) } } });
+    defer rows.deinit();
+    try std.testing.expectError(error.MalformedRow, rows.next());
+    try std.testing.expectEqual(error.AllocationLimit, rows.fault.err.?);
+    try std.testing.expectEqual(@as(f64, 0), (try rows.next()).?.value.x);
+    try std.testing.expectEqual(null, try rows.next());
+}
+
 test "a reader's diagnostics are of the row it refused, or of the header" {
     const Pair = struct { name: []const u8, count: u8 };
     var diagnostics: core.Diagnostics = .{};

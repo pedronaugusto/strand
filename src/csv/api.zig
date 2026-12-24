@@ -370,7 +370,11 @@ pub fn Reader(comptime T: type) type {
             decoder.names = self.names;
             decoder.header_read = true;
             defer decoder.deinit();
-            return core.deserialize(T, &decoder, c, .{});
+            return core.deserialize(T, &decoder, c, .{}) catch |err| {
+                // The row's own limit, which no later call would find room in.
+                if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
+                return err;
+            };
         }
 
         /// The header's names, copied into the reader's own arena.

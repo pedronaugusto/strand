@@ -271,7 +271,7 @@ fn listed(comptime names: []const []const u8, comptime name: []const u8) bool {
 /// Says of `option`, found in the declaration of `whose`, that there is none
 /// of that name, and what there is.
 fn unknownOption(comptime option: []const u8, comptime whose: []const u8, comptime names: []const []const u8) []const u8 {
-    var text: []const u8 = "`" ++ option ++ "` is no option of " ++ whose ++ ", which are ";
+    var text: []const u8 = "`" ++ option ++ "` is no option of " ++ whose ++ ": the options are ";
     for (names, 0..) |n, i| text = text ++ (if (i == 0) "" else if (i + 1 == names.len) " and " else ", ") ++ n;
     return text;
 }

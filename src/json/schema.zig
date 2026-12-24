@@ -173,16 +173,17 @@ const Gen = struct {
         out = out ++ ",\"properties\":{" ++ props.members ++ "}";
         if (props.required.len != 0) out = out ++ ",\"required\":[" ++ props.required ++ "]";
         if (props.any_of.len != 0) out = out ++ ",\"allOf\":[" ++ props.any_of ++ "]";
-        if (g.closed(T)) out = out ++ ",\"additionalProperties\":false";
-        return out ++ "}";
+        return out ++ g.others(T) ++ "}";
     }
 
-    /// Whether an object of `T` refuses members it does not name.
-    fn closed(comptime g: Gen, comptime T: type) bool {
-        if (g.options.direction == .encode) return true;
-        if (!g.options.ignore_unknown_fields) return true;
+    /// What an object of `T` says of members it does not name: nothing where
+    /// they are passed over, `additionalProperties` false where one is refused
+    /// or never written.
+    fn others(comptime g: Gen, comptime T: type) []const u8 {
         const opt = descriptor.options(T);
-        return @hasField(@TypeOf(opt), "unknown_fields") and opt.unknown_fields == .reject;
+        const refused = @hasField(@TypeOf(opt), "unknown_fields") and opt.unknown_fields == .reject;
+        const open = g.options.direction == .decode and g.options.ignore_unknown_fields and !refused;
+        return if (open) "" else ",\"additionalProperties\":false";
     }
 
     const Properties = struct {
@@ -201,12 +202,14 @@ const Gen = struct {
         for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| {
             if (attrs.@"comptime" and !constants) continue;
             const f = descriptor.field(T, name);
-            if (g.options.direction == .decode and f.skip_decode) continue;
             if (g.options.direction == .encode and f.skip_encode) continue;
             if (contains(except, f.name)) continue;
             const declared = descriptor.fieldOptions(T, name);
-            // A codec's spelling and a constant are narrower than a range of the field's own type.
-            var s: []const u8 = if (@hasField(@TypeOf(declared), "codec"))
+            // One passed over when it is read may be anything. A codec's spelling and a constant are
+            // narrower than a range of the field's own type.
+            var s: []const u8 = if (g.options.direction == .decode and f.skip_decode)
+                "true"
+            else if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))
             else if (constant(F, attrs)) |one|
                 one
@@ -251,12 +254,12 @@ const Gen = struct {
             const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{v.name} ++ v.aliases else &.{v.name};
             taken = taken ++ (if (taken.len == 0) "" else ",") ++ list(spellings);
         }
-        const others = if (taken.len == 0) "" else "\"not\":{\"enum\":[" ++ taken ++ "]}";
-        if (!@hasField(@TypeOf(opt), "tag")) return "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1" ++ (if (others.len == 0) "" else ",\"propertyNames\":{" ++ others ++ "}") ++ "}";
+        const untaken = if (taken.len == 0) "" else "\"not\":{\"enum\":[" ++ taken ++ "]}";
+        if (!@hasField(@TypeOf(opt), "tag")) return "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1" ++ (if (untaken.len == 0) "" else ",\"propertyNames\":{" ++ untaken ++ "}") ++ "}";
         const content = @hasField(@TypeOf(opt), "content");
-        return "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ merge("{\"type\":\"string\"}", others) ++
+        return "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ merge("{\"type\":\"string\"}", untaken) ++
             (if (content) "," ++ string(opt.content) ++ ":true" else "") ++ "},\"required\":[" ++ string(opt.tag) ++ "]" ++
-            (if (content) ",\"additionalProperties\":false" else "") ++ "}";
+            (if (content) g.others(T) else "") ++ "}";
     }
 
     /// A tagged union, as its `strand` declaration spells it: externally
@@ -274,15 +277,14 @@ const Gen = struct {
             const arm = if (@hasField(@TypeOf(opt), "other") and std.mem.eql(u8, name, opt.other))
                 g.catchAll(T)
             else if (@hasField(@TypeOf(opt), "tag") and @hasField(@TypeOf(opt), "content"))
-                "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "," ++ string(opt.content) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(opt.tag) ++ "," ++ string(opt.content) ++ "],\"additionalProperties\":false}"
+                "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "," ++ string(opt.content) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(opt.tag) ++ "," ++ string(opt.content) ++ "]" ++ g.others(T) ++ "}"
             else if (@hasField(@TypeOf(opt), "tag")) internal: {
-                if (F == void) break :internal "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "},\"required\":[" ++ string(opt.tag) ++ "]" ++ (if (g.closed(T)) ",\"additionalProperties\":false" else "") ++ "}";
+                if (F == void) break :internal "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ "},\"required\":[" ++ string(opt.tag) ++ "]" ++ g.others(T) ++ "}";
                 // Beside a tag a constant is read where it is there, and never written.
                 const p = g.properties(F, here, &.{opt.tag}, g.options.direction == .decode);
                 var out: []const u8 = "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ (if (p.members.len == 0) "" else ",") ++ p.members ++ "},\"required\":[" ++ string(opt.tag) ++ (if (p.required.len == 0) "" else ",") ++ p.required ++ "]";
                 if (p.any_of.len != 0) out = out ++ ",\"allOf\":[" ++ p.any_of ++ "]";
-                if (g.closed(F)) out = out ++ ",\"additionalProperties\":false";
-                break :internal out ++ "}";
+                break :internal out ++ g.others(F) ++ "}";
             } else external: {
                 var out: []const u8 = "";
                 for (spellings) |n| out = out ++ (if (out.len == 0) "" else ",") ++ "{\"type\":\"object\",\"properties\":{" ++ string(n) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(n) ++ "],\"additionalProperties\":false}";

@@ -202,13 +202,17 @@ test "a field with a codec has the codec's schema, with its description and what
 
 /// `T` reads `document`, or refuses it, as the schema of what it reads says.
 fn agree(comptime T: type, document: []const u8, accepted: bool) !void {
+    try agreeUnder(T, false, document, accepted);
+}
+/// `agree`, with unknown fields ignored or not.
+fn agreeUnder(comptime T: type, comptime ignore: bool, document: []const u8, accepted: bool) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     errdefer std.debug.print("{s} as {s}\n", .{ document, @typeName(T) });
-    const root = try json.parseLeaky(json.Value, a, comptime schema.of(T, .{}), .{});
+    const root = try json.parseLeaky(json.Value, a, comptime schema.of(T, .{ .ignore_unknown_fields = ignore }), .{});
     const instance = try json.parseLeaky(json.Value, a, document, .{});
-    const read = if (json.parseLeaky(T, a, document, .{})) |_| true else |_| false;
+    const read = if (json.parseLeaky(T, a, document, .{ .ignore_unknown_fields = ignore })) |_| true else |_| false;
     const matched = if (checker.check(root, root, instance)) |_| true else |err| if (err == error.Mismatch) false else return err;
     try testing.expectEqual(accepted, read);
     try testing.expectEqual(accepted, matched);
@@ -240,6 +244,33 @@ test "a union with an arm for any other tag: one arm's schema is matched by what
     try agree(OpenAdjacent, "{\"t\":\"new\",\"c\":[1]}", true);
     try agree(OpenAdjacent, "{\"t\":\"new\"}", true);
     try agree(OpenAdjacent, "{\"t\":\"new\",\"x\":1}", false);
+}
+
+test "a member beside a union's tag and content is the schema's where it is the reader's" {
+    const Strict = union(enum) {
+        count: u8,
+        unknown,
+        pub const strand = .{ .tag = "t", .content = "c", .other = "unknown", .unknown_fields = .reject };
+    };
+    for ([_][]const u8{ "{\"t\":\"count\",\"c\":1,\"x\":2}", "{\"t\":\"new\",\"c\":1,\"x\":2}" }) |document| {
+        try agreeUnder(OpenAdjacent, true, document, true);
+        try agreeUnder(OpenAdjacent, false, document, false);
+        try agreeUnder(Strict, true, document, false);
+    }
+    try agreeUnder(Tagged, true, "{\"kind\":\"dot\",\"x\":2}", true);
+    try agreeUnder(Tagged, false, "{\"kind\":\"dot\",\"x\":2}", false);
+}
+
+test "a field that is passed over when it is read may be anything" {
+    const Stamped = struct {
+        id: u32,
+        size: u8 = 0,
+        pub const strand = .{ .fields = .{ .size = .{ .skip_decode = true, .description = "Set by the store" } } };
+    };
+    try expectSchema(Stamped, bare, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295},\"size\":{\"description\":\"Set by the store\"}},\"required\":[\"id\"],\"additionalProperties\":false}");
+    try agree(Stamped, "{\"id\":1}", true);
+    try agree(Stamped, "{\"id\":1,\"size\":\"large\"}", true);
+    try agree(Stamped, "{\"id\":1,\"width\":1}", false);
 }
 
 /// Every value strand writes for `T` matches both schemas derived for it:

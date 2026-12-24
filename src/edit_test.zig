@@ -892,3 +892,10 @@ test "YAML: the root of a document with nothing written in it is set on a line o
         try std.testing.expectEqualStrings(case[1], e.bytes());
     }
 }
+
+test "YAML: a value given to a `?` with no key keeps it the mark of one" {
+    var e = try yaml.Edit.init(gpa, "{a: 1, ? }\n", .{});
+    defer e.deinit();
+    try e.set("/", @as(u8, 5));
+    try std.testing.expectEqualStrings("{a: 1, ? : 5 }\n", e.bytes());
+}

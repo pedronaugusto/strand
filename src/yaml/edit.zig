@@ -379,7 +379,7 @@ fn emptyValue(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8)
     if (!writtenNowhere(r, k, n)) return null;
     const key_end = r.span(k).end;
     const body = trimLine(spelled);
-    if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ ": ", body }) };
+    if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ markGap(text, key_end), ": ", body }) };
     const key_column = column(text, r.span(k).entry);
     const after = if (r.span(k).tail) |tail| tail.end else layout.lineEnd(text, key_end);
     const line = try std.mem.concat(a, u8, &.{ try spaces(a, key_column), ": ", try edit.indented(a, body, try spaces(a, key_column + 2)), "\n" });
@@ -424,8 +424,8 @@ fn flowList(a: std.mem.Allocator, r: *const Read, n: u32, members: []const Membe
         .before_comma = if (items.len == 0) "" else markGap(r.text, items[items.len - 1].end),
     };
 }
-/// What goes between text ending at `at` and a comma: a space after a `?`,
-/// which marks a key only where white space follows it (`{a: 1, ?}`).
+/// What goes between text ending at `at` and a comma or a colon: a space after
+/// a `?`, which marks a key only where white space follows it (`{a: 1, ?}`).
 fn markGap(text: []const u8, at: usize) []const u8 {
     return if (at > 0 and text[at - 1] == '?') " " else "";
 }

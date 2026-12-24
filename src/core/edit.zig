@@ -204,7 +204,8 @@ pub const Syntax = struct {
     pub fn broken(syntax: Syntax, text: []const u8) bool {
         return std.mem.findScalar(u8, text, '\n') != null or (syntax.lone_returns and std.mem.findScalar(u8, text, '\r') != null);
     }
-    /// Where the line holding `at` starts.
+    /// Where the line holding `at` starts. A byte-order mark before `at` is no
+    /// part of its line: it takes no column.
     pub fn lineStart(syntax: Syntax, text: []const u8, at: usize) usize {
         var start = if (std.mem.findScalarLast(u8, text[0..at], '\n')) |k| k + 1 else 0;
         if (syntax.lone_returns) {
@@ -213,6 +214,8 @@ pub const Syntax = struct {
             const end = if (split) at - 1 else at;
             if (std.mem.findScalarLast(u8, text[start..end], '\r')) |k| start += k + 1; // `end` is at most `at` and not before `start`, checked above
         }
+        const mark = "\u{FEFF}";
+        if (at - start >= mark.len and std.mem.startsWith(u8, text[start..], mark)) start += mark.len;
         return start;
     }
     /// Where the line break that ends the line holding `at` is, or the text's end.

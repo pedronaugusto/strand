@@ -97,6 +97,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `toml.Edit` adds a key to a dotted-key table whose last value is an inline table or holds one (`a.b = { c = 1 }`), and makes such a table again when its last key is removed: both were `error.PathNotFound`.
 - `toml.Edit`, `yaml.Edit` and `json.jsonc.Edit` hold what they read to `limits.allocation_bytes`, and `toml.Edit` to `limits.items`, as a parse is; none was charged, so a document `parse` refuses could take many times the limit. An edit needs more memory than a parse of the same text: where one is refused with `error.AllocationLimit`, raise the limit.
 - `yaml.Edit.set` puts a struct, a map or a list of one member below its key (`a:`, then `  c: 1`), as it does one of several, and below a `---` that has the root on its line: it was written on the line itself, `a: c: 1`, and refused with `error.SyntaxError`.
+- `yaml.Edit` counts no column for a byte-order mark: a member added to a document that starts with one was indented by its three bytes, which made it part of the text of the entry before it, or was refused.
 
 ## [0.17.1] - 2026-12-22
 

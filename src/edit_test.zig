@@ -838,3 +838,22 @@ test "an edit holds what it reads to the limits it is given, as a parse is" {
     try std.testing.expectError(error.AllocationLimit, e.set("/0", @as(u8, 9)));
     try std.testing.expectEqualStrings("[1, 2, 3, 4, 5, 6, 7, 8]", e.bytes());
 }
+
+test "YAML: a byte-order mark takes no column" {
+    const mark = "\u{FEFF}";
+    var list = try yaml.Edit.init(gpa, mark ++ "- a\n", .{});
+    defer list.deinit();
+    try list.insert("/-", @as([]const u8, "b"));
+    try std.testing.expectEqualStrings(mark ++ "- a\n- b\n", list.bytes());
+    try list.insert("/0", @as([]const u8, "c"));
+    try std.testing.expectEqualStrings(mark ++ "- c\n- a\n- b\n", list.bytes());
+    try list.remove("/0");
+    try std.testing.expectEqualStrings(mark ++ "- a\n- b\n", list.bytes());
+
+    var map = try yaml.Edit.init(gpa, mark ++ "a: |\n  x\n", .{});
+    defer map.deinit();
+    try map.set("/b", @as(u8, 2));
+    try std.testing.expectEqualStrings(mark ++ "a: |\n  x\nb: 2\n", map.bytes());
+    try map.set("/a", .{ .c = @as(u8, 1) });
+    try std.testing.expectEqualStrings(mark ++ "a:\n  c: 1\nb: 2\n", map.bytes());
+}

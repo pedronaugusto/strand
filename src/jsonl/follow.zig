@@ -9,7 +9,7 @@
 //! `Follower` answers both with things `std` already has. It reads with
 //! `Reader.Options.require_terminator`, so a line the writer has not finished
 //! is not a line; it rewinds the file to where that line began; and it waits
-//! on the `std.Io` it was given — a sleep, or an event the caller sets from a
+//! on the `std.Io` it was given — a sleep, or a pulse the caller bumps from a
 //! filesystem watch — so that cancelling the task cancels the wait, and
 //! `error.Canceled` comes back out of `next`.
 //!
@@ -115,9 +115,8 @@ pub const PathOpener = struct {
 /// A rotation is noticed by asking "is what the path holds now the file I was
 /// reading?", and there are two ways to answer it.
 ///
-/// The native policy is `.file_id`, including in serialized settings. The
-/// old `inode` policy tag is refused; there is no conversion or fallback.
-/// Start a new follower at the beginning or seek to the chosen position.
+/// A checkpoint carries the identity of the file it was taken on, and
+/// `resumeFrom` starts a different file at its top.
 pub const Identity = union(enum) {
     /// The number the system gives a file: the inode on a POSIX system, the
     /// full 128-bit file id on Windows, together with the volume it is on,
@@ -266,12 +265,13 @@ const shared = struct {
         /// Sleep for this long and look again. What `tail -f` itself
         /// does, and what works on every platform without help.
         poll: Interval,
-        /// Wait until `event` is set — by a filesystem watch, or by the
+        /// Wait until `pulse` is bumped — by a filesystem watch, or by the
         /// writer when it is in the same program — or until `timeout`
-        /// passes, whichever is first. The event is reset before each
-        /// read, so a set that lands while the follower is reading is not
-        /// lost; the timeout is there so that a set that is lost anyway
-        /// costs one late line rather than a hung task.
+        /// passes, whichever is first. The follower waits past the
+        /// generation it last saw, so a bump that lands while it is
+        /// reading ends its next wait at once; the timeout is there so
+        /// that growth nobody bumped for costs one late line rather than
+        /// a hung task.
         wake: struct {
             pulse: *aegis.Pulse,
             timeout: Interval = .literal("1s"),

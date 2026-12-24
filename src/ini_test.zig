@@ -164,6 +164,27 @@ test "what is not written, since it would not read back as itself" {
     try std.testing.expectEqualStrings("Key = 1\n", out.written());
 }
 
+test "a first key that begins with a byte-order mark is read back with it" {
+    const value: ini.Value = .{ .members = &.{
+        .{ .key = "\u{feff}a", .value = .{ .text = "1" } },
+        .{ .key = "\u{feff}b", .value = .{ .text = "2" } },
+    } };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try ini.write(&out.writer, value, .{});
+    try std.testing.expectEqualStrings("\n\u{feff}a = 1\n\u{feff}b = 2\n", out.written());
+    var back = try ini.parse(ini.Value, gpa, out.written(), .{});
+    defer back.deinit();
+    try std.testing.expect(back.value.eql(value));
+    // One with no value, where the dialect takes one.
+    const bare: ini.Value = .{ .members = &.{.{ .key = "\u{feff}a", .value = .none }} };
+    out.clearRetainingCapacity();
+    try ini.write(&out.writer, bare, .{ .dialect = .{ .keys_without_values = true } });
+    var again = try ini.parse(ini.Value, gpa, out.written(), .{ .dialect = .{ .keys_without_values = true } });
+    defer again.deinit();
+    try std.testing.expect(again.value.eql(bare));
+}
+
 test "a map's key or section given twice is not written, as it would not read back" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();

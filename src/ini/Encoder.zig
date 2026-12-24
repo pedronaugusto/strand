@@ -73,6 +73,13 @@ fn checkKey(self: *Self, name: []const u8, value: []const u8, c: *core.Context) 
     try c.chargeWork(name.len);
     if (!std.unicode.utf8ValidateSlice(name) or !syntax.writableKey(name, value, self.dialect)) return error.UnsupportedValue;
 }
+/// A key at the start of its line. Where that is the document's, a byte-order
+/// mark is not text: a key that begins with one has an empty line before it,
+/// which is nothing.
+fn putKey(self: *Self, name: []const u8, c: *core.Context) Error!void {
+    if (!self.written and std.mem.startsWith(u8, name, "\u{feff}")) try self.put("\n", c);
+    try self.put(name, c);
+}
 /// `key = value` for the member whose key was written, in the root before
 /// any section or in a section.
 fn line(self: *Self, value: []const u8, c: *core.Context) Error!void {
@@ -83,7 +90,7 @@ fn line(self: *Self, value: []const u8, c: *core.Context) Error!void {
     try c.chargeWork(value.len);
     if (!syntax.writableValue(value, self.dialect)) return error.UnsupportedValue;
     if (self.inMap()) try self.keys.checkLast(c, 0);
-    try self.put(name, c);
+    try self.putKey(name, c);
     try self.put(" ", c);
     try self.put(self.dialect.delimiters[0..1], c);
     if (syntax.spaced(value, self.dialect)) try self.put(" ", c);
@@ -134,7 +141,7 @@ pub fn nullValue(self: *Self, c: *core.Context) Error!void {
     if (self.depth == 1 and self.sectioned) return error.UnsupportedValue;
     try self.checkKey(name, "", c);
     if (self.inMap()) try self.keys.checkLast(c, 0);
-    try self.put(name, c);
+    try self.putKey(name, c);
     try self.put("\n", c);
     self.written = true;
     self.release();

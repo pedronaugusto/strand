@@ -66,6 +66,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `csv.Reader(T)` compiles for a `T` whose codec has an error of its own: a row refused with it is `error.MalformedRow`, and `error.CustomRejected` in `fault`, as the JSON Lines readers say it.
 - `csv.Reader.next` returns `error.OutOfMemory` where there was no memory to parse a row or the header, and the next call reads it: it was `error.MalformedRow`, the row was lost, and after a header lost so every row was refused.
 - `csv.Reader` fills its diagnostics for one row at a time and for the header: a row's path went on from the last refused one's, `format` was not set, and a header refused said nothing.
+- `ini.write` puts an empty line before a first key that begins with U+FEFF: at the start of a document it was read back as a byte-order mark, and the key without it.
 
 ## [0.17.1] - 2026-12-22
 

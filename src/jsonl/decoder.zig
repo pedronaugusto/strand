@@ -67,25 +67,44 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
             // unreachable: the buffer was grown only within the limit
             return limit.left(self.options.parse.limits.allocation_bytes, self.buffer.len) orelse unreachable;
         }
-        fn append(self: *Self, bytes: []const u8, backing: *core.Backing) Error!void {
-            const cap = aegis.int.Checked(usize).init(@min(self.options.max_line_bytes.raw(), self.options.parse.limits.input_bytes.raw())).add(4) catch return error.InputLimit;
-            const room = cap.sub(self.used) catch aegis.assert.never("the line holds no more than its cap");
-            if (room.compare(.init(bytes.len)) == .lt) return error.LineTooLong;
+        const AppendError = error{ LineTooLong, AllocationLimit, OutOfMemory };
+        fn append(self: *Self, bytes: []const u8, backing: *core.Backing, arena: *core.Arena) AppendError!void {
+            const cap = @min(self.options.max_line_bytes.raw(), self.options.parse.limits.input_bytes.raw()) +| 4;
+            const room = limit.left(.fromRaw(cap), self.used) orelse aegis.assert.never("the line holds no more than its cap");
+            if (limit.exceeds(bytes.len, room)) return error.LineTooLong;
             const needed = self.used + bytes.len;
-            if (needed > self.buffer.len) {
-                const capacity = @min(cap.raw(), @max(needed, @max(@as(usize, 64), self.buffer.len *| 2)));
-                const available = limit.left(self.options.parse.limits.allocation_bytes, backing.live) orelse return error.AllocationLimit;
-                const beyond_buffer = available.sub(.fromRaw(self.buffer.len)) catch return error.AllocationLimit;
-                if (beyond_buffer.compare(.fromRaw(capacity)) == .lt) return error.AllocationLimit;
-                const next = try self.gpa.alloc(u8, capacity);
-                @memcpy(next[0..self.used], self.buffer[0..self.used]);
-                self.gpa.free(self.buffer);
-                self.buffer = next;
-                // unreachable: capacity is within what is available, which is within the limit
-                backing.limit = (limit.left(self.options.parse.limits.allocation_bytes, capacity) orelse unreachable).raw();
-            }
+            if (needed > self.buffer.len) try self.grow(needed, @min(cap, @max(needed, @max(@as(usize, 64), self.buffer.len *| 2))), backing, arena);
             @memcpy(self.buffer[self.used..][0..bytes.len], bytes);
             self.used = needed;
+        }
+        /// A line buffer of `wanted` bytes, or of what the allocation limit has
+        /// left where that is less and still `needed`.
+        fn grow(self: *Self, needed: usize, wanted: usize, backing: *core.Backing, arena: *core.Arena) AppendError!void {
+            // No record is out while a line is read: what the arena keeps from
+            // earlier ones only takes from what this line may have.
+            if (self.growth(backing) < wanted) _ = arena.reset(.free_all);
+            const capacity = @min(wanted, self.growth(backing));
+            if (capacity < needed) return error.AllocationLimit;
+            const next = try self.gpa.alloc(u8, capacity);
+            @memcpy(next[0..self.used], self.buffer[0..self.used]);
+            self.gpa.free(self.buffer);
+            self.buffer = next;
+            backing.limit = self.allocationLeft().raw();
+        }
+        /// Gives back what lines and records before now have left held, which
+        /// the allocation limit counts: a line refused for it leaves the next
+        /// one all of it.
+        fn release(self: *Self, arena: *core.Arena) void {
+            _ = arena.reset(.free_all);
+            self.gpa.free(self.buffer);
+            self.buffer = &.{};
+            self.used = 0;
+        }
+        /// What the allocation limit has left beside the arena and the line
+        /// buffer, which is held until the one after it has its bytes.
+        fn growth(self: *const Self, backing: *const core.Backing) usize {
+            const beyond_arena = limit.left(self.options.parse.limits.allocation_bytes, backing.live) orelse return 0;
+            return (limit.left(beyond_arena, self.buffer.len) orelse return 0).raw();
         }
         fn record(self: *Self, terminated: bool, backing: *const core.Backing, arena: *core.Arena) Status {
             self.number += 1;
@@ -109,6 +128,7 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
             const value = Json.parseLeaky(T, arena.allocator(), bytes, options) catch |failure| {
                 const err = if (failure == error.OutOfMemory and backing.limited) error.AllocationLimit else failure;
                 self.fault = err;
+                if (err == error.AllocationLimit) self.release(arena);
                 if (self.options.on_malformed == .skip and err != error.OutOfMemory and err != error.AllocationLimit) {
                     self.skipped += 1;
                     return .need_input;
@@ -147,9 +167,12 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
                     continue;
                 }
                 const payload = chunk[at..][0 .. part.consumed - @intFromBool(part.terminated)];
-                self.append(payload, backing) catch |err| {
-                    if (err != error.LineTooLong) return .{ .consumed = at, .status = .{ .failure = err } };
-                    self.used = 0;
+                self.append(payload, backing, arena) catch |err| {
+                    // Memory there was none of may be there at the next push. A
+                    // line past a limit is past it then too: it is refused, and
+                    // passed over to its end.
+                    if (err == error.OutOfMemory) return .{ .consumed = at, .status = .{ .failure = err } };
+                    if (err == error.AllocationLimit) self.release(arena) else self.used = 0;
                     self.discarding = true;
                     self.number += 1;
                     self.fault = err;

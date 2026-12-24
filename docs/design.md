@@ -360,7 +360,9 @@ first and is current, and otherwise held where it lies and read once `v` is know
 by `T` or by the type's `jsonlMigrate` as an older shape.
 
 `jsonl.Decoder` owns one bounded buffer and a reused caller-allocator arena,
-with one allocation cap over both, including arena backing overhead. Its push
+with one allocation cap over both, including arena backing overhead. A line the cap
+has no room for is refused as an oversize one is, once what earlier records left
+held has been given back. Its push
 API frames physical LF records. BOM acceptance is restricted to stream offset
 zero even after oversized-record recovery.
 `push` reports consumption even for errors. Oversize enters drain state and

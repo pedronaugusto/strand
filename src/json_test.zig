@@ -245,6 +245,56 @@ test "S2 push buffer and arena share the resident allocation cap" {
     try std.testing.expect(decoder.buffer.len + decoder.arena_resident_bytes <= 128);
 }
 
+/// What a decoder makes of `input`, given to it `chunk` bytes at a time and
+/// carried on after each refusal: an `R` a record read, an `A` a line past the
+/// allocation limit.
+fn pushed(comptime T: type, input: []const u8, chunk: usize, allocation_bytes: usize, out: *std.Io.Writer) !void {
+    var decoder = jsonl.Decoder(T).init(std.testing.allocator, .{ .parse = .{ .limits = .{ .allocation_bytes = .fromRaw(allocation_bytes) } } });
+    defer decoder.deinit();
+    var at: usize = 0;
+    // Every push takes bytes or ends a line, so there are fewer than this.
+    for (0..2 * input.len) |_| {
+        if (at == input.len) return;
+        const result = decoder.push(input[at..@min(input.len, at + chunk)]);
+        at += result.consumed;
+        try std.testing.expect(decoder.buffer.len + decoder.arena_resident_bytes <= allocation_bytes);
+        switch (result.status) {
+            .need_input => {},
+            .record => try out.writeByte('R'),
+            .failure => |err| if (err == error.AllocationLimit) try out.writeByte('A') else return err,
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+test "a pushed line past the allocation limit is refused once, and the next one is read" {
+    const Text = struct { text: []const u8 = "" };
+    const cases = [_]struct { input: []const u8, chunk: usize, limit: usize, made: []const u8 }{
+        // The line buffer cannot grow to the line while it holds its front.
+        .{ .input = "{\"text\":\"" ++ @as([2600]u8, @splat('x')) ++ "\"}\n{}\n", .chunk = 256, .limit = 4096, .made = "AR" },
+        // What the first record left on the arena is not in the second's way.
+        .{
+            .input = "{\"text\":\"\\n" ++ @as([1500]u8, @splat('x')) ++ "\"}\n{\"text\":\"" ++ @as([5600]u8, @splat('x')) ++ "\"}\n",
+            .chunk = 8192,
+            .limit = 8192,
+            .made = "RR",
+        },
+        // Nor is the buffer of a line whose text had no memory left.
+        .{ .input = "{\"text\":\"\\n" ++ @as([2030]u8, @splat('x')) ++ "\"}\n{\"text\":\"a\\nb\"}\n", .chunk = 4096, .limit = 2048, .made = "AR" },
+    };
+    for (cases) |case| {
+        var made: [8]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&made);
+        try pushed(Text, case.input, case.chunk, case.limit, &out);
+        try std.testing.expectEqualStrings(case.made, out.buffered());
+    }
+}
+test "a push decoder without bounds reads" {
+    const unlimited: core.Limits = .{ .input_bytes = .fromRaw(std.math.maxInt(usize)) };
+    var decoder = jsonl.Decoder(u8).init(std.testing.allocator, .{ .max_line_bytes = .fromRaw(std.math.maxInt(usize)), .parse = .{ .limits = unlimited } });
+    defer decoder.deinit();
+    try std.testing.expectEqual(@as(u8, 7), decoder.push("7\n").status.record.value);
+}
+
 test "S2 scalar and vector escape boundaries match standard ordinary JSON" {
     var text: [128]u8 = undefined;
     for (&text, 0..) |*byte, i| byte.* = @intCast(i); // safe: i is in 0..128.

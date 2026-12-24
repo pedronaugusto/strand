@@ -1002,7 +1002,8 @@ given (a union's root its arm's element), its start tag holding the namespace
 declarations the write is given (one the value declares too is refused), a record's or map's members its attributes
 (before any child: a start tag is written before its content), text and children, a
 sequence repeated elements of its key's name (a sequence in a sequence has no name to
-repeat and is refused), a union an element holding its arm's. A null optional field is
+repeat and is refused, as is one that is the arm of a union at the root, which would be
+several roots or none), a union an element holding its arm's. A null optional field is
 left out and a null anywhere else refused: XML has no null. White space beside text is
 content, so an indented element that holds text keeps every child on its line: the core
 tells the encoder whether a record or map has the `content_key` (`$text`) among its members

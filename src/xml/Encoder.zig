@@ -418,9 +418,10 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
         },
         .sequence, .tuple => switch (taken.slot) {
             // A sequence repeats its key's element; a sequence's item or the
-            // root has no name to repeat.
+            // root has no name to repeat, and a union at the root is one
+            // element, its arm's.
             .child => |element_name| {
-                if (self.top()) |f| if (f.kind == .sequence) return error.UnsupportedValue;
+                if (self.top()) |f| if (f.kind == .sequence or f.kind == .transparent) return error.UnsupportedValue;
                 try self.pushFrame(.{ .kind = .sequence, .name = element_name, .names_start = names_start });
             },
             else => return error.UnsupportedValue,

@@ -401,6 +401,23 @@ test "what XML cannot hold is refused when written" {
     try std.testing.expectEqualStrings("<&>\r", back.value.a[1]);
 }
 
+test "a union at the root is one element: an arm that is a sequence is refused there and written in an element" {
+    const Choice = union(enum) { list: []const []const u8, pair: [2]u8, one: u8 };
+    const options: xml.WriteOptions = .{ .root = "r", .declaration = false };
+    var buffer: [64]u8 = undefined;
+    for ([_]Choice{ .{ .list = &.{} }, .{ .list = &.{"a"} }, .{ .list = &.{ "a", "b" } }, .{ .pair = .{ 1, 2 } } }) |choice| {
+        var w: std.Io.Writer = .fixed(&buffer);
+        try std.testing.expectError(error.UnsupportedValue, xml.write(&w, choice, options));
+        try std.testing.expectEqualStrings("", w.buffered());
+    }
+    const one = try written(Choice{ .one = 1 }, options);
+    defer gpa.free(one);
+    try std.testing.expectEqualStrings("<one>1</one>", one);
+    const held = try written(struct { c: Choice }{ .c = .{ .list = &.{ "a", "b" } } }, options);
+    defer gpa.free(held);
+    try std.testing.expectEqualStrings("<r><c><list>a</list><list>b</list></c></r>", held);
+}
+
 test "the namespaces a write is given are declared on the root, whatever it is written from" {
     const uri = "http://www.w3.org/2003/05/soap-envelope";
     const options: xml.WriteOptions = .{ .root = "s:r", .declaration = false, .namespaces = &.{ .{ .prefix = "s", .uri = uri }, .{ .uri = "u" } } };

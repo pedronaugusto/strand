@@ -1002,9 +1002,8 @@ pub const LineReader = struct {
         return record;
     }
 
-    /// Consumes a UTF-8 byte-order mark if the stream opens with one.
-    /// Called once, before anything else is read.
-    ///
+    /// The front of a byte-order mark that turned out not to be one: bytes
+    /// already taken from `input`, which begin the first line.
     const BomPrefix = struct {
         bytes: [bom.len]u8 = undefined,
         len: usize = 0,
@@ -1014,9 +1013,11 @@ pub const LineReader = struct {
         }
     };
 
-    /// Consumes a UTF-8 byte-order mark one byte at a time. When the
-    /// opening bytes are not a mark, returns the bytes already consumed
-    /// so the caller can treat them as the start of the first line.
+    /// Consumes a UTF-8 byte-order mark if the stream opens with one. Where
+    /// `input`'s buffer or the stream is shorter than a mark, it is looked at
+    /// a byte at a time, and only a byte of a mark is taken: what is returned
+    /// is the front of one that the stream did not finish, which begins the
+    /// first line. The byte that ends a line is never among it.
     ///
     /// A stream with no byte on it yet has nothing to decide against, so
     /// the question is left open and asked again at the next read: a file
@@ -1037,19 +1038,17 @@ pub const LineReader = struct {
 
         var prefix: BomPrefix = .{};
         while (prefix.len < bom.len) {
-            const byte = self.input.takeByte() catch |err| switch (err) {
+            const byte = self.input.peekByte() catch |err| switch (err) {
                 error.EndOfStream => {
                     if (prefix.len == 0) self.bom_checked = false;
                     return prefix;
                 },
                 error.ReadFailed => return error.ReadFailed,
             };
-            prefix.bytes[prefix.len] = byte;
+            if (byte != bom[prefix.len]) return prefix;
+            self.input.toss(1);
             self.consumed += 1;
-            if (byte != bom[prefix.len]) {
-                prefix.len += 1;
-                return prefix;
-            }
+            prefix.bytes[prefix.len] = byte;
             prefix.len += 1;
         }
         prefix.len = 0;

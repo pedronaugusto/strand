@@ -75,6 +75,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A diagnostic's path goes through every element of a list, a tuple and a sequence a codec reads by its position, and through a map's value by its text key. Only an array's elements were steps of it, so a failure in a list did not say which one it was in.
 - A union with a tag and a content passes over other members beside them where unknown fields are ignored, as any record does, and names the one it refuses in the diagnostics. It refused them whatever the options said.
 - `cbor.Bignum` reads an integer that has no tag, and writes one that a CBOR integer holds as that integer: 5 is `05`, where it was `c24105`. Preferred serialization, and so the deterministic profiles, have one encoding for a number (RFC 8949 3.4.3).
+- A JSON Lines stream that begins with an empty line reads it as one where the stream, or its reader's buffer, is shorter than a byte-order mark: `jsonl.Reader` and `jsonl.Follower` said `error.ControlByte` of a file that holds only `\n`, and with a buffer of one or two bytes lost the first record.
 
 ## [0.17.1] - 2026-12-22
 

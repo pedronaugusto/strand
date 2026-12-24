@@ -1847,6 +1847,47 @@ test "a separated framing failure keeps the record start" {
     }
 }
 
+test "a stream shorter than a byte-order mark is read as the lines it holds" {
+    const cases = [_]struct { input: []const u8, lines: u64 }{
+        .{ .input = "\n", .lines = 1 },
+        .{ .input = "\n\n", .lines = 2 },
+        .{ .input = "\r\n", .lines = 1 },
+        .{ .input = " \n", .lines = 1 },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |separated| {
+        var source: std.Io.Reader = .fixed(case.input);
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{ .record_separator = separated });
+        defer reader.deinit();
+        try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+        try testing.expectEqual(case.lines, reader.lines.number);
+        try testing.expectEqual(@as(u64, 0), reader.lines.skipped);
+    };
+
+    // A buffer that a mark does not fit in makes no difference either.
+    for ([_][]const u8{ "", "\xEF\xBB\xBF" }) |mark| for ([_]usize{ 1, 2, 3 }) |room| {
+        const input = try std.mem.concat(testing.allocator, u8, &.{ mark, "\r\n{\"kind\":\"a\"}\n" });
+        defer testing.allocator.free(input);
+        var buffer: [3]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, buffer[0..room], 1);
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &chunked.interface, .{});
+        defer reader.deinit();
+        const line = (try reader.next()).?;
+        try testing.expectEqualStrings("a", line.value.kind);
+        try testing.expectEqual(@as(u64, 2), line.number);
+        try testing.expectEqual(@as(u64, mark.len + 2), line.offset);
+        try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+    };
+
+    // The front of a mark that is not finished is the first line's own.
+    var buffer: [1]u8 = undefined;
+    var chunked: fixtures.Chunked = .init("\xEF\xBB\n", &buffer, 1);
+    var lines: jsonl.LineReader = .init(testing.allocator, &chunked.interface, .{});
+    defer lines.deinit();
+    const line = (try lines.next()).?;
+    try testing.expectEqualStrings("\xEF\xBB", line.line);
+    try testing.expectEqual(@as(u64, 0), line.offset);
+}
+
 test "a separator is a decision both ends make" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();

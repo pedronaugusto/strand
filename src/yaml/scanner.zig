@@ -908,11 +908,17 @@ pub const Scanner = struct {
                 }
                 if (double and c == '\\') {
                     if (self.isBreakAt(1)) {
-                        // An escaped line break: the lines join with no space.
+                        // An escaped line break: the lines join with no space,
+                        // and each empty line after it is a line feed.
                         self.advanceAscii(1);
                         self.advanceBreak();
-                        try self.quotedLine();
-                        while (!self.eof() and isBlank(self.cur())) self.advanceAscii(1);
+                        while (true) {
+                            try self.quotedLine();
+                            while (!self.eof() and isBlank(self.cur())) self.advanceAscii(1);
+                            if (self.eof() or !self.isBreakAt(0)) break;
+                            try builder.byte('\n');
+                            self.advanceBreak();
+                        }
                         continue;
                     }
                     try self.escape(&builder);

@@ -761,6 +761,24 @@ fn quotedAsLongAsSaid(_: void, case: *shakedown.Case) !void {
     try std.testing.expectEqualStrings(value.items, try yaml.parseLeaky([]const u8, case.gpa, sink.written(), .{}));
 }
 
+test "an escaped line break joins its lines, and each empty line after it is a line feed" {
+    const cases = [_][2][]const u8{
+        .{ "\"a\\\nb\"", "ab" },
+        .{ "\"a\\\n  \\ b\"", "a b" },
+        .{ "\"a\\\n\nb\"", "a\nb" },
+        .{ "\"a\\\n\n  \n  b\"", "a\n\nb" },
+        .{ "\"a\\\r\n\r\nb\"", "a\nb" },
+        .{ "\"a\\\n\n\"", "a\n" },
+        // Not escaped, the first break is the fold.
+        .{ "\"a\n\nb\"", "a\nb" },
+    };
+    for (cases) |case| {
+        var parsed = try yaml.parse([]const u8, gpa, case[0], .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(case[1], parsed.value);
+    }
+}
+
 test "a double-quoted string is as long as it is said to be, and written in the pieces between its escapes" {
     try shakedown.check(gpa, {}, quotedAsLongAsSaid, .{ .cases = 2000 });
     const letters: [4096]u8 = @splat('a');

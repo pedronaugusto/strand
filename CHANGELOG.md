@@ -102,6 +102,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `toml.Edit.set` of a path under a value that is no table (`/a/b` of `a = 1`) is `error.PathNotFound`, as in JSONC and YAML; it was `error.SyntaxError`.
 - `yaml.Edit.set` of the root of a document with nothing written in it (`---`, `---` and a comment, `---` before `...`) puts the value on a line of its own, where it was joined to what stood there and read as other text or as none.
 - `yaml.Edit.set` of the value of a `?` with no key in a flow mapping (`{a: 1, ? }`) keeps the key empty, where it made it the text `?`.
+- YAML: each empty line after an escaped line break in a double-quoted string is a line feed, as YAML 1.2 has it: `"a\`, an empty line and `b"` read as `a b`, and one line feed was lost of more.
 
 ## [0.17.1] - 2026-12-22
 

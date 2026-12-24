@@ -214,6 +214,8 @@ pub fn Reader(comptime T: type) type {
         };
         /// `LineReader`'s errors, and `MalformedRow` for a row that is not a
         /// `T` (its error in `fault`) or a quoted field the stream ended in.
+        /// A row, or a header, there was no memory to parse is `OutOfMemory`,
+        /// and is what the next call reads.
         pub const NextError = LineReader.NextError || error{MalformedRow};
 
         lines: LineReader,
@@ -227,6 +229,8 @@ pub fn Reader(comptime T: type) type {
         /// field: the lines up to the field's end are the rest of that row.
         refused_open: bool = false,
         rows: u64 = 0,
+        /// A record there was no memory to parse, which the next call reads.
+        held: ?Record = null,
         /// What the last malformed row was refused for, and its line: an error
         /// of a codec's own is `CustomRejected`.
         fault: struct { line: u64 = 0, err: ?core.DecodeError = null } = .{},
@@ -262,6 +266,10 @@ pub fn Reader(comptime T: type) type {
         /// quoted fields, without its own line ending.
         const Record = struct { bytes: []const u8, line: u64, offset: u64 };
         fn record(self: *Self) NextError!?Record {
+            if (self.held) |held| {
+                self.held = null;
+                return held;
+            }
             while (true) {
                 const r = (try self.recordOrBlank()) orelse return null;
                 // An empty line is no row: its `\r` was all it held.
@@ -317,10 +325,11 @@ pub fn Reader(comptime T: type) type {
                     if (err == error.LineTooLong) self.header_done = true;
                     return err;
                 }) orelse return null;
-                self.header_done = true;
                 self.names = self.readNames(head.bytes) catch |err| {
+                    self.header_done = err != error.OutOfMemory;
                     return self.refused(head, err);
                 };
+                self.header_done = true;
             }
             const row = (try self.record()) orelse return null;
             const options = self.options.parse;
@@ -333,7 +342,11 @@ pub fn Reader(comptime T: type) type {
         }
 
         /// What a call ends with whose record was not read.
-        fn refused(self: *Self, from: Record, err: anytype) error{MalformedRow} {
+        fn refused(self: *Self, from: Record, err: anytype) error{ OutOfMemory, MalformedRow } {
+            if (err == error.OutOfMemory) {
+                self.held = from;
+                return error.OutOfMemory;
+            }
             self.fault = .{ .line = from.line, .err = line_mod.decodeError(err) };
             return error.MalformedRow;
         }
@@ -352,6 +365,7 @@ pub fn Reader(comptime T: type) type {
 
         /// The header's names, copied into the reader's own arena.
         fn readNames(self: *Self, bytes: []const u8) core.DecodeError![]const core.Span {
+            _ = self.header.reset(.retain_capacity);
             const options = self.options.parse;
             var c = core.Context.init(self.header.allocator(), options.limits, .owned);
             const Names = []const []const u8;

@@ -64,6 +64,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `csv.parse`, `parseOwned`, `parseLeaky` and `parseLeakySeeded` pass over a byte-order mark before the document, as `csv.Reader` does: it was part of the first column's name, so that a table Excel saved was `error.UnknownField`. Text that starts a row with one is written quoted, and reads back as it was.
 - A CSV row holds every field its type has: one left out by `omit` or `omit_if`, a field equal to its default say, was an empty field, which reads back as empty text, as a null, or not at all.
 - `csv.Reader(T)` compiles for a `T` whose codec has an error of its own: a row refused with it is `error.MalformedRow`, and `error.CustomRejected` in `fault`, as the JSON Lines readers say it.
+- `csv.Reader.next` returns `error.OutOfMemory` where there was no memory to parse a row or the header, and the next call reads it: it was `error.MalformedRow`, the row was lost, and after a header lost so every row was refused.
 
 ## [0.17.1] - 2026-12-22
 

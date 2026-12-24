@@ -192,6 +192,33 @@ test "a byte-order mark before a document is no part of it, whole and streamed" 
     try std.testing.expectEqualStrings("\u{feff}a", (try rows.next()).?.value[0]);
 }
 
+test "a row there was no memory for is not malformed, and is read by the next call" {
+    const One = struct { name: []const u8, note: []const u8 };
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = at });
+        var source: std.Io.Reader = .fixed("\"name\",note\n\"a\"\"b\",1\n\"c\"\"d\",2\n");
+        var rows: csv.Reader(One) = .init(failing.allocator(), &source, .{});
+        defer rows.deinit();
+        var refused = false;
+        for ([_][]const u8{ "a\"b", "c\"d" }) |want| {
+            const row = rows.next() catch |err| again: {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expect(!refused);
+                refused = true;
+                failing.fail_index = std.math.maxInt(usize);
+                break :again try rows.next();
+            };
+            try std.testing.expectEqualStrings(want, row.?.value.name);
+        }
+        try std.testing.expectEqual(null, try rows.next());
+        try std.testing.expectEqual(2, rows.rows);
+        if (!refused) break;
+    }
+    // The header's names and a row's text are each allocated.
+    try std.testing.expect(at >= 2);
+}
+
 test "a row a codec refuses with an error of its own is malformed, and the reader reads on" {
     const Even = struct {
         value: u8,

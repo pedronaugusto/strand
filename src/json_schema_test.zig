@@ -183,6 +183,23 @@ test "a description goes with a schema that is a word, and around one that has i
     }) |part| try testing.expect(std.mem.find(u8, text, part) != null);
 }
 
+/// A number written as its hexadecimal digits.
+const HexDigits = struct {
+    pub const strand_json_schema = "{\"type\":\"string\",\"pattern\":\"^[0-9a-f]+$\"}";
+};
+
+test "a field with a codec has the codec's schema, with its description and whatever its range" {
+    const Coded = struct {
+        id: u32,
+        size: u32,
+        pub const strand = .{ .fields = .{
+            .id = .{ .codec = HexDigits, .description = "Which one" },
+            .size = .{ .codec = HexDigits, .range = .{ .min = 1, .max = 9 } },
+        } };
+    };
+    try expectSchema(Coded, bare, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]+$\",\"description\":\"Which one\"},\"size\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]+$\"}},\"required\":[\"id\",\"size\"],\"additionalProperties\":false}");
+}
+
 /// `T` reads `document`, or refuses it, as the schema of what it reads says.
 fn agree(comptime T: type, document: []const u8, accepted: bool) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

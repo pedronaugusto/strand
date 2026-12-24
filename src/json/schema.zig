@@ -205,11 +205,15 @@ const Gen = struct {
             if (g.options.direction == .encode and f.skip_encode) continue;
             if (contains(except, f.name)) continue;
             const declared = descriptor.fieldOptions(T, name);
-            var s = if (@hasField(@TypeOf(declared), "codec"))
+            // A codec's spelling and a constant are narrower than a range of the field's own type.
+            var s: []const u8 = if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))
+            else if (constant(F, attrs)) |one|
+                one
+            else if (@hasField(@TypeOf(declared), "range"))
+                numberIn(F, declared.range)
             else
-                constant(F, attrs) orelse g.schema(F, f.value(), path ++ "." ++ name);
-            if (@hasField(@TypeOf(declared), "range")) s = numberIn(F, declared.range);
+                g.schema(F, f.value(), path ++ "." ++ name);
             if (@hasField(@TypeOf(declared), "description")) s = described(s, declared.description);
             const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{f.name} ++ f.aliases else &.{f.name};
             for (spellings) |n| p.members = p.members ++ (if (p.members.len == 0) "" else ",") ++ string(n) ++ ":" ++ s;

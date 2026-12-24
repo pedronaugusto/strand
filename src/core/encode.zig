@@ -410,12 +410,16 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const t
     };
 }
 
+/// The pointers and lists a comparison goes under when the limits allow fewer.
+const compared_depth = (ctx.Limits{}).depth;
+
 /// Structural default equality never compares padding or pointer addresses.
 /// `depth` counts the pointers and lists it is under, which a cycle goes
-/// through: nothing is written here, so the depth of the output has no part in it.
+/// through. Nothing is written here, so a limit on the depth of the output
+/// below the ordinary one does not end it.
 fn equal(comptime T: type, a: T, b: T, depth: usize, c: *ctx.Context) ctx.EncodeError!bool {
     try c.chargeWork(1);
-    if (@typeInfo(T) == .pointer and depth >= c.limits.depth) return error.DepthLimit;
+    if (@typeInfo(T) == .pointer and depth >= @max(c.limits.depth, compared_depth)) return error.DepthLimit;
     return switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => try equal(i.child, a.*, b.*, depth + 1, c),

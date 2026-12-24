@@ -702,9 +702,13 @@ test "a dynamic mapping's entries are the pairs read, with no copy" {
     var input: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer input.deinit();
     for (0..n) |i| try input.writer.print("k{d}: {d}\n", .{ i, i });
-    var typed = try yaml.parse(core.Pairs([]const u8, i64), std.testing.allocator, input.written(), .{});
+    // Growing in place charges less than moving, and depends on what lies after
+    // the block: here nothing grows in place.
+    var placed: fixtures.Placed = .{ .offset = 0 };
+    defer placed.deinit();
+    var typed = try yaml.parse(core.Pairs([]const u8, i64), placed.allocator(), input.written(), .{});
     defer typed.deinit();
-    var dynamic = try yaml.parse(yaml.Value, std.testing.allocator, input.written(), .{});
+    var dynamic = try yaml.parse(yaml.Value, placed.allocator(), input.written(), .{});
     defer dynamic.deinit();
     try std.testing.expectEqual(n, dynamic.value.mapping.len);
     // The document's own memory is the same for both.

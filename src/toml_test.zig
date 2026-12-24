@@ -564,9 +564,13 @@ test "a dynamic table's entries are the pairs read, with no copy" {
     var input: std.Io.Writer.Allocating = .init(gpa);
     defer input.deinit();
     for (0..n) |i| try input.writer.print("k{d} = {d}\n", .{ i, i });
-    var typed = try toml.parse(core.Pairs([]const u8, i64), gpa, input.written(), .{});
+    // Growing in place charges less than moving, and depends on what lies after
+    // the block: here nothing grows in place.
+    var placed: fixtures.Placed = .{ .offset = 0 };
+    defer placed.deinit();
+    var typed = try toml.parse(core.Pairs([]const u8, i64), placed.allocator(), input.written(), .{});
     defer typed.deinit();
-    var dynamic = try toml.parse(toml.Value, gpa, input.written(), .{});
+    var dynamic = try toml.parse(toml.Value, placed.allocator(), input.written(), .{});
     defer dynamic.deinit();
     try std.testing.expectEqual(n, dynamic.value.table.len);
     // The document's own memory is the same for both.

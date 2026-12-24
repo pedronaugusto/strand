@@ -65,7 +65,16 @@ const Self = @This();
 /// `deinit`.
 pub fn init(self: *Self, c: *core.Context, bytes: []const u8, root: Root, allocator: std.mem.Allocator) void {
     _ = c;
-    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = 0, .end = null, .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null };
+    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = first(root), .end = null, .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null };
+}
+/// Where the walk of a stream begins, known before the stream is read: a
+/// union tagged inside the root's mapping is read again from there.
+fn first(root: Root) u32 {
+    return switch (root) {
+        // The node every document is under.
+        .stream => 0,
+        .document => 1,
+    };
 }
 pub fn deinit(self: *Self) void {
     self.extra.deinit(self.allocator);
@@ -82,10 +91,7 @@ fn load(self: *Self, c: *core.Context) Error!*const document.Document {
     };
     const d = &self.stream.?;
     switch (self.root) {
-        .stream => {
-            self.at = 0;
-            self.end = d.nodes.items[0].end;
-        },
+        .stream => self.end = d.nodes.items[0].end,
         .document => switch (d.documents()) {
             // No document is an empty one: null.
             0 => {
@@ -93,13 +99,9 @@ fn load(self: *Self, c: *core.Context) Error!*const document.Document {
                 d.nodes.append(self.allocator, .{ .kind = .scalar, .data = .{}, .end = 2, .at = at }) catch |err| return switch (err) {
                     error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
                 };
-                self.at = 1;
                 self.end = 2;
             },
-            1 => {
-                self.at = 1;
-                self.end = d.nodes.items[1].end;
-            },
+            1 => self.end = d.nodes.items[1].end,
             else => {
                 // A second document where one is read.
                 self.failed_at = d.nodes.items[d.nodes.items[1].end].at;

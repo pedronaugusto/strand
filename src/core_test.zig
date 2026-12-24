@@ -784,6 +784,45 @@ test "S1 a refused or failed request is not charged and the totals report what w
     try std.testing.expectError(error.AllocationLimit, fresh.adopt(0, 1));
 }
 
+test "the path to a failure names every list and map it goes through" {
+    const json = @import("json.zig");
+    const Row = struct { id: u8 };
+    const Listed = struct {
+        values: []Row,
+        pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!@This() {
+            return .{ .values = try access.sequence(Row) };
+        }
+    };
+    const T = struct {
+        before: []const Row = &.{},
+        rows: []const Row = &.{},
+        pair: struct { bool, Row } = .{ true, .{ .id = 0 } },
+        named: core.Pairs([]const u8, []const Row) = .{ .items = &.{} },
+        listed: ?Listed = null,
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{
+        "{\"before\":[{\"id\":0}],\"rows\":[{\"id\":1},{\"id\":2},{\"id\":999}]}",
+        "{\"pair\":[true,{\"id\":999}]}",
+        "{\"named\":{\"x\":[{\"id\":1}],\"y\":[{\"id\":1},{\"id\":999}]}}",
+        "{\"listed\":[{\"id\":1},{\"id\":999}]}",
+    }, [_][]const []const u8{
+        &.{ "rows", "2", "id" },
+        &.{ "pair", "1", "id" },
+        &.{ "named", "y", "1", "id" },
+        &.{ "listed", "1", "id" },
+    }) |document, path| {
+        var diagnostics: core.Diagnostics = .{};
+        try std.testing.expectError(error.NumberOutOfRange, json.parseLeaky(T, arena.allocator(), document, .{ .diagnostics = &diagnostics }));
+        try std.testing.expectEqual(path.len, diagnostics.path.len);
+        for (path, diagnostics.path.frames()) |expected, step| switch (step.kind) {
+            .field => try std.testing.expectEqualStrings(expected, step.name.view()),
+            .index => try std.testing.expectEqual(try std.fmt.parseInt(usize, expected, 10), step.index),
+        };
+    }
+}
+
 test "S1 diagnostics paths and names are bounded and say when they were cut" {
     var diagnostics: core.Diagnostics = .{};
     for (0..core.Diagnostics.path_steps + 3) |n| diagnostics.index(n);

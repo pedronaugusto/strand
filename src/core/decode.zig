@@ -712,10 +712,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         };
                         if (header.len) |n| if (n != count) return error.UnexpectedType;
                         var value: T = undefined;
+                        comptime var position = 0;
                         inline for (i.field_names, i.field_attrs) |name, attrs| {
                             if (attrs.@"comptime") continue;
                             const F = @FieldType(T, name);
+                            const mark = self.enterElement(position);
                             @field(value, name) = if (try self.keptByNull(F, comptime descriptor.field(T, name).value())) try self.zero(F) else try self.readField(T, name);
+                            self.leaveElement(mark);
+                            position += 1;
                         }
                         try self.end();
                         return value;
@@ -977,16 +981,26 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 array[i.len] = sentinel;
             };
             for (&array, 0..) |*element, index| {
-                const mark: ctx.Diagnostics.Checkpoint = if (self.context.diagnostics) |d| d.checkpoint() else .none;
-                if (self.context.diagnostics) |d| d.index(index);
+                const mark = self.enterElement(index);
                 if (comptime @TypeOf(prior) == *const T) {
                     element.* = prior[index];
                     try self.readInto(i.child, .{}, element);
                 } else element.* = try self.readFresh(i.child, .{});
-                if (self.context.diagnostics) |d| d.restore(mark);
+                self.leaveElement(mark);
             }
             try self.end();
             return array;
+        }
+        /// The element at `position` is read next: the path the diagnostics keep
+        /// goes through it until `leaveElement`, which a failure never reaches.
+        inline fn enterElement(self: *Self, position: usize) ctx.Diagnostics.Checkpoint {
+            const d = self.context.diagnostics orelse return .none;
+            const mark = d.checkpoint();
+            d.index(position);
+            return mark;
+        }
+        inline fn leaveElement(self: *Self, mark: ctx.Diagnostics.Checkpoint) void {
+            if (self.context.diagnostics) |d| d.restore(mark);
         }
         /// A name the format spells apart from text where it can: an enum's.
         /// A value's text, for a type that reads its own (an aegis duration or size).
@@ -1090,11 +1104,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend, reading)!void {
             const E = @typeInfo(T).pointer.child;
             const each = comptime descriptor.element(policy, E);
-            if (comptime @TypeOf(prior) == T) if (k < prior.len) {
+            const mark = self.enterElement(k);
+            if (@TypeOf(prior) == T and k < prior.len) {
                 slot.* = prior[k];
-                return self.readInto(E, each, slot);
-            };
-            slot.* = try self.readFresh(E, each);
+                try self.readInto(E, each, slot);
+            } else slot.* = try self.readFresh(E, each);
+            self.leaveElement(mark);
         }
         /// A field read into what it holds; one with a codec of its own is
         /// read afresh.
@@ -1518,12 +1533,15 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                 if (n >= policy.max_len) return error.LengthLimit;
                 if (n >= self.cursor.context.limits.container_items) return error.ItemLimit;
                 const key = try map.key(K);
+                const mark: ctx.Diagnostics.Checkpoint = if (self.cursor.context.diagnostics) |d| d.checkpoint() else .none;
+                if (comptime K == []const u8) if (self.cursor.context.diagnostics) |d| d.field(key);
                 if (unique) if (try self.entryOf(K, V, storage[0..n], key, &index)) |entry| {
                     if (duplicates.? == .first) {
                         _ = try map.hold();
                     } else {
                         entry.value = try map.element(V);
                     }
+                    self.cursor.leaveElement(mark);
                     continue;
                 };
                 if (n == storage.len) {
@@ -1534,6 +1552,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                     storage = next;
                 }
                 storage[n] = .{ .key = key, .value = try map.element(V) };
+                self.cursor.leaveElement(mark);
                 n += 1;
             }
             try map.finish();
@@ -1859,16 +1878,30 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
             self.key_pending = false;
+            const mark = self.enterElement();
             self.count += 1;
-            return self.access.cursor.readSeed(seed);
+            const value = try self.access.cursor.readSeed(seed);
+            self.access.cursor.leaveElement(mark);
+            return value;
+        }
+        /// A sequence's or a tuple's element is a step of the path by its
+        /// position. A map's is one by its key, which whoever read it knows.
+        fn enterElement(self: *Self) ctx.Diagnostics.Checkpoint {
+            return switch (self.header.kind) {
+                .sequence, .tuple, .named_tuple => self.access.cursor.enterElement(self.count),
+                else => if (self.access.cursor.context.diagnostics) |d| d.checkpoint() else .none,
+            };
         }
         fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Value) Errors(T, Backend, reading)!T {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
             self.key_pending = false;
+            const mark = self.enterElement();
             self.count += 1;
-            return self.access.cursor.readFresh(T, field_policy);
+            const value = try self.access.cursor.readFresh(T, field_policy);
+            self.access.cursor.leaveElement(mark);
+            return value;
         }
         /// Where a member's value lies, checked and passed over, to be read
         /// later by `readHeld`: a value whose type depends on a member that

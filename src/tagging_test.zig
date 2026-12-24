@@ -312,7 +312,9 @@ test "a member beside a tag and its content is unknown, as in any record" {
         try testing.expectEqualStrings("trace", diagnostics.path.frames()[0].name.view());
         try testing.expectError(error.UnknownField, json.parseLeaky(Strict, a, line, .{ .ignore_unknown_fields = true }));
     }
-    try testing.expect(try json.parseLeaky(Counted, a, "{\"t\":\"none\",\"trace\":1}", .{ .ignore_unknown_fields = true }) == .none);
+    // An arm with nothing in it has its content too, as it is written with it.
+    try testing.expect(try json.parseLeaky(Counted, a, "{\"t\":\"none\",\"c\":{},\"trace\":1}", .{ .ignore_unknown_fields = true }) == .none);
+    try testing.expectError(error.MissingField, json.parseLeaky(Counted, a, "{\"t\":\"none\",\"trace\":1}", .{ .ignore_unknown_fields = true }));
 }
 
 test "a value under a tag of its format, before the union's, is one value" {

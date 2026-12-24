@@ -443,11 +443,13 @@ fn entriesOf(a: std.mem.Allocator, r: *const Read, container: u32) error{OutOfMe
     };
     return .{ .list = list, .nodes = nodes.items };
 }
-/// The last node under `table` written as `key = value`.
+/// The last node under `table` written as `key = value` where the table is:
+/// not inside the braces of a value under it.
 fn lastEntry(r: *const Read, table: u32) ?u32 {
+    const around = inlineAround(r, table);
     var best: ?u32 = null;
     for (r.spans.nodes.items, 0..) |s, i| {
-        if (s.entry != none and r.isUnder(@intCast(i), table) and i != table and !sectionBetween(r, @intCast(i), table)) {
+        if (s.entry != none and r.isUnder(@intCast(i), table) and i != table and inlineAround(r, @intCast(i)) == around and !sectionBetween(r, @intCast(i), table)) {
             if (best == null or s.entry > r.span(best.?).entry) best = @intCast(i);
         }
     }

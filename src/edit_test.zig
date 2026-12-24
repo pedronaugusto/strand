@@ -777,3 +777,22 @@ test "an entry after a comment that ends the only line of a list goes below it, 
     try flow.set("/l/-", @as(u8, 2));
     try std.testing.expectEqualStrings("l: [1, # one\r    2\r ]\r", flow.bytes());
 }
+
+test "TOML: a key under a dotted table takes the prefix of one written beside it, not of one inside a value" {
+    const cases = [_][2][]const u8{
+        .{ "a.b = { c = 1 }\n", "a.b = { c = 1 }\na.d = 2\n" },
+        .{ "a.b = [1, { c = 1 }]\n", "a.b = [1, { c = 1 }]\na.d = 2\n" },
+        .{ "[package]\nname = \"x\"\na.docs = { all = true } # docs\n", "[package]\nname = \"x\"\na.docs = { all = true } # docs\na.d = 2\n" },
+    };
+    for (cases, [_][]const u8{ "/a/d", "/a/d", "/package/a/d" }) |case, path| {
+        var e = try toml.Edit.init(gpa, case[0], .{});
+        defer e.deinit();
+        try e.set(path, @as(u8, 2));
+        try std.testing.expectEqualStrings(case[1], e.bytes());
+    }
+    // The table a removal leaves empty is made again so.
+    var e = try toml.Edit.init(gpa, "a.b.c = 1\na.x = { k = 1 }\n", .{});
+    defer e.deinit();
+    try e.remove("/a/b/c");
+    try std.testing.expectEqualStrings("a.x = { k = 1 }\na.b = {}\n", e.bytes());
+}

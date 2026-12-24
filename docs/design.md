@@ -975,7 +975,8 @@ attributes keyed `@name`, then its children in order, each child element keyed b
 name and a text run by `$text`. White space between child elements is formatting and is
 no member, unless the element's content is mixed; an element with no child element keeps
 its white space, which a record or a union with no name for it (`$text`) passes over
-(`formatting`), so that a container written over two lines may be empty. Children of one name group into a sequence where the type asks for one at
+(`formatting`), and which is no item of the element read as a sequence of its children,
+so that a container written over two lines may be empty. Children of one name group into a sequence where the type asks for one at
 the first of them, wherever the rest stand (Go merges non-adjacent ones too; quick-xml
 needs a feature for it), and a frame remembers the names grouped, so each is one key; asked
 for one value, a second child of the name is a second key, which the core's duplicate

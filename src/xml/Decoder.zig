@@ -11,7 +11,7 @@
 //! (XML Schema's number and boolean forms), its attributes unknown fields.
 //! The root read as a union is the arm its name names; read as a sequence,
 //! or an element read as one where it is no child of a record, it is its
-//! children in order.
+//! children in order, and white space alone in it is no child.
 //!
 //! A place in the walk is a node, so a value can be read twice (a union
 //! tagged inside its element) by walking from its place again.
@@ -422,7 +422,8 @@ fn open(self: *Self, d: *const document.Document, c: *core.Context, j: u32, requ
     const node = d.nodes.items[j];
     if (ownAttributes(d, j) and c.acceptance.reject_unknown_fields) return error.UnknownField;
     var count: usize = 0;
-    const mixed = node.mixed or !node.elements;
+    // White space alone is no item, between items or where there are none.
+    const mixed = node.mixed;
     const first = nextChild(d, j + 1 + node.attributes(), node.end, mixed);
     var k = first;
     while (k) |at| : (k = nextChild(d, d.nodes.items[at].end, node.end, mixed)) count += 1;

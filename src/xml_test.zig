@@ -390,6 +390,17 @@ test "white space alone in an element is its text to a type that has one, and no
     var held = try xml.parse(struct { list: ?List = null }, gpa, "<r><list>\n</list></r>", .{});
     defer held.deinit();
     try std.testing.expectEqual(@as(usize, 0), held.value.list.?.item.len);
+    // An element read as its children in order: the root, and a list in a list.
+    for ([_][]const u8{ "<list/>", "<list>\n</list>", "<list>\n<item>\n</item>\n</list>", "<list>a</list>" }, [_]usize{ 0, 0, 1, 1 }) |input, items| {
+        var parsed = try xml.parse([]const []const u8, gpa, input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(items, parsed.value.len);
+    }
+    var inner = try xml.parse(struct { l: []const []const u8 = &.{}, m: []const []const u32 }, gpa, "<r><l>\n</l><m>\n</m><m>\n<n>1</n>\n</m></r>", .{});
+    defer inner.deinit();
+    try std.testing.expectEqualStrings("\n", inner.value.l[0]);
+    try std.testing.expectEqual(@as(usize, 0), inner.value.m[0].len);
+    try std.testing.expectEqualSlices(u32, &.{1}, inner.value.m[1]);
     // A union tagged inside its element, the tag first or not.
     const Tagged = union(enum) {
         list: List,

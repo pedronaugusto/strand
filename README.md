@@ -674,7 +674,8 @@ declared in another encoding is read only when it is ASCII. The writer quotes an
 what XML needs, writes attributes before children (declare `@` fields first), leaves a
 null field out, and refuses a character XML cannot hold. White space between child
 elements is formatting, and read only where the element's content is mixed; white space
-that is all an element holds is its text, and nothing to a record with no `$text`.
+that is all an element holds is its text, and nothing to a record with no `$text` or to
+a list of its children.
 [examples/listing.zig](examples/listing.zig) reads a bucket listing.
 
 <!-- BEGIN GENERATED zig build docs -- xml -->

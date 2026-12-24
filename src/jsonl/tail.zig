@@ -405,7 +405,9 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// This is the whole reason to read a file backwards, so it is worth
         /// saying what it costs: one block read per block the last `n` lines
         /// span, one copy of each line, and nothing at all for the rest of
-        /// the file.
+        /// the file. Under `.skip` a line is parsed on this reader's own
+        /// memory first and again once it is kept, so that a line passed over
+        /// takes nothing in the owner, however many there are.
         pub fn last(self: *Self, gpa: Allocator, n: usize) NextError!core.Parsed([]T) {
             // Its nodes are what the owner reports it holds.
             var arena: core.Arena = .init(gpa);
@@ -415,6 +417,10 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
             try values.ensureTotalCapacity(gpa, @min(n, 1024));
             while (values.items.len < n) {
                 var raw = (try self.prevRaw()) orelse break;
+                if (self.options.on_malformed == .skip) {
+                    _ = self.arena.reset(.retain_capacity);
+                    if (try self.parseRaw(self.arena.allocator(), raw) == null) continue;
+                }
                 raw.line = try arena.allocator().dupe(u8, raw.line);
                 const value = (try self.parseRaw(arena.allocator(), raw)) orelse continue;
                 try values.append(gpa, value);

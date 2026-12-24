@@ -79,6 +79,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A separator ends a `.pretty` record that a writer did not finish, as it does a minified one: `jsonl.Reader` with `.format = .pretty` and `.record_separator = true` joined the line the next record begins on to the unfinished one, and lost that whole record too. `jsonl.LineReader.join` returns `.damaged` for the unfinished one, in either `on_malformed`.
 - A `.pretty` record that `jsonl.Writer` fails after part of it reached the destination takes no other with it: the next record begins after an empty line, which is what ends a pretty one for a reader, where a line break alone left the part open and every record after it was read as more of it.
 - `jsonl.Decoder.push` refuses a line that `limits.allocation_bytes` has no room for once, with `error.AllocationLimit`, and passes over the rest of it as it does a line past `max_line_bytes`. It consumed nothing of it, so every later push failed the same way. What earlier records left held is given back before a line is refused for it, and after. With `max_line_bytes` and `limits.input_bytes` both without bound, it reads, where every push was `error.InputLimit`.
+- `jsonl.Tail.last` under `.on_malformed = .skip` holds only the records it returns: each line passed over stayed in the result, so that looking for a few records in a long log of others held as much as the log.
 
 ## [0.17.1] - 2026-12-22
 

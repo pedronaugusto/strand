@@ -158,6 +158,32 @@ test "last(n) reads the end of the file and nothing else" {
     try testing.expectEqual(@as(usize, 10_000), all.value.len);
 }
 
+test "last(n) holds the lines it keeps and nothing of those it passes over" {
+    const kept = "{\"kind\":\"kept\\n\",\"at\":7}\n";
+    // A line that is not an `Event` only at its end, its text already on the
+    // arena by then.
+    const passed = "{\"kind\":\"" ++ shakedown.corpus.repeat("\\n", 64) ++ "\",\"at\":\"x\"}\n";
+    var held: [2]usize = undefined;
+    for (&held, [_]usize{ 0, 1000 }) |*bytes, count| {
+        var input: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer input.deinit();
+        try input.writer.writeAll(kept);
+        for (0..count) |_| try input.writer.writeAll(passed);
+        var fixture = try Fixture.init(input.written(), 64);
+        defer fixture.deinit();
+
+        var tail: Tail(Event) = try .init(testing.allocator, &fixture.reader, .{ .on_malformed = .skip });
+        defer tail.deinit();
+        var got = try tail.last(testing.allocator, 2);
+        defer got.deinit();
+        try testing.expectEqual(@as(usize, 1), got.value.len);
+        try testing.expectEqualStrings("kept\n", got.value[0].kind);
+        try testing.expectEqual(@as(u64, count), tail.skipped);
+        bytes.* = got.allocator_resident_bytes;
+    }
+    try testing.expectEqual(held[0], held[1]);
+}
+
 test "a malformed line names itself and does not cost the reader its place" {
     const input =
         \\{"kind":"first"}

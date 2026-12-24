@@ -3,7 +3,8 @@
 //! as `+`). A record's members are named by their path (`user%5Bname%5D=ada`);
 //! a sequence of values repeats its name (`tag=a&tag=b`). A null is left out,
 //! so an optional reads back through its default. A form holds no sequence
-//! of records or of sequences: writing one is `UnsupportedValue`.
+//! of records or of sequences: writing one is `UnsupportedValue`, as is a
+//! name that is empty or holds a bracket, which would be read as a path.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -189,7 +190,9 @@ pub fn key(self: *Self, name: []const u8, c: *core.Context) Error!void {
     if (self.depth == 0) return error.CustomRejected;
     const f = self.frame();
     if (f.kind != .record or f.member != null) return error.CustomRejected;
-    if (name.len == 0) return error.UnsupportedValue;
+    // A reader finds the brackets once the name is decoded, so encoding one
+    // does not keep it from being a path's.
+    if (name.len == 0 or std.mem.findAny(u8, name, "[]") != null) return error.UnsupportedValue;
     f.member = self.pathLen();
     if (self.depth == 1) return self.appendEncoded(name, c);
     @memcpy(try self.grow(3), "%5B");

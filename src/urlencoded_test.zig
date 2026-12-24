@@ -161,6 +161,22 @@ test "a form holds no sequence of records, and its root is a record" {
     try std.testing.expectError(error.UnexpectedType, form.parse([]const u8, gpa, "a=1", .{}));
 }
 
+test "a name that would be read as a path is refused, wherever it stands" {
+    const Flat = core.Pairs([]const u8, u8);
+    const names = [_][]const u8{ "a[b]", "a]", "[", "[]", "a[", "]a", "" };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    for (names) |name| {
+        const flat: Flat = .{ .items = &.{.{ .key = name, .value = 1 }} };
+        try std.testing.expectError(error.UnsupportedValue, form.write(&out.writer, flat, .{}));
+        try std.testing.expectError(error.UnsupportedValue, form.write(&out.writer, struct { user: Flat }{ .user = flat }, .{}));
+    }
+    try std.testing.expectEqualStrings("", out.written());
+    // A bracket in a value is a character like any other.
+    try form.write(&out.writer, core.Pairs([]const u8, []const u8){ .items = &.{.{ .key = "a", .value = "[b]" }} }, .{});
+    try std.testing.expectEqualStrings("a=%5Bb%5D", out.written());
+}
+
 test "a map of names to values" {
     var parsed = try form.parse(core.Pairs([]const u8, u32), gpa, "b=2&a=1", .{});
     defer parsed.deinit();

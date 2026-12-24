@@ -671,7 +671,8 @@ The encoder keeps the current path, percent-encoded, in a buffer of its own (on 
 past 4 KiB), and writes a pair for each value: `name=value`, members as
 `outer%5Binner%5D`, a sequence by repeating its name. A null, an empty sequence and a
 record of nothing write no pair and read back through their defaults; a sequence of
-records or of sequences has no spelling here and is `UnsupportedValue`. The output is
+records or of sequences has no spelling here and is `UnsupportedValue`, and neither has a
+name with a bracket in it, which percent-encoded is still a path. The output is
 exactly the WHATWG form serializer's: every byte but ASCII letters, digits and `*-._`
 percent-encoded in uppercase hex, a space as `+`.
 

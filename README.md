@@ -419,7 +419,8 @@ sequence of values. Every value is text until the type asks for a number (in
 JSON's spelling), a boolean (`true`, `false`), a name or raw bytes. A form has no
 null and no sequence of records: `write` leaves out a null, an empty sequence and
 a record of nothing, so those fields read back through their defaults, and refuses
-a sequence of records. It writes what a browser's form serializer writes, every
+a sequence of records and a map's key with a bracket in it, which would be read as
+a path. It writes what a browser's form serializer writes, every
 byte but letters, digits and `*-._` percent-encoded, brackets included.
 [examples/form.zig](examples/form.zig) reads a search query.
 

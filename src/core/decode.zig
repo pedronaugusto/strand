@@ -2041,7 +2041,9 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
         .array, .vector => .tuple,
         .@"struct" => |i| if (i.is_tuple) .tuple else .record,
         .@"enum" => .symbol,
-        .@"union" => .variant,
+        // One tagged inside its record is that record, not an arm's name and
+        // what is under it.
+        .@"union" => if (comptime @hasField(@TypeOf(descriptor.options(T)), "tag")) .record else .variant,
         else => .unknown,
     };
 }

@@ -330,6 +330,24 @@ test "a value under a tag of its format, before the union's, is one value" {
     try testing.expectEqualStrings("kind", other.items[1].value.text);
 }
 
+test "an optional union tagged inside its record is asked for as the record it is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zon = strand_module.zon;
+    for ([_][]const u8{ ".{ .type = \"result\", .ok = true }", ".{ .ok = true, .type = \"result\" }" }) |input| {
+        try testing.expect((try zon.parseLeaky(?Closed, a, input, .{})).?.result.ok);
+    }
+    const Last = struct { last: ?Closed = null, count: u8 };
+    const last = try zon.parseLeaky(Last, a, ".{ .last = .{ .type = \"assistant\", .text = \"t\" }, .count = 1 }", .{});
+    try testing.expectEqualStrings("t", last.last.?.assistant.text);
+    try testing.expect((try zon.parseLeaky(Last, a, ".{ .last = null, .count = 1 }", .{})).last == null);
+    // The root of an XML document, whose name is an arm's only where the tag is not inside.
+    for ([_][]const u8{ "<r><type>result</type><ok>true</ok></r>", "<r><ok>true</ok><type>result</type></r>" }) |input| {
+        try testing.expect((try strand_module.xml.parseLeaky(?Closed, a, input, .{})).?.result.ok);
+    }
+}
+
 test "an XML union's tag is found after elements read as a list" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

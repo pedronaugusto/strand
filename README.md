@@ -924,8 +924,9 @@ std.debug.assert(std.mem.eql(u8, jsonc.bytes(), "{\n  // points\n  \"editor.font
 [docs/design.md](docs/design.md) says how the parts are layered, what the core
 promises and what each format adds. A type declares its mapping once and every
 format reads the same declaration; a format supplies only its syntax. The core
-uses `std` and [aegis](https://github.com/pedronaugusto/aegis), which is `std`
-alone; JSON Lines adds airlock for syncs and file identity.
+uses `std`, [aegis](https://github.com/pedronaugusto/aegis), which is `std` alone,
+and xenoglyph, to fold the case of member names; JSON Lines adds airlock for syncs
+and file identity, CBOR and TOML almanac for dates.
 
 JSON is checked whole and written as a tape where it fits, then read into the
 type, so each slice is allocated once at its size. It reads the same as the

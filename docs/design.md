@@ -1202,7 +1202,7 @@ for anything else, which the event path then reads and refuses or takes, so an
 accelerator changes no outcome, only its cost. A format that checks text as UTF-8
 while it reads or writes it says so (`utf8_text`, `validates_text`), and mapping
 does not look at the bytes again. A typed record's keys are checked by mapping,
-with `seen` flags for known fields and a short list for ignored ones; the format
+with a `given` flag for each known field and the names of the ignored ones; the format
 remembers keys only where mapping cannot, in maps and skipped values.
 
 Decoders and encoders are built in place, field by field: their frames and keys

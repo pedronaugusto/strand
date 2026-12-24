@@ -230,6 +230,41 @@ test "rows written one at a time, the header first" {
     try std.testing.expectError(error.UnsupportedValue, nested.write(.{ .inner = .{ .a = 1 } }));
 }
 
+test "a row refused partway leaves nothing, whatever the destination holds back" {
+    const Pair = struct { a: u8, b: f64 };
+    const Text = struct { a: []const u8, b: []const u8 };
+    const nan = std.math.nan(f64);
+    const long: [300]u8 = @splat('x');
+    // Room for every row, for some, and for none.
+    inline for (.{ 1024, 9, 0 }) |size| {
+        var out = try std.Io.Writer.Allocating.initCapacity(gpa, size);
+        defer out.deinit();
+        var rows: csv.Writer(Pair) = .init(&out.writer, .{});
+        try std.testing.expectError(error.UnsupportedValue, rows.write(.{ .a = 1, .b = nan }));
+        try std.testing.expectEqualStrings("", out.written());
+        try rows.write(.{ .a = 2, .b = 3 });
+        try std.testing.expectError(error.UnsupportedValue, rows.write(.{ .a = 4, .b = nan }));
+        try rows.write(.{ .a = 5, .b = 6 });
+        try std.testing.expectEqualStrings("a,b\r\n2,3\r\n5,6\r\n", out.written());
+
+        // Refused after a field longer than the room there is.
+        var texts: csv.Writer(Text) = .init(&out.writer, .{ .dialect = .{ .header = false } });
+        out.clearRetainingCapacity();
+        try std.testing.expectError(error.InvalidUtf8, texts.write(.{ .a = &long, .b = "\xff" }));
+        try texts.write(.{ .a = "a,", .b = &long });
+        try std.testing.expectEqualStrings("\"a,\"," ++ long ++ "\r\n", out.written());
+    }
+    // A destination that failed within a row takes no other: there is no
+    // saying where on a line it is.
+    var small: [8]u8 = undefined;
+    var sink: std.Io.Writer = .fixed(&small);
+    var short: csv.Writer(Pair) = .init(&sink, .{});
+    try std.testing.expectError(error.WriteFailed, short.write(.{ .a = 200, .b = 0.125 }));
+    _ = sink.consumeAll();
+    try std.testing.expectError(error.WriteFailed, short.write(.{ .a = 2, .b = 3 }));
+    try std.testing.expectEqualStrings("", sink.buffered());
+}
+
 test "a row whose line would be empty is refused" {
     const Note = struct { note: ?[]const u8 };
     const Count = struct { count: ?u8 = null };

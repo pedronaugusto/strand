@@ -135,7 +135,8 @@ pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) Write
 }
 
 /// Rows of `T` written one at a time, the header before the first: for a
-/// table that is produced as it goes.
+/// table that is produced as it goes. A row refused leaves nothing in
+/// `output`, and the row after it is written as if it had not been asked for.
 pub fn Writer(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -145,20 +146,42 @@ pub fn Writer(comptime T: type) type {
         options: WriteOptions,
         /// Whether the header is still to be written.
         header_pending: bool,
+        /// `output` failed within a row. How much of it went out is not known,
+        /// so there is no line to put another on: every later row is
+        /// `error.WriteFailed`.
+        broken: bool = false,
 
         pub fn init(output: *std.Io.Writer, options: WriteOptions) Self {
             aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
             return .{ .output = output, .options = options, .header_pending = options.dialect.header and names(T).len != 0 };
         }
         /// One row, and the header first if it has not been written.
+        ///
+        /// The row is written into `output`'s free buffer first, and published
+        /// there once it is whole. One that is longer is only checked by that,
+        /// what does not fit dropped, and is then written again to `output`.
         pub fn write(self: *Self, row: T) Error!void {
+            if (self.broken) return error.WriteFailed;
+            var staged: std.Io.Writer.Discarding = .init(self.output.unusedCapacitySlice());
+            var pending = self.header_pending;
+            try self.encode(row, &staged.writer, &pending);
+            if (staged.count == 0) {
+                self.output.advance(staged.writer.end);
+                self.header_pending = pending;
+                return;
+            }
+            errdefer self.broken = true;
+            try self.encode(row, self.output, &self.header_pending);
+        }
+        /// The row into `out`, after the header where `header` says it is
+        /// pending, which it is until all of it is written.
+        fn encode(self: *const Self, row: T, out: *std.Io.Writer, header: *bool) Error!void {
             var no_scratch: [0]u8 = .{};
             var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
             var c = core.Context.init(fixed.allocator(), self.options.limits, .borrowed);
             var encoder: WireEncoder = undefined;
-            encoder.init(self.output, self.options.dialect, .row, names(T), self.header_pending);
-            // The header is written once, whether the row after it is written or refused.
-            defer self.header_pending = encoder.write_header;
+            encoder.init(out, self.options.dialect, .row, names(T), header.*);
+            defer header.* = encoder.write_header;
             try core.serialize(row, &encoder, &c);
         }
     };

@@ -699,7 +699,12 @@ the start is skipped, empty lines are passed over, and a row is held to
 `max_row_bytes`: a longer one is refused and passed over whole, its quotes counted in
 what is discarded (`oversized_count`) so that no line of its quoted field is read as a
 row. The header is the first row; each row after it is parsed on an arena kept for it
-alone. `Writer(T)` writes the header before its first row. The header's names are the
+alone. `Writer(T)` writes the header before its first row. A row goes into the
+destination's free buffer and is published whole; one that is longer is checked by the
+same pass, what does not fit dropped, and written again straight out. So a row refused
+leaves nothing, with no storage of the writer's own, and only a destination that fails
+can leave part of one: the writer then takes no more rows, since the next would go on
+in the middle of a line. The header's names are the
 struct's, as the core writes them (`core.wireNames`), so a field the core leaves out of
 a row is an empty field in its column. A document's dialect reaches its decoder inside
 the acquisition, which takes a decoder value with a `run` method for a decoder that

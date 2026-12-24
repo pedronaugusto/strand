@@ -3,6 +3,7 @@
 //! the writer writes read back as it was.
 const std = @import("std");
 const csv = @import("csv.zig");
+const core = @import("core.zig");
 const fixtures = @import("testing/fixtures.zig");
 const shakedown = @import("shakedown");
 const gen = shakedown.gen;
@@ -217,6 +218,35 @@ test "a row there was no memory for is not malformed, and is read by the next ca
     }
     // The header's names and a row's text are each allocated.
     try std.testing.expect(at >= 2);
+}
+
+test "a reader's diagnostics are of the row it refused, or of the header" {
+    const Pair = struct { name: []const u8, count: u8 };
+    var diagnostics: core.Diagnostics = .{};
+    const options: csv.Reader(Pair).Options = .{ .parse = .{ .diagnostics = &diagnostics } };
+    var source: std.Io.Reader = .fixed("name,count\na,x\nb,2\nc,300\n");
+    var rows: csv.Reader(Pair) = .init(gpa, &source, options);
+    defer rows.deinit();
+    for ([_]bool{ false, true, false }) |good| {
+        if (good) {
+            _ = try rows.next();
+            try std.testing.expectEqual(0, diagnostics.path.len);
+        } else {
+            try std.testing.expectError(error.MalformedRow, rows.next());
+            try std.testing.expectEqual(1, diagnostics.path.len);
+            try std.testing.expectEqualStrings("count", diagnostics.path.frames()[0].name.view());
+        }
+        try std.testing.expectEqualStrings("csv", diagnostics.format);
+    }
+    // What an earlier use left is not the header's.
+    var bad: std.Io.Reader = .fixed("na\"me,count\n");
+    var refused: csv.Reader(Pair) = .init(gpa, &bad, options);
+    defer refused.deinit();
+    diagnostics.format = "json";
+    diagnostics.field("other");
+    try std.testing.expectError(error.MalformedRow, refused.next());
+    try std.testing.expectEqualStrings("csv", diagnostics.format);
+    try std.testing.expect(diagnostics.path.len == 0 or !std.mem.eql(u8, "other", diagnostics.path.frames()[0].name.view()));
 }
 
 test "a row a codec refuses with an error of its own is malformed, and the reader reads on" {

@@ -332,10 +332,7 @@ pub fn Reader(comptime T: type) type {
                 self.header_done = true;
             }
             const row = (try self.record()) orelse return null;
-            const options = self.options.parse;
-            var c = core.Context.init(self.arena.allocator(), options.limits, .borrowed);
-            c.acceptance = acceptance(options);
-            c.diagnostics = options.diagnostics;
+            var c = self.context(self.arena.allocator(), .borrowed);
             const value = self.parseRow(&c, row.bytes) catch |err| return self.refused(row, err);
             self.rows += 1;
             return .{ .value = value, .number = self.rows, .line = row.line, .offset = row.offset };
@@ -349,6 +346,19 @@ pub fn Reader(comptime T: type) type {
             }
             self.fault = .{ .line = from.line, .err = line_mod.decodeError(err) };
             return error.MalformedRow;
+        }
+
+        /// One record's context. Its diagnostics say nothing of the record before.
+        fn context(self: *const Self, storage: std.mem.Allocator, ownership: core.Ownership) core.Context {
+            const options = self.options.parse;
+            if (options.diagnostics) |d| {
+                d.* = .{};
+                d.format = "csv";
+            }
+            var c = core.Context.init(storage, options.limits, ownership);
+            c.acceptance = acceptance(options);
+            c.diagnostics = options.diagnostics;
+            return c;
         }
 
         fn parseRow(self: *Self, c: *core.Context, bytes: []const u8) Decode(T).Error!T {
@@ -366,12 +376,11 @@ pub fn Reader(comptime T: type) type {
         /// The header's names, copied into the reader's own arena.
         fn readNames(self: *Self, bytes: []const u8) core.DecodeError![]const core.Span {
             _ = self.header.reset(.retain_capacity);
-            const options = self.options.parse;
-            var c = core.Context.init(self.header.allocator(), options.limits, .owned);
+            var c = self.context(self.header.allocator(), .owned);
             const Names = []const []const u8;
             var decoder: WireDecoder = undefined;
             decoder.init(&c, bytes);
-            decoder.dialect = options.dialect;
+            decoder.dialect = self.options.parse.dialect;
             decoder.dialect.header = false;
             decoder.mode = .row;
             decoder.header_read = true;

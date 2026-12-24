@@ -982,7 +982,8 @@ so that a container written over two lines may be empty. Children of one name gr
 the first of them, wherever the rest stand (Go merges non-adjacent ones too; quick-xml
 needs a feature for it), and a frame remembers the names grouped, so each is one key; asked
 for one value, a second child of the name is a second key, which the core's duplicate
-policy refuses. An element read as anything else is its text, read as the type asks (XML
+policy refuses; one passed over may come again, as nothing read it to say it was no list.
+An element read as anything else is its text, read as the type asks (XML
 Schema's `integer`, `double`, `INF` and `NaN`, `boolean`), its attributes unknown fields.
 A union is a record of one member, the child element named for its arm; the root read as
 a union, or as a map, is one entry, its name to its content, so a document's root name is

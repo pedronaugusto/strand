@@ -302,6 +302,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         first_event: bool = true,
         const Self = @This();
         const Error = ctx.DecodeError || Backend.Error;
+        /// Whether a member passed over may come again: where each item of a
+        /// sequence is a member, nothing read it to say it was no sequence.
+        const passed_again = Backend.capabilities.repeated_members;
         /// The next event, as the backend makes it. Nothing is kept: `peek` keeps
         /// it for the caller who wants to look first.
         inline fn fetch(self: *Self) Error!model.Event {
@@ -924,7 +927,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             if (self.context.diagnostics) |d| d.field(name);
                             return error.UnknownField;
                         }
-                        if (self.context.acceptance.duplicates == .reject) try ignored.add(self.context, name);
+                        if (comptime !passed_again) if (self.context.acceptance.duplicates == .reject) try ignored.add(self.context, name);
                     }
                     try self.skip();
                 }
@@ -996,7 +999,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// in it to hold them, passed over already: a name given twice is refused
         /// among them, as in any record.
         fn besideTag(self: *Self, start_at: usize, end_at: usize, tag: []const u8, before: usize) Error!void {
-            if (self.context.acceptance.duplicates != .reject) return;
+            if (passed_again or self.context.acceptance.duplicates != .reject) return;
             var backend: Replayed(Backend) = undefined;
             self.backend.replay(&backend, start_at, end_at);
             defer if (@hasDecl(Backend, "deinit")) backend.deinit();
@@ -1280,7 +1283,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         const F = i.field_types[index];
                         const f = comptime descriptor.field(T, field_name);
                         const again = given[index];
-                        if (again and duplicates == .reject) {
+                        if (again and duplicates == .reject and !(f.skip_decode and passed_again)) {
                             if (diagnostics) |d| d.field(field_name);
                             return error.DuplicateField;
                         }
@@ -1333,7 +1336,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         if (self.context.diagnostics) |d| d.field(name);
                         return error.UnknownField;
                     }
-                    if (acceptance.duplicates == .reject) try ignored.add(self.context, name);
+                    if (comptime !passed_again) if (acceptance.duplicates == .reject) try ignored.add(self.context, name);
                     try self.skip();
                 }
             }

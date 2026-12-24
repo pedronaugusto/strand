@@ -249,6 +249,30 @@ test "unknown members, a second child of one name, and refusals placed in the te
     try std.testing.expectError(error.UnknownField, xml.parse(One, gpa, "<r><a>1</a><b/></r>", .{}));
     var skipped = try xml.parse(One, gpa, "<r x=\"1\"><a>1</a><b><c/></b></r>", .{ .ignore_unknown_fields = true });
     skipped.deinit();
+    // A child passed over may be an item of a list, so it may come again:
+    // in a record, in a field never read, beside a tag and beside a content.
+    skipped = try xml.parse(One, gpa, "<r><b>1</b><a>1</a><b>2</b><b/></r>", .{ .ignore_unknown_fields = true });
+    skipped.deinit();
+    const Unread = struct {
+        a: u8,
+        b: []const u8 = "",
+        pub const strand = .{ .fields = .{ .b = .{ .skip_decode = true } } };
+    };
+    var unread = try xml.parse(Unread, gpa, "<r><b>1</b><a>1</a><b>2</b></r>", .{});
+    defer unread.deinit();
+    try std.testing.expectEqualStrings("", unread.value.b);
+    const Beside = union(enum) {
+        n: u8,
+        pub const strand = .{ .tag = "t", .content = "c" };
+    };
+    const Empty = union(enum) {
+        none,
+        pub const strand = .{ .tag = "t" };
+    };
+    inline for (.{ Beside, Empty }) |T| {
+        var passed = try xml.parse(struct { r: T }, gpa, "<d><r><b>1</b><t>" ++ @typeInfo(T).@"union".field_names[0] ++ "</t><c>1</c><b>2</b></r></d>", .{ .ignore_unknown_fields = true });
+        passed.deinit();
+    }
     try std.testing.expectError(error.DuplicateField, xml.parse(One, gpa, "<r><a>1</a><a>2</a></r>", .{}));
     try std.testing.expectError(error.UnexpectedType, xml.parse(One, gpa, "<r><a>x</a></r>", .{}));
     var d: core.Diagnostics = .{};

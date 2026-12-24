@@ -540,7 +540,9 @@ Encoding detects active-path pointer cycles within depth/work limits.
 ## Backend and custom codec contract
 
 A backend supplies `next(context, request)`, `offset` and `endInput`; Raw and tag
-routing additionally require validated span access and bounded replay. Typed
+routing additionally require validated span access and bounded replay. A replay
+starts at the place the next value has: `offset`, or `valueOffset` in a format
+whose `offset` is that of what it read last (XML's nodes). Typed
 requests provide expected shape, numeric width, exactness and borrow policy.
 They do not override wire grammar. Visits must preserve numeric information
 until checked conversion; a format unable to do that returns a named refusal.
@@ -981,7 +983,8 @@ a union, or as a map, is one entry, its name to its content, so a document's roo
 an arm and `xml.Element` reads its own name. A record does not take namespace
 declarations; a map, which takes everything an element has (`xml.Element`, `core.Pairs`),
 does. A place in the walk is a node, so a union tagged inside its element is read by
-walking from its place again. An XML value is no one span of its text (its entities are
+walking from its place again, the place being that of the node the next value is read
+from (`valueOffset`), which in a list is not the last one read. An XML value is no one span of its text (its entities are
 read in place), so there is no `xml.Raw`.
 
 `xml.Element` is a name and the entries of its content in order, keyed as a record's

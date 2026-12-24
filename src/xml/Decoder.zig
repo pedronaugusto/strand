@@ -55,10 +55,10 @@ const Frame = union(enum) {
         /// The next key, where `atEnd` has found it.
         peeked: ?u32 = null,
     },
-    /// The children of one name, from the first.
-    group: struct { name: []const u8, at: u32, end: u32, left: u32 },
-    /// An element's children in order.
-    children: struct { at: u32, end: u32, mixed: bool },
+    /// The children of one name: the next of them, while there are any left.
+    group: struct { name: []const u8, at: u32, left: u32 },
+    /// An element's children in order: the next one.
+    children: struct { at: ?u32, end: u32, mixed: bool },
     /// The root as a union's arm: its name, then itself.
     arm: struct { node: u32, step: u2 = 0 },
 };
@@ -70,9 +70,8 @@ root_name: ?[]const u8,
 allocator: std.mem.Allocator,
 doc: ?document.Document,
 owner: bool,
-/// The next node to read, and where the part walked ends.
+/// The node read last: the root, or the value a replay reads, before any is.
 at: u32,
-end: ?u32,
 frames: std.ArrayList(Frame),
 frame_buffer: [32]Frame,
 /// The names grouped into sequences in the elements open: one is a key once.
@@ -88,7 +87,7 @@ const Self = @This();
 /// The document is read onto `allocator`, charged to `c`, and given back by
 /// `deinit`.
 pub fn init(self: *Self, bytes: []const u8, options: document.Options, root_name: ?[]const u8, allocator: std.mem.Allocator) void {
-    self.* = .{ .input = bytes, .options = options, .root_name = root_name, .allocator = allocator, .doc = null, .owner = true, .at = 0, .end = null, .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
+    self.* = .{ .input = bytes, .options = options, .root_name = root_name, .allocator = allocator, .doc = null, .owner = true, .at = 0, .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
     self.frames = .initBuffer(&self.frame_buffer);
 }
 pub fn deinit(self: *Self) void {
@@ -105,18 +104,25 @@ fn load(self: *Self, c: *core.Context) Error!*const document.Document {
         self.failed_at = failed_at;
         return err;
     };
-    const d = &self.doc.?;
-    self.at = 0;
-    self.end = d.nodes.items[0].end;
-    return d;
+    return &self.doc.?;
 }
 fn oom(c: *core.Context) Error {
     return if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory;
 }
 
-/// The place in the walk.
+/// The place in the walk: the node read last.
 pub fn offset(self: *const Self) usize {
     return self.at;
+}
+/// The node the next value is read from, or the last one where none is left.
+pub fn valueOffset(self: *const Self) usize {
+    if (self.frames.items.len == 0) return self.at;
+    return switch (self.frames.items[self.frames.items.len - 1]) {
+        .element => |e| e.value orelse e.peeked orelse self.at,
+        .group => |g| if (g.left != 0) g.at else self.at,
+        .children => |ch| ch.at orelse self.at,
+        .arm => |a| a.node,
+    };
 }
 /// Where in the text a place in the walk was written.
 pub fn place(self: *const Self, at: usize) usize {
@@ -128,10 +134,9 @@ pub fn place(self: *const Self, at: usize) usize {
 pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
     @compileError("an XML value is no one span of its text (its entities are read in place): read it as a type or as xml.Element");
 }
-/// Starts `into` over the part of the walk from `from` to `to`: one value,
-/// read again.
-pub fn replay(self: *const Self, into: *Self, from: usize, to: usize) void {
-    into.* = .{ .input = self.input, .options = self.options, .root_name = null, .allocator = self.allocator, .doc = self.doc, .owner = false, .at = @intCast(from), .end = @intCast(to), .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
+/// Starts `into` at the node `from`, to read the one value there again.
+pub fn replay(self: *const Self, into: *Self, from: usize, _: usize) void {
+    into.* = .{ .input = self.input, .options = self.options, .root_name = null, .allocator = self.allocator, .doc = self.doc, .owner = false, .at = @intCast(from), .frames = .empty, .frame_buffer = undefined, .grouped = .empty, .failed_at = null };
     into.frames = .initBuffer(&into.frame_buffer);
     into.replayed = true;
 }
@@ -164,7 +169,7 @@ pub fn atEnd(self: *Self) Error!bool {
             break :blk k == null;
         },
         .group => |g| g.left == 0,
-        .children => |*ch| nextChild(d, ch.at, ch.end, ch.mixed) == null,
+        .children => |ch| ch.at == null,
         .arm => |a| a.step == 2,
     };
 }
@@ -199,24 +204,25 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
                 _ = self.frames.pop();
                 return .end;
             }
-            var j = g.at;
-            while (true) : (j = d.nodes.items[j].end) {
-                try c.chargeWork(1);
-                const node = d.nodes.items[j];
-                if (node.kind == .element and std.mem.eql(u8, d.name(node), g.name)) break;
-            }
-            g.at = d.nodes.items[j].end;
-            g.left -= 1;
+            const j = g.at;
             self.at = j;
+            try c.chargeWork(1);
+            g.left -= 1;
+            if (g.left != 0) while (true) {
+                g.at = d.nodes.items[g.at].end;
+                const node = d.nodes.items[g.at];
+                if (node.kind == .element and std.mem.eql(u8, d.name(node), g.name)) break;
+                try c.chargeWork(1);
+            };
             return self.element(d, c, j, request);
         },
         .children => |*ch| {
-            const j = nextChild(d, ch.at, ch.end, ch.mixed) orelse {
+            const j = ch.at orelse {
                 _ = self.frames.pop();
                 return .end;
             };
             const node = d.nodes.items[j];
-            ch.at = node.end;
+            ch.at = nextChild(d, node.end, ch.end, ch.mixed);
             self.at = j;
             if (node.kind == .text) return scalar(d.value(node), c, request);
             return self.element(d, c, j, request);
@@ -303,7 +309,7 @@ fn memberValue(self: *Self, d: *const document.Document, c: *core.Context, e: an
         if (other.kind == .element and std.mem.eql(u8, d.name(other), name)) count += 1;
     }
     self.grouped.append(self.allocator, j) catch return oom(c);
-    try self.push(c, .{ .group = .{ .name = name, .at = j, .end = e.end, .left = count } });
+    try self.push(c, .{ .group = .{ .name = name, .at = j, .left = count } });
     return .{ .begin = .{ .kind = .sequence, .len = count } };
 }
 
@@ -353,10 +359,11 @@ fn open(self: *Self, d: *const document.Document, c: *core.Context, j: u32, requ
     if (ownAttributes(d, j) and c.acceptance.reject_unknown_fields) return error.UnknownField;
     var count: usize = 0;
     const mixed = node.mixed or !node.elements;
-    var k = nextChild(d, j + 1 + node.attributes(), node.end, mixed);
+    const first = nextChild(d, j + 1 + node.attributes(), node.end, mixed);
+    var k = first;
     while (k) |at| : (k = nextChild(d, d.nodes.items[at].end, node.end, mixed)) count += 1;
     try c.chargeWork(count + 1);
-    try self.push(c, .{ .children = .{ .at = j + 1 + node.attributes(), .end = node.end, .mixed = mixed } });
+    try self.push(c, .{ .children = .{ .at = first, .end = node.end, .mixed = mixed } });
     return .{ .begin = .{ .kind = .sequence, .len = count } };
 }
 

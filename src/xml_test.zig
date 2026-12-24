@@ -256,6 +256,39 @@ test "unknown members, a second child of one name, and refusals placed in the te
     try std.testing.expectEqual(@as(usize, 2), d.line);
 }
 
+test "each union of a list tagged inside its element is read from its own element, wherever the tag is" {
+    const Tagged = struct {
+        fn by(comptime tag_name: []const u8, comptime member: []const u8) type {
+            const X = if (std.mem.eql(u8, member, "@b")) struct { @"@b": u32 = 0 } else struct { b: u32 = 0 };
+            return union(enum) {
+                x: X,
+                y: X,
+                pub const strand = .{ .tag = tag_name };
+            };
+        }
+    };
+    const Attributes = Tagged.by("@kind", "@b");
+    const Children = Tagged.by("kind", "b");
+    var parsed = try xml.parse(struct { i: []const Attributes }, gpa, "<r><i b=\"1\" kind=\"x\"/><i b=\"2\" kind=\"y\"/><j/><i b=\"3\" kind=\"x\"/></r>", .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualDeep(&[_]Attributes{ .{ .x = .{ .@"@b" = 1 } }, .{ .y = .{ .@"@b" = 2 } }, .{ .x = .{ .@"@b" = 3 } } }, parsed.value.i);
+    // The items a root element holds, and the items of a list in a list.
+    for ([_][]const u8{ "<r><i><b>1</b><kind>x</kind></i><i><b>2</b><kind>y</kind></i></r>", "<r>\n<i>\n<b>1</b><kind>x</kind></i>\n<i><b>2</b><kind>y</kind></i>\n</r>" }) |input| {
+        var list = try xml.parse([]const Children, gpa, input, .{});
+        defer list.deinit();
+        try std.testing.expectEqualDeep(&[_]Children{ .{ .x = .{ .b = 1 } }, .{ .y = .{ .b = 2 } } }, list.value);
+    }
+    var nested = try xml.parse(struct { l: []const []const Children }, gpa, "<r><l><i><b>1</b><kind>x</kind></i></l><l><i><b>2</b><kind>y</kind></i><i><b>3</b><kind>y</kind></i></l></r>", .{});
+    defer nested.deinit();
+    try std.testing.expectEqual(@as(u32, 1), nested.value.l[0][0].x.b);
+    try std.testing.expectEqual(@as(u32, 2), nested.value.l[1][0].y.b);
+    try std.testing.expectEqual(@as(u32, 3), nested.value.l[1][1].y.b);
+    // What is refused is placed at the item it is in.
+    var d: core.Diagnostics = .{};
+    try std.testing.expectError(error.UnexpectedType, xml.parse(struct { i: []const u32 }, gpa, "<r><i>1</i>\n<i>2</i>\n<i>x</i>\n</r>", .{ .diagnostics = &d }));
+    try std.testing.expectEqual(@as(usize, 3), d.line);
+}
+
 test "what XML cannot hold is refused when written" {
     const T = struct { a: []const u8 };
     var buffer: [64]u8 = undefined;

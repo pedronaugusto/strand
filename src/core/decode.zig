@@ -275,6 +275,13 @@ fn indexed(comptime V: type, names: *key_index.Names(V), c: *ctx.Context, name: 
 /// Where a value lies in the input, to be replayed.
 const Region = struct { start: usize, end: usize };
 
+/// Where in `backend` the next value begins, which a replay of it starts at. A
+/// format whose place is that of what it read last says it apart, as
+/// `valueOffset`.
+inline fn nextValue(backend: anytype) usize {
+    return if (comptime @hasDecl(@TypeOf(backend.*), "valueOffset")) backend.valueOffset() else backend.offset();
+}
+
 /// What a backend's `replay` starts: itself, or what a wrapper wraps.
 fn Replayed(comptime Backend: type) type {
     return if (@hasDecl(Backend, "Replayed")) Backend.Replayed else Backend;
@@ -298,7 +305,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// The next event, as the backend makes it. Nothing is kept: `peek` keeps
         /// it for the caller who wants to look first.
         inline fn fetch(self: *Self) Error!model.Event {
-            if (self.context.diagnostics) |d| d.offset = self.backend.offset();
+            if (self.context.diagnostics) |d| d.offset = nextValue(self.backend);
             const event = self.backend.next(self.context, self.request) catch |err| {
                 if (self.context.diagnostics) |d| d.offset = self.backend.offset();
                 return err;
@@ -311,10 +318,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         fn peek(self: *Self) Error!model.Event {
             if (self.pending == null) {
-                self.pending_start = self.backend.offset();
+                self.pending_start = nextValue(self.backend);
                 self.pending = try self.fetch();
             }
             return self.pending.?;
+        }
+        /// Where the next value begins.
+        fn valueStart(self: *const Self) usize {
+            return if (self.pending != null) self.pending_start else nextValue(self.backend);
         }
         /// Whether the container being read has no more members. A format that can
         /// tell without producing the next member's event says so, so that the
@@ -855,7 +866,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// payload. This supports content-before-tag without an unbounded DOM.
         fn tagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const opt = comptime descriptor.options(T);
-            const record_start = if (self.pending != null) self.pending_start else self.backend.offset();
+            const record_start = self.valueStart();
             const header = try self.start(.record);
             var entered = true;
             defer if (entered) self.context.leave();
@@ -893,7 +904,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     tag = if (span.lifetime == .transient) try self.context.retain(span.bytes, .transient, .copy) else span.bytes;
                 } else if (@hasField(@TypeOf(opt), "content") and try self.equals(name, opt.content)) {
                     if (payload != null) return error.DuplicateField;
-                    const payload_start = self.backend.offset();
+                    const payload_start = self.valueStart();
                     try self.skip();
                     payload = .{ .start = payload_start, .end = self.backend.offset() };
                 } else {
@@ -1604,7 +1615,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             if (Backend.Format != Brand) @compileError("raw format brand does not match the backend");
             if (self.used) return error.CustomRejected;
             self.used = true;
-            const start = if (self.cursor.pending != null) self.cursor.pending_start else self.cursor.backend.offset();
+            const start = self.cursor.valueStart();
             if (!self.cursor.context.replaying) self.cursor.context.items -= 1;
             try self.cursor.skip();
             const span = self.cursor.backend.raw(start, self.cursor.backend.offset());
@@ -1780,6 +1791,9 @@ fn Filtered(comptime Backend: type) type {
         pub fn offset(self: *const Self) usize {
             return if (self.held != null) self.held_at else self.backend.offset();
         }
+        pub fn valueOffset(self: *const Self) usize {
+            return if (self.held != null) self.held_at else nextValue(self.backend);
+        }
         pub fn endInput(self: *Self, c: *ctx.Context) Error!void {
             try self.backend.endInput(c);
         }
@@ -1801,7 +1815,7 @@ fn Filtered(comptime Backend: type) type {
         fn passTag(self: *Self) (ctx.DecodeError || Error)!void {
             if (self.level != 1 or !self.key_turn or self.dropped or self.held != null) return;
             if (by_place and self.member != self.before) return;
-            self.held_at = self.backend.offset();
+            self.held_at = nextValue(self.backend);
             const key = try self.backend.next(self.context, .{ .expected = .text });
             if (!by_place) {
                 if (key == .text) try self.context.chargeWork(@min(key.text.bytes.len, self.tag.len));
@@ -1926,7 +1940,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
             self.key_pending = false;
             self.count += 1;
             const cursor = self.access.cursor;
-            const start = if (cursor.pending != null) cursor.pending_start else cursor.backend.offset();
+            const start = cursor.valueStart();
             try cursor.skip();
             return .{ .start = start, .end = cursor.backend.offset() };
         }

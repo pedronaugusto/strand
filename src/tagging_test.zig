@@ -404,13 +404,19 @@ test "a slice in an arm is allocated once, as it is in a plain record" {
     }
     // A map's entries too: the members its record holds but the tag.
     out.clearRetainingCapacity();
+    try out.writer.writeAll("{\"k0\":0");
+    for (1..n) |i| try out.writer.print(",\"k{d}\":{d}", .{ i, i });
+    try out.writer.writeAll("}");
+    var alone = try json.parse(Counted, testing.allocator, out.written(), .{});
+    defer alone.deinit();
+    out.clearRetainingCapacity();
     try out.writer.writeAll("{\"type\":\"map\"");
     for (0..n) |i| try out.writer.print(",\"k{d}\":{d}", .{ i, i });
     try out.writer.writeAll("}");
     var parsed = try json.parse(Map, testing.allocator, out.written(), .{});
     defer parsed.deinit();
     try testing.expectEqual(n, parsed.value.map.items.len);
-    try testing.expectEqual(n * @sizeOf(strand_module.core.Pair([]const u8, u32)), parsed.retained_bytes);
+    try testing.expectEqual(alone.retained_bytes, parsed.retained_bytes);
 }
 
 test "a union tagged inside its object inside other values" {

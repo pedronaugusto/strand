@@ -285,8 +285,9 @@ fn decimalDigits(buffer: []u8, stop: usize, number: u64) usize {
     return at;
 }
 pub fn floating(self: *Self, value: anytype, c: *core.Context) Error!void {
-    var buffer: [5200]u8 = undefined;
-    const spelling = if (std.math.isNan(value)) "nan" else if (std.math.isPositiveInf(value)) "inf" else if (std.math.isNegativeInf(value)) "-inf" else if (std.math.isNegativeZero(value)) "-0.0" else std.mem.print(&buffer, "{d}", .{value}) catch return error.NumberOutOfRange;
+    // The decimals of any float: printing has room for an `f64`'s alone.
+    var buffer: [std.fmt.float.bufferSize(.decimal, f128)]u8 = undefined;
+    const spelling = if (std.math.isNan(value)) "nan" else if (std.math.isPositiveInf(value)) "inf" else if (std.math.isNegativeInf(value)) "-inf" else if (std.math.isNegativeZero(value)) "-0.0" else std.fmt.float.render(&buffer, value, .{ .mode = .decimal }) catch return error.NumberOutOfRange;
     if (limit.exceeds(spelling.len, c.limits.numeric_bytes)) return error.LengthLimit;
     try self.before(c);
     try self.put(spelling, c);

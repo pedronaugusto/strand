@@ -120,3 +120,18 @@ test "every format of strand is held to the shape" {
         try testing.expect(among(name, &others) or among(name, &entry_names));
     }
 }
+
+test "a float is written in all its digits, however many" {
+    const Row = struct { x: f128 };
+    const row: Row = .{ .x = 1e4000 };
+    const digits: []const u8 = "1" ++ &@as([4000]u8, @splat('0'));
+    inline for (.{ strand.zon, strand.csv, strand.ini, strand.dotenv, strand.urlencoded }, .{ "zon", "csv", "ini", "dotenv", "urlencoded" }) |format, name| {
+        errdefer std.debug.print("in {s}\n", .{name});
+        var options: format.WriteOptions = .{ .limits = .{ .numeric_bytes = .literal("8KiB") } };
+        if (@hasField(format.WriteOptions, "gpa")) options.gpa = testing.allocator;
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        if (format == strand.csv) try format.write(&out.writer, @as([]const Row, &.{row}), options) else try format.write(&out.writer, row, options);
+        try testing.expect(std.mem.find(u8, out.written(), digits) != null);
+    }
+}

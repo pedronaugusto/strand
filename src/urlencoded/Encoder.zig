@@ -156,8 +156,9 @@ pub fn integer(self: *Self, value: anytype, c: *core.Context) Error!void {
 }
 pub fn floating(self: *Self, value: anytype, c: *core.Context) Error!void {
     if (!std.math.isFinite(value)) return error.UnsupportedValue;
-    var buffer: [5200]u8 = undefined;
-    const spelling = std.mem.print(&buffer, "{d}", .{value}) catch return error.NumberOutOfRange;
+    // The decimals of any float: printing has room for an `f64`'s alone.
+    var buffer: [std.fmt.float.bufferSize(.decimal, f128)]u8 = undefined;
+    const spelling = std.fmt.float.render(&buffer, value, .{ .mode = .decimal }) catch return error.NumberOutOfRange;
     if (limit.exceeds(spelling.len, c.limits.numeric_bytes)) return error.LengthLimit;
     try self.pair(spelling, false, c);
 }

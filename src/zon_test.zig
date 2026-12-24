@@ -538,6 +538,45 @@ test "strand differs from std.zon here, and says so" {
     try testing.expectEqual(core.Support.unsupported, core.describe(core.NamedUnit("n"), zon.capabilities).support);
 }
 
+test "a float with underscores is the float of its digits, however std reads it" {
+    for ([_][2][]const u8{
+        .{ "0.0_05e94", "0.005e94" },
+        .{ "1.0_05e94", "1.005e94" },
+        .{ "-1.0_05e94", "-1.005e94" },
+        .{ "1_0.0_5e-3_0_0", "10.05e-300" },
+        .{ "0x1_0.8p1_0", "0x10.8p10" },
+        .{ "1.0_05e1_4", "1.005e14" },
+    }) |case| {
+        inline for (.{ f32, f64, f80, f128 }) |T| {
+            // An f32 holds no e94.
+            if (T != f32 or !std.mem.endsWith(u8, case[0], "e94")) {
+                var with = try zon.parse(T, testing.allocator, case[0], .{});
+                defer with.deinit();
+                var without = try zon.parse(T, testing.allocator, case[1], .{});
+                defer without.deinit();
+                try testing.expectEqual(without.value, with.value);
+            }
+        }
+    }
+    // One past what is held on the stack is read the same.
+    var spelled: [3001]u8 = @splat('0');
+    for (spelled[2..], 2..) |*byte, i| if (i % 2 == 1) {
+        byte.* = '_';
+    };
+    spelled[1] = '.';
+    spelled[3000] = '5';
+    var digits: std.ArrayList(u8) = .empty;
+    defer digits.deinit(testing.allocator);
+    for (&spelled) |byte| if (byte != '_') try digits.append(testing.allocator, byte);
+    const wide: zon.ParseOptions = .{ .limits = .{ .numeric_bytes = .literal("4KiB") } };
+    var with = try zon.parse(f128, testing.allocator, &spelled, wide);
+    defer with.deinit();
+    var without = try zon.parse(f128, testing.allocator, digits.items, wide);
+    defer without.deinit();
+    try testing.expect(without.value != 0);
+    try testing.expectEqual(without.value, with.value);
+}
+
 test "ZON takes the shared policy: names, aliases, defaults, unknown fields, bytes, scalars" {
     const Config = struct {
         id: u32,

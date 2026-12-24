@@ -150,14 +150,33 @@ pub fn floating(comptime T: type, spelling: []const u8, exact: bool, c: *core.Co
     if (body.len == 0 or !std.ascii.isDigit(body[0])) return error.SyntaxError;
     const kind = literal.parseNumberLiteral(body);
     if (negative and kind == .int and kind.int == 0) return error.SyntaxError;
+    // std's float reader overflows on some literals with an underscore (`0.0_05e94`) and
+    // misreads others (`1.0_05e94` as 1.00e94), so it is given the digits alone.
+    var buffer: [1024]u8 = undefined;
+    var room: std.heap.BufferFirstAllocator = .init(&buffer, c.allocator());
+    const plain = if (kind == .float) try withoutUnderscores(room.allocator(), body, c) else body;
+    defer if (plain.ptr != body.ptr) room.allocator().free(plain);
     const value: T = switch (kind) {
         .failure => return error.SyntaxError,
-        .float => std.fmt.parseFloat(T, body) catch return error.SyntaxError,
+        .float => std.fmt.parseFloat(T, plain) catch return error.SyntaxError,
         .int, .big_int => try wholeAsFloat(T, kind, body),
     };
     if (!std.math.isFinite(value)) return error.NumberOutOfRange;
-    if (exact and !try isExact(T, value, kind, body)) return error.InexactNumber;
+    if (exact and !try isExact(T, value, kind, plain)) return error.InexactNumber;
     return if (negative) -value else value;
+}
+
+/// `body` without its `_`s: itself where it has none.
+fn withoutUnderscores(allocator: std.mem.Allocator, body: []const u8, c: *const core.Context) core.DecodeError![]const u8 {
+    const count = std.mem.countScalar(u8, body, '_');
+    if (count == 0) return body;
+    const out = allocator.alloc(u8, body.len - count) catch return if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory;
+    var at: usize = 0;
+    for (body) |byte| if (byte != '_') {
+        out[at] = byte;
+        at += 1;
+    };
+    return out;
 }
 
 fn wholeAsFloat(comptime T: type, kind: literal.Result, body: []const u8) core.DecodeError!T {

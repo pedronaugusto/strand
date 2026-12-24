@@ -305,9 +305,7 @@ const shared = struct {
     /// It is an ordinary struct of integers, so a caller keeping one
     /// between runs can write it with this package and read it back with
     /// it — a registry of checkpoints is a JSON Lines file like any
-    /// other. A checkpoint in the old inode/volume shape is refused by
-    /// `json.parse` with `error.UnknownField`. Start a new follower from
-    /// the beginning, or seek to a position the caller chooses.
+    /// other.
     pub const Checkpoint = struct {
         /// What the file being read is, under `Options.identity`. A
         /// checkpoint taken under one identity and resumed under another

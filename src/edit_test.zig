@@ -877,3 +877,18 @@ test "TOML: a key under a value that is no table is a path to nothing" {
     defer e.deinit();
     for ([_][]const u8{ "/a/b", "/b/b", "/c/b", "/c/0/b" }) |path| try std.testing.expectError(error.PathNotFound, e.set(path, @as(u8, 2)));
 }
+
+test "YAML: the root of a document with nothing written in it is set on a line of its own" {
+    const cases = [_][2][]const u8{
+        .{ "---", "---\n5\n" },
+        .{ "---\n...\n", "---\n5\n...\n" },
+        .{ "---\n# note", "---\n# note\n5\n" },
+        .{ "--- # note\n", "--- # note\n5\n" },
+    };
+    for (cases) |case| {
+        var e = try yaml.Edit.init(gpa, case[0], .{});
+        defer e.deinit();
+        try e.set("", @as(u8, 5));
+        try std.testing.expectEqualStrings(case[1], e.bytes());
+    }
+}

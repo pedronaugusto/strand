@@ -764,3 +764,25 @@ test "containers nested 128 deep are held inline, past which a write needs an al
     try json.write(&sink.writer, levels[128], .{ .limits = limits, .gpa = testing.allocator });
     try testing.expectEqual(2 * 129, sink.written().len);
 }
+
+test "a float of a std.json.Value is written as an f64 is, at any size" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "1e200", "-1e200", "1e-200", "5e-324", "1.7976931348623157e308", "0.5", "1.5e21" }) |spelling| {
+        var read = try json.parseStdValue(std.testing.allocator, spelling, .{});
+        defer read.deinit();
+        var dynamic: std.Io.Writer.Allocating = .init(a);
+        try json.write(&dynamic.writer, read.value, .{});
+        var typed: std.Io.Writer.Allocating = .init(a);
+        try json.write(&typed.writer, try std.fmt.parseFloat(f64, spelling), .{});
+        try std.testing.expectEqualStrings(typed.written(), dynamic.written());
+    }
+    // Not finite, it is refused in JSON and written in JSON5.
+    var buffer: [16]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    const infinite: std.json.Value = .{ .float = -std.math.inf(f64) };
+    try std.testing.expectError(error.UnsupportedValue, json.write(&out, infinite, .{}));
+    try json.json5.write(&out, infinite, .{});
+    try std.testing.expectEqualStrings("-Infinity", out.buffered());
+}

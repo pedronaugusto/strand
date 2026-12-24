@@ -90,12 +90,9 @@ pub fn write(value: std.json.Value, out: anytype, c: *core.Context) (core.Encode
         .bool => |v| try out.boolean(v, c),
         .integer => |v| try out.integer(v, c),
         .float => |v| {
-            if (!std.math.isFinite(v)) return error.UnsupportedValue;
-            var buffer: [128]u8 = undefined;
-            const spelling = std.mem.print(&buffer, "{}", .{v}) catch return error.NumberOutOfRange;
-            if (limit.exceeds(spelling.len, c.limits.numeric_bytes)) return error.LengthLimit;
-            try c.chargeWork(spelling.len);
-            try out.raw(spelling, c);
+            // As the core writes an `f64`.
+            if (!@TypeOf(out.*).capabilities.nonfinite_floats and !std.math.isFinite(v)) return error.UnsupportedValue;
+            try out.floating(v, c);
         },
         .number_string => unreachable, // unreachable: written above.
         .string => |v| {

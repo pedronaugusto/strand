@@ -50,16 +50,51 @@ pub fn of(comptime T: type, comptime options: Options) []const u8 {
             defs = defs ++ string(defName(recursive, i)) ++ ":" ++ g.body(R, "", .{});
         }
         if (defs.len != 0) body = merge(body, "\"$defs\":{" ++ defs ++ "}");
-        if (options.dialect) body = merge("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"}", body[1 .. body.len - 1]);
+        if (options.dialect) body = merge("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"}", inside(body));
         return body;
     }
 }
 
-/// `{...}` with `members` (one or more `"key":value`) added before its end.
-fn merge(comptime object: []const u8, comptime members: []const u8) []const u8 {
-    if (members.len == 0) return object;
-    if (object.len == 2) return "{" ++ members ++ "}";
-    return object[0 .. object.len - 1] ++ "," ++ members ++ "}";
+/// A schema with `members` (none, or one or more `"key":value`) added after its own.
+fn merge(comptime s: []const u8, comptime members: []const u8) []const u8 {
+    const own = inside(s);
+    return "{" ++ own ++ (if (own.len == 0 or members.len == 0) "" else ",") ++ members ++ "}";
+}
+const white = " \t\r\n";
+/// The members of a schema, between its braces. `true` is an object with none
+/// and `false` what is `not` that, as JSON Schema defines the two.
+fn inside(comptime s: []const u8) []const u8 {
+    const whole = std.mem.trim(u8, s, white);
+    if (std.mem.eql(u8, whole, "true")) return "";
+    if (std.mem.eql(u8, whole, "false")) return "\"not\":{}";
+    return std.mem.trim(u8, whole[1 .. whole.len - 1], white);
+}
+/// A schema with a field's description: beside its own members, or, where the
+/// type has a description already, around them, since an object has one of a name.
+fn described(comptime s: []const u8, comptime words: []const u8) []const u8 {
+    const member = "\"description\":" ++ string(words);
+    if (!names(inside(s), "description")) return merge(s, member);
+    return "{" ++ member ++ ",\"allOf\":[" ++ s ++ "]}";
+}
+/// Whether one of `members`, not one inside another's value, is named `name`.
+fn names(comptime members: []const u8, comptime name: []const u8) bool {
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < members.len) : (i += 1) switch (members[i]) {
+        '{', '[' => depth += 1,
+        '}', ']' => depth -= 1,
+        '"' => {
+            const start = i + 1;
+            i = start;
+            while (members[i] != '"') : (i += 1) if (members[i] == '\\') {
+                i += 1;
+            };
+            const rest = std.mem.trimStart(u8, members[i + 1 ..], white);
+            if (depth == 0 and rest.len != 0 and rest[0] == ':' and std.mem.eql(u8, members[start..i], name)) return true;
+        },
+        else => {},
+    };
+    return false;
 }
 
 const Gen = struct {
@@ -96,15 +131,15 @@ const Gen = struct {
             .void => "{\"type\":\"object\",\"maxProperties\":0}",
             .null => "{\"type\":\"null\"}",
             .@"enum" => |i| blk: {
-                var names: []const u8 = "";
+                var spellings: []const u8 = "";
                 for (i.field_names) |name| {
                     const v = descriptor.variant(T, name);
-                    names = names ++ (if (names.len == 0) "" else ",") ++ string(v.name);
+                    spellings = spellings ++ (if (spellings.len == 0) "" else ",") ++ string(v.name);
                     if (g.options.direction == .decode) for (v.aliases) |a| {
-                        names = names ++ "," ++ string(a);
+                        spellings = spellings ++ "," ++ string(a);
                     };
                 }
-                break :blk "{\"type\":\"string\",\"enum\":[" ++ names ++ "]}";
+                break :blk "{\"type\":\"string\",\"enum\":[" ++ spellings ++ "]}";
             },
             .optional => |i| nullable(g.schema(i.child, policy, path)),
             .pointer => |i| switch (i.size) {
@@ -175,15 +210,15 @@ const Gen = struct {
             else
                 g.schema(F, f.value(), path ++ "." ++ name);
             if (@hasField(@TypeOf(declared), "range")) s = numberIn(F, declared.range);
-            if (@hasField(@TypeOf(declared), "description")) s = merge(s, "\"description\":" ++ string(declared.description));
-            const names: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{f.name} ++ f.aliases else &.{f.name};
-            for (names) |n| p.members = p.members ++ (if (p.members.len == 0) "" else ",") ++ string(n) ++ ":" ++ s;
+            if (@hasField(@TypeOf(declared), "description")) s = described(s, declared.description);
+            const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{f.name} ++ f.aliases else &.{f.name};
+            for (spellings) |n| p.members = p.members ++ (if (p.members.len == 0) "" else ",") ++ string(n) ++ ":" ++ s;
             if (g.required(T, name, F, f)) {
-                if (names.len == 1) {
+                if (spellings.len == 1) {
                     p.required = p.required ++ (if (p.required.len == 0) "" else ",") ++ string(f.name);
                 } else {
                     var alternatives: []const u8 = "";
-                    for (names) |n| alternatives = alternatives ++ (if (alternatives.len == 0) "" else ",") ++ "{\"required\":[" ++ string(n) ++ "]}";
+                    for (spellings) |n| alternatives = alternatives ++ (if (alternatives.len == 0) "" else ",") ++ "{\"required\":[" ++ string(n) ++ "]}";
                     p.any_of = p.any_of ++ (if (p.any_of.len == 0) "" else ",") ++ "{\"anyOf\":[" ++ alternatives ++ "]}";
                 }
             }
@@ -210,8 +245,8 @@ const Gen = struct {
         for (i.field_names, i.field_types) |name, F| {
             const v = descriptor.variant(T, name);
             const here = path ++ "." ++ name;
-            const names: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{v.name} ++ v.aliases else &.{v.name};
-            const tag = if (names.len == 1) "{\"const\":" ++ string(v.name) ++ "}" else "{\"enum\":[" ++ list(names) ++ "]}";
+            const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{v.name} ++ v.aliases else &.{v.name};
+            const tag = if (spellings.len == 1) "{\"const\":" ++ string(v.name) ++ "}" else "{\"enum\":[" ++ list(spellings) ++ "]}";
             const arm = if (@hasField(@TypeOf(opt), "other") and std.mem.eql(u8, name, opt.other))
                 // The catch-all: any tag the others do not name, kept as it came.
                 (if (@hasField(@TypeOf(opt), "tag")) "{\"type\":\"object\",\"required\":[" ++ string(opt.tag) ++ "]}" else "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1}")
@@ -229,7 +264,7 @@ const Gen = struct {
                 break :internal out ++ "}";
             } else external: {
                 var out: []const u8 = "";
-                for (names) |n| out = out ++ (if (out.len == 0) "" else ",") ++ "{\"type\":\"object\",\"properties\":{" ++ string(n) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(n) ++ "],\"additionalProperties\":false}";
+                for (spellings) |n| out = out ++ (if (out.len == 0) "" else ",") ++ "{\"type\":\"object\",\"properties\":{" ++ string(n) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(n) ++ "],\"additionalProperties\":false}";
                 break :external out;
             };
             arms = arms ++ (if (arms.len == 0) "" else ",") ++ arm;
@@ -244,14 +279,14 @@ fn description(comptime opt: anytype) ?[]const u8 {
     return if (@hasField(@TypeOf(opt), "description")) opt.description else null;
 }
 
-fn contains(comptime names: []const []const u8, comptime name: []const u8) bool {
-    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+fn contains(comptime items: []const []const u8, comptime name: []const u8) bool {
+    for (items) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
 
-fn list(comptime names: []const []const u8) []const u8 {
+fn list(comptime items: []const []const u8) []const u8 {
     var out: []const u8 = "";
-    for (names) |n| out = out ++ (if (out.len == 0) "" else ",") ++ string(n);
+    for (items) |n| out = out ++ (if (out.len == 0) "" else ",") ++ string(n);
     return out;
 }
 
@@ -277,7 +312,7 @@ fn nullable(comptime s: []const u8) []const u8 {
         if (std.mem.eql(u8, s[end + 1 ..], "}") and !std.mem.eql(u8, s[prefix.len..end], "null"))
             return "{\"type\":[\"" ++ s[prefix.len..end] ++ "\",\"null\"]}";
     }
-    if (std.mem.eql(u8, s, "true")) return s;
+    if (inside(s).len == 0) return s;
     return "{\"anyOf\":[" ++ s ++ ",{\"type\":\"null\"}]}";
 }
 

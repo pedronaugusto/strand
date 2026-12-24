@@ -129,10 +129,39 @@ test "aegis scalars as what they hold; Raw and Value admit anything" {
 }
 
 test "the derived schema is JSON" {
-    inline for (.{ Search, Renamed, Shape, Tagged, Adjacent, Tree, Forest, Limits }) |T| {
+    inline for (.{ Search, Renamed, Shape, Tagged, Adjacent, Tree, Forest, Limits, Call, json.Raw, json.Value, ?json.Raw, Nothing }) |T| {
         var parsed = try json.parse(json.Value, testing.allocator, comptime schema.of(T, .{}), .{});
         defer parsed.deinit();
     }
+}
+
+/// Fields with descriptions, of types whose schemas are no object or say their own.
+const Call = struct {
+    args: json.Raw,
+    meta: ?json.Value = null,
+    search: Search,
+    never: Nothing = .{},
+    pub const strand = .{ .fields = .{
+        .args = .{ .description = "The arguments" },
+        .meta = .{ .description = "Anything" },
+        .search = .{ .description = "The search made" },
+        .never = .{ .description = "Not given" },
+    } };
+};
+const Nothing = struct {
+    pub const strand_json_schema = " false ";
+};
+
+test "a description goes with a schema that is a word, and around one that has its own" {
+    try expectSchema(json.Raw, bare, "true");
+    try expectSchema(json.Raw, .{}, "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"}");
+    const text = comptime schema.of(Call, bare);
+    for ([_][]const u8{
+        "\"args\":{\"description\":\"The arguments\"}",
+        "\"meta\":{\"description\":\"Anything\"}",
+        "\"search\":{\"description\":\"The search made\",\"allOf\":[{\"type\":\"object\",\"description\":\"Search the index\",",
+        "\"never\":{\"not\":{},\"description\":\"Not given\"}",
+    }) |part| try testing.expect(std.mem.find(u8, text, part) != null);
 }
 
 /// Every value strand writes for `T` matches both schemas derived for it:

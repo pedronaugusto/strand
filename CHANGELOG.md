@@ -61,6 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `json.Value` reads objects as deep as arrays: each counted twice against `limits.depth`, so that the default of 128 refused objects nested past 63.
 - `yaml.writeStream` with `.flow = true` ends the line of a document that is a mapping or a list before the next one's `---`, where it wrote `{a: 1}---`, which does not read back as the stream. `yaml.write` writes what it did.
 - `json.write` nests 128 containers with no allocator, as deep as the default `limits.depth` lets a value go: the 128th needed one, and with none was `error.OutOfMemory`.
 - `zon` refuses a number literal Zig does not read (`007`, `5.`, `1__0`, `-0`) with `error.SyntaxError` wherever it stands: a `json.Value`, a codec's `access.number()`, a `Raw` and a field passed over took one as it was, where only a number's type refused it.

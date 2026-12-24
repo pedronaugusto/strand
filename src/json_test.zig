@@ -57,6 +57,29 @@ test "S2 native Value lexemes, truncations and exact policies" {
     }
 }
 
+test "a json.Value's objects nest as deep as its arrays, and as limits.depth says" {
+    const gpa = std.testing.allocator;
+    inline for (.{ .{ "[", "null", "]" }, .{ "{\"a\":", "null", "}" } }) |nest| {
+        for ([_]usize{ 8, 128 }) |depth| {
+            // The value inside the containers is a level of its own.
+            for ([_]usize{ depth - 1, depth }) |containers| {
+                var text: std.ArrayList(u8) = .empty;
+                defer text.deinit(gpa);
+                for (0..containers) |_| try text.appendSlice(gpa, nest[0]);
+                try text.appendSlice(gpa, nest[1]);
+                for (0..containers) |_| try text.appendSlice(gpa, nest[2]);
+                const read = json.parse(json.Value, gpa, text.items, .{ .limits = .{ .depth = depth } });
+                if (containers == depth) {
+                    try std.testing.expectError(error.DepthLimit, read);
+                } else {
+                    var value = try read;
+                    defer value.deinit();
+                }
+            }
+        }
+    }
+}
+
 test "S2 exact IEEE numbers" {
     const T = struct {
         n: f64,

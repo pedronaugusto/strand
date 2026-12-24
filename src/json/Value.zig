@@ -40,7 +40,7 @@ pub const Value = union(enum) {
             .begin => |header| if (header.kind == .sequence)
                 .{ .array = try access.read([]const Value) }
             else
-                .{ .object = (try access.read(core.Pairs([]const u8, Value))).items },
+                .{ .object = try access.readPairs([]const u8, Value) },
             else => error.UnexpectedType,
         };
     }

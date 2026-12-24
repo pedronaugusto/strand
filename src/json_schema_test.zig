@@ -268,3 +268,21 @@ test "what the schema refuses, the parser refuses" {
         if (json.parseLeaky(Search, a, bad, .{})) |_| return error.TestUnexpectedResult else |_| {}
     }
 }
+
+test "a comptime field is a member with its one value: always written, read where it is there" {
+    const Document = struct { comptime fmt: u32 = 1, comptime kind: enum { log } = .log, seq: u64 };
+    try expectSchema(Document, bare, "{\"type\":\"object\",\"properties\":{\"fmt\":{\"const\":1},\"kind\":{\"const\":\"log\"},\"seq\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":18446744073709551615}},\"required\":[\"seq\"],\"additionalProperties\":false}");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    try json.write(&out.writer, Document{ .seq = 7 }, .{});
+    const instance = try json.parseLeaky(json.Value, a, out.written(), .{});
+    inline for (.{ schema.Direction.encode, schema.Direction.decode }) |direction| {
+        const root = try json.parseLeaky(json.Value, a, comptime schema.of(Document, .{ .direction = direction }), .{});
+        try checker.check(root, root, instance);
+        try testing.expectEqual(direction == .encode, if (checker.check(root, root, try json.parseLeaky(json.Value, a, "{\"seq\":7}", .{}))) |_| false else |_| true);
+    }
+    try agree(Document, "{\"seq\":7}", true);
+    try agree(Document, "{\"fmt\":2,\"seq\":7}", false);
+}

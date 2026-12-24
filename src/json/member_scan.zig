@@ -3,7 +3,8 @@
 //! to hold, and where `memberOf` finds a member of a line it has whole.
 
 const std = @import("std");
-const stringSpecial = @import("text.zig").special;
+const number = @import("number.zig");
+const text = @import("text.zig");
 
 /// The longest value kept, in bytes. A member whose value is longer is not
 /// kept, and nor is one whose value is an object or an array: what is wanted
@@ -92,7 +93,7 @@ pub const MemberScan = struct {
         if (s.in_string) {
             if (s.escaped or s.in_value) return 0;
             if (s.in_key) {
-                if (!s.key_same) return stringSpecial(rest).at;
+                if (!s.key_same) return text.special(rest).at;
                 // The name and the quote after it, all in hand: compared at
                 // once, and left on the quote that closes the key.
                 if (s.key_len == 0 and rest.len > s.name.len) {
@@ -101,11 +102,11 @@ pub const MemberScan = struct {
                         return s.name.len;
                     }
                     s.key_same = false;
-                    return stringSpecial(rest).at;
+                    return text.special(rest).at;
                 }
                 return 0;
             }
-            return stringSpecial(rest).at;
+            return text.special(rest).at;
         }
         if (s.depth > 1) return nextStructural(rest);
         // Another member's object or array, whole in hand: nothing in it
@@ -335,13 +336,26 @@ fn prefixXor(bits: u64) u64 {
     return x;
 }
 
-/// Whether `bytes` are one JSON value with no structure in it. A scalar
-/// nests nothing, so the check allocates nothing, and an allocator with no
-/// room is enough: a value that asks for any is not a scalar.
+/// Whether `bytes` are one JSON value with no structure in it, and nothing
+/// around it, as a parse with the default options checks one.
 pub fn scalar(bytes: []const u8) bool {
-    var none: [0]u8 = undefined;
-    var fixed: std.heap.FixedBufferAllocator = .init(&none);
-    return std.json.validate(fixed.allocator(), bytes) catch false;
+    if (bytes.len == 0) return false;
+    return switch (bytes[0]) {
+        '"' => {
+            const body = bytes[1..];
+            const end = text.end(body, .refuse) catch return false;
+            return end.at + 1 == body.len;
+        },
+        't' => std.mem.eql(u8, bytes, "true"),
+        'f' => std.mem.eql(u8, bytes, "false"),
+        'n' => std.mem.eql(u8, bytes, "null"),
+        else => number.valid(bytes),
+    };
+}
+
+test scalar {
+    for ([_][]const u8{ "\"\"", "\"a\\\"b\"", "\"\\u00e9 \\ud83d\\ude00 \u{e9}\"", "0", "-0.5e+3", "true", "false", "null" }) |one| try std.testing.expect(scalar(one));
+    for ([_][]const u8{ "", " 1", "1 ", "\"a", "\"", "\"a\"b\"", "\"\\x\"", "\"\\ud83d\"", "\"\xff\"", "\"\x01\"", "01", "1.", "-", "tru", "truee", "nul", "[]", "{}", "[1]", "abc" }) |other| try std.testing.expect(!scalar(other));
 }
 
 fn expectFound(expected: ?[]const u8, name: []const u8, line: []const u8) !void {

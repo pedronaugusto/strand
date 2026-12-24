@@ -2,7 +2,6 @@
 //! named for it, without parsing it.
 const std = @import("std");
 const member_scan = @import("member_scan.zig");
-const strings = @import("text.zig");
 const descriptor = @import("../core/descriptor.zig");
 
 /// The first key of the object on `line`, or `null` when there is not one to
@@ -86,21 +85,8 @@ pub fn memberOf(line: []const u8, name: []const u8) ?[]const u8 {
     scan.feed(line);
     const span = scan.finishSpan() orelse return null;
     const value = line[span.start..span.end];
-    if (!scalar(value)) return null;
+    if (!member_scan.scalar(value)) return null;
     return value;
-}
-
-/// Whether `value`, which `MemberScan` found to run from a value's first
-/// byte to where it ended, is one JSON scalar. A string with no escape is
-/// one when it holds no raw control byte and is UTF-8, which is a vector
-/// at a time; anything else is asked of `std.json`.
-fn scalar(value: []const u8) bool {
-    if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
-        const text = value[1 .. value.len - 1];
-        const special = strings.special(text);
-        if (special.at == text.len) return !special.non_ascii or std.unicode.utf8ValidateSlice(text);
-    }
-    return member_scan.scalar(value);
 }
 
 /// The member `name` of the object on `line` as the text of its string:

@@ -512,7 +512,8 @@ refused. `cbor.Value` holds any item with its distinctions (tags, simple values,
 `cbor.DateTime` (tag 0) and `cbor.Epoch` (tag 1) ask for their tags by name.
 `.profile = .{ .deterministic = gpa }` writes RFC 8949's core deterministic encoding (map keys
 sorted by their encodings) and `.{ .length_first = gpa }` its length-first ordering, each
-holding a map on the allocator it carries until the map closes, and refusing a key given twice.
+holding a map on the allocator it carries until the map closes, and refusing a key given twice
+and a `cbor.Raw`, whose bytes may be of any encoding: parsed as a `cbor.Value`, it is written.
 
 ## MessagePack
 
@@ -528,8 +529,8 @@ is counted for it. `msgpack.Value` holds any value with its distinctions;
 `msgpack.Ext` any extension with its type and data, and `msgpack.Timestamp` the
 timestamp extension (type -1) in all three forms, nanoseconds checked.
 `.profile = .{ .deterministic = gpa }` sorts each map's entries by their encoded keys, on the
-allocator it carries, and refuses a key given twice: strand's own profile, as MessagePack defines
-none. A tuple of scalars is read and written with no allocation at all.
+allocator it carries, and refuses a key given twice and a `msgpack.Raw`: strand's own profile, as
+MessagePack defines none. A tuple of scalars is read and written with no allocation at all.
 
 ## TOML
 

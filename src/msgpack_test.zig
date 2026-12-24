@@ -551,6 +551,19 @@ test "a raw value deeper than the decoder keeps frames is written with no memory
     }
 }
 
+test "the deterministic profile refuses a raw value, whatever its bytes" {
+    const Envelope = struct { body: msgpack.Raw };
+    // {"b": 1, "a": 2}, one in a wide header, and 0.
+    inline for (.{ "82a16201a16102", "de0001a16101", "00" }) |hex| {
+        const payload = bytesOf(hex);
+        const envelope: Envelope = .{ .body = .{ .bytes = &payload } };
+        var sink: std.Io.Writer.Allocating = .init(gpa);
+        defer sink.deinit();
+        try std.testing.expectError(error.UnsupportedValue, msgpack.write(&sink.writer, envelope, .{ .profile = .{ .deterministic = gpa } }));
+        try std.testing.expectEqualSlices(u8, "", sink.written());
+    }
+}
+
 test "a value passed over is held to the limits a value read is" {
     const Named = struct { n: u8 = 0 };
     inline for (.{

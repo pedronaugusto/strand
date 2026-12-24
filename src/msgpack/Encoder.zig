@@ -3,7 +3,8 @@
 //! the value's bits, the shortest length header. An extension is a tag (its
 //! type) followed by bytes (its data). In the deterministic profile a map's
 //! entries are also sorted by their encoded keys, which needs each map held
-//! until it closes, on the allocator it carries, and a key given twice is refused.
+//! until it closes, on the allocator it carries; a key given twice is refused,
+//! and a `Raw`, whose bytes may be of any encoding.
 const std = @import("std");
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
@@ -135,7 +136,10 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
 pub fn finish(self: *Self) Error!void {
     if (self.ext_type != null) return error.UnsupportedValue;
 }
-pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
+/// Refused in the deterministic profile, which says how every byte is written where a
+/// raw value keeps its own.
+pub fn validateRaw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
+    if (self.held != null) return error.UnsupportedValue;
     c.input(payload.len) catch |err| return encodeError(err);
     var decoder: Decoder = undefined;
     decoder.init(c, payload);

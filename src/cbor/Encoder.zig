@@ -3,8 +3,8 @@
 //! lengths. In a deterministic profile a map's entries are also sorted, by
 //! their encoded keys bytewise (4.2.1, core deterministic encoding) or shorter
 //! keys first (4.2.3, length-first), which needs each map held until it
-//! closes: those profiles write through a buffer on the allocator they carry, and a
-//! key given twice is refused.
+//! closes: those profiles write through a buffer on the allocator they carry, and
+//! refuse a key given twice and a `Raw`, whose bytes may be of any encoding.
 const std = @import("std");
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
@@ -130,7 +130,10 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
     const stack = &(self.held orelse return);
     if (try stack.close(if (self.profile == .length_first) .length_first else .bytewise, c)) |entries| try self.put(entries, c);
 }
-pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
+/// Refused in a deterministic profile, which says how every byte is written where a
+/// raw value keeps its own.
+pub fn validateRaw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
+    if (self.held != null) return error.UnsupportedValue;
     c.input(payload.len) catch |err| return encodeError(err);
     var decoder: Decoder = undefined;
     decoder.init(c, payload);

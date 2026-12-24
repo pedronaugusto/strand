@@ -100,7 +100,9 @@ pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// How maps are ordered. `.deterministic` and `.length_first` carry the
     /// allocator each map is held on until it closes; all of it is given back
-    /// before the call returns.
+    /// before the call returns. They refuse a `Raw` with
+    /// `error.UnsupportedValue`: its bytes are written as they are. Parsed as a
+    /// `Value`, it is written in the profile.
     profile: Profile = .preferred,
 };
 /// Everything writing a `T` can fail with.

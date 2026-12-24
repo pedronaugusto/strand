@@ -519,6 +519,28 @@ test "a raw item is written back whatever its encoding, with no memory" {
     }
 }
 
+test "a deterministic profile refuses a raw item, whatever its bytes" {
+    const Envelope = struct { body: cbor.Raw };
+    // {_ "b": 1, "a": 2}, which no deterministic profile writes, and 0, which each does.
+    inline for (.{ "bf616201616102ff", "00" }) |hex| {
+        const payload = bytesOf(hex);
+        const envelope: Envelope = .{ .body = .{ .bytes = &payload } };
+        for ([_]cbor.Profile{ .{ .deterministic = gpa }, .{ .length_first = gpa } }) |profile| {
+            var sink: std.Io.Writer.Allocating = .init(gpa);
+            defer sink.deinit();
+            try std.testing.expectError(error.UnsupportedValue, cbor.write(&sink.writer, envelope, .{ .profile = profile }));
+            try std.testing.expectError(error.UnsupportedValue, cbor.write(&sink.writer, envelope.body, .{ .profile = profile }));
+            try std.testing.expectEqualSlices(u8, "", sink.written());
+        }
+    }
+    // Read as a value, it is written in the profile.
+    var value = try cbor.parse(Value, gpa, &bytesOf("bf616201616102ff"), .{});
+    defer value.deinit();
+    const out = try written(value.value, .{ .profile = .{ .deterministic = gpa } });
+    defer gpa.free(out);
+    try std.testing.expectEqualSlices(u8, &bytesOf("a2616102616201"), out);
+}
+
 test "a value passed over is held to the limits a value read is" {
     const Named = struct { n: u8 = 0 };
     inline for (.{

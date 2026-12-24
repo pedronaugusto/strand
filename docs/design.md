@@ -730,7 +730,8 @@ shortest float that holds the value exactly, a NaN as half precision, definite l
 (the core always knows them). The deterministic profiles (4.2.1 bytewise, 4.2.3
 length-first) hold each map's encoded entries on the allocator the profile carries until it closes, sort
 them by their encoded keys (a tag's head is part of its key), refuse a key given twice,
-and write them out; nested maps are sorted inside out.
+and write them out; nested maps are sorted inside out. They refuse a `Raw`, as JSON's
+canonical profile does: its bytes are written as they came, and may be of any encoding.
 
 ## MessagePack
 
@@ -755,7 +756,7 @@ of the bytes written next; anything else after it is refused. The deterministic
 profile is strand's own: MessagePack defines none. It holds each map on the allocator it
 carries until it closes, in storage the next map takes over,
 and writes its entries sorted by their encoded keys, bytewise, refusing a key given
-twice, with the shared map-sorting kernel CBOR's deterministic profiles use
+twice and a `Raw`, with the shared map-sorting kernel CBOR's deterministic profiles use
 (`src/binary/sorted.zig`). That kernel is the only code the two binary formats share:
 their grammars have nothing in common. A held map is refused once it holds more than
 the output left.

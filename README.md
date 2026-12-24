@@ -37,8 +37,8 @@ options are the application's to set, so a program that reaches strand through s
 packages builds one strand. JSON Schema validation is
 [strand_schema](https://github.com/pedronaugusto/strand-schema), its own package on strand.
 
-The package a project fetches is strand's build files, its Zig sources and its docs: 604 KB
-compressed, 2.6 MiB unpacked. Its test data (the JSON, JSON5, TOML, YAML, msgpack, JCS and
+The package a project fetches is strand's build files, its Zig sources, its README and its
+changelog: about 0.7 MB compressed, 3 MB unpacked. Its test data (the JSON, JSON5, TOML, YAML, msgpack, JCS and
 dotenv conformance corpora) stays in the repository under `testdata/corpus/`.
 
 ## Stability
@@ -159,7 +159,7 @@ and `raw.parse(T, arena, options)` to read one as a type.
 from the same declarations the codec reads: a string constant, nothing at run time. A
 struct is an object whose fields are its properties, those without a default required
 when read and those always written required when written, with no other member unless
-the parse ignores unknown fields; a field's and a type's `description` in its `strand`
+the parse passes over unknown fields; a field's and a type's `description` in its `strand`
 declaration is the schema's; names follow casing and aliases (read, never written);
 integers carry their width's bounds or the field's `range`; an enum is its names; an
 optional admits null; a union follows its tagging (external, internal or adjacent); an
@@ -298,7 +298,8 @@ file to sync, as often as its policies say: never, per record, per batch or ever
 `FileOptions`, the `sync` policy, which a writer with no file has no field for. A sync is
 [airlock](https://github.com/pedronaugusto/airlock)'s
 `syncFile` at level `.data`, and `Writer.reached` says what the last one reached;
-a failed sync stops the writer. With `.bound = .{ .gpa = gpa, .max_line_bytes = n }` a
+a failed sync stops the writer, and one the `std.Io` cancels is `error.Canceled` and does
+not: the next covers its records too. With `.bound = .{ .gpa = gpa, .max_line_bytes = n }` a
 writer refuses a record past `n` bytes before any of it is written, encoding each on memory
 it keeps until `deinit`. Pretty records span lines, and an ASCII record
 separator in front of every record (RFC 7464) makes a torn write visible to the
@@ -950,7 +951,7 @@ and nonzero checks included.
 - It fetches no external XML entity or DTD, applies no `ATTLIST` default, and does not validate against a DTD or a schema.
 - It interpolates no INI value (`%(name)s`, `${name}`) and gives no section `[DEFAULT]`'s keys.
 - It expands no .env variable (`$NAME`, `${NAME}`) and reads no process environment.
-- `strand_schema` fetches no remote schema itself, asserts no format unless asked, decodes no `contentEncoding`, and reads drafts 4 and 6 and custom vocabularies not at all.
+- It validates nothing against a JSON Schema: `strand_schema` does.
 
 ## Built with
 
@@ -977,25 +978,24 @@ Development runs through bay.
 
 `bay test` runs the unit suite, scratch tests and examples in Debug by default.
 The suite covers each format's own standard suite (JSONTestSuite, json5-tests, python-dotenv's parser cases, RFC 8785's and the
-cyberphone vectors, RFC 8949's Appendix A, msgpack-test-suite, toml-test, yaml-test-suite, the W3C XML
-Conformance Test Suite, which the build fetches from the W3C, and for `strand_schema` the
-JSON-Schema-Test-Suite in draft-07, 2019-09 and 2020-12, its instances also as YAML and TOML), round trips
+cyberphone vectors, RFC 8949's Appendix A, msgpack-test-suite, toml-test, yaml-test-suite and the W3C XML
+Conformance Test Suite, which the build fetches from the W3C), round trips
 through every reader and writer, framing, checked copies, rotation, cancellation and
 malformed records. Properties are shakedown `check` runs of seeded
 cases, each test of one named `fuzz: ...`; `SHAKEDOWN_CASES` and `SHAKEDOWN_SEED` select a
-larger or a repeated run. `bay properties` runs them alone, and `bay properties --fuzz` fuzzes
+larger or a repeated run (`SHAKEDOWN_CASES=20000 bay test -Doptimize=safe`). `bay properties` runs them alone, and `bay properties --fuzz` fuzzes
 them until stopped, as CI's fuzz jobs do for their minutes. CI also runs `bay lint`.
 
-[CI](.github/workflows/ci.yml) has three tiers. Fast runs the source checks,
-Linux Debug tests and examples, and cross-target compilation. Merge adds the
-configured macOS/Windows SDK links and native Debug test replay. Release adds
-optimized configurations, full configured cross coverage and the hardened profile:
-`bay hardened` (safety on, `std.testing.allocator` on shakedown's quarantine),
-`bay hardened-fuzz` (the properties under Zig's fuzzer) and `bay hardened-tsan` (the
-suite under ThreadSanitizer, on x86_64 or aarch64 Linux).
-Merge/release also try Zig master in a non-blocking job. The profile job refreshes
-recorded test durations; it does not run a larger set of generated cases.
-Run one explicitly with `SHAKEDOWN_CASES=20000 bay test -Doptimize=safe`.
+[CI](.github/workflows/ci.yml) has three tiers. The ci tier, on every landing and every pull
+request, runs the source checks, the documented snippets and the Debug suite with the examples
+on `ubuntu-latest`, `macos-latest` and `windows-latest`. The release tier, which a tag requires,
+adds ReleaseSafe on all three hosts and ReleaseFast on Ubuntu, the cross compile job, the
+Windows SDK and macOS links, and `bay hardened` (the suite with safety on and
+`std.testing.allocator` on shakedown's quarantine). The nightly tier runs the optimized and
+hardened suites again, the Debug suite on `ubuntu-24.04-arm`, musl and FreeBSD's own kernel
+under KVM, ReleaseSafe on `windows-11-arm` and on riscv64 Linux under QEMU, `bay hardened-fuzz`
+(the properties under Zig's fuzzer), `bay hardened-tsan` (the suite under ThreadSanitizer),
+coverage and the fuzz job.
 
 Zig 0.17.0 on aarch64 macOS miscompiles a vector whose size is not a power of two,
 such as `@Vector(3, u128)` (48 bytes), held in an optional or in an aggregate inside
@@ -1004,19 +1004,16 @@ right. It shows without strand in a dozen lines. `Versioned` keeps its payload a
 value and a flag so that a record with such a field survives it, and the tests compare
 these vectors as arrays. Types you hold in an optional yourself are yours to check.
 
-`bay bench` times the benchmarks in [bench/](bench/) in ReleaseFast. `bay test` runs them once with `--smoke`, over tiny inputs and without reading a clock.
-Regular correctness gates compile or smoke-run the comparison drivers. Timings are
-taken on a quiet machine, never on hosted runners; variable wall-clock performance
-never gates correctness.
+`bay bench` times [bench/bench.zig](bench/bench.zig), JSON Lines' benchmark, in ReleaseFast. The other
+drivers in [bench/](bench/) are built by a step each (`bay toml-bench-build`) and run by hand.
+`bay test` compiles them all and runs each format's once with `--smoke`, over tiny inputs and without
+reading a clock. Timings are taken on a quiet machine, never on hosted runners; variable
+wall-clock performance never gates correctness.
 
-`bay check` compiles without running. CI uses it for `x86_64-linux-gnu`,
+`bay check` compiles without running. The release tier's cross compile job covers `x86_64-linux-gnu`,
 `aarch64-linux-gnu`, `x86_64-linux-musl`, `x86_64-windows-gnu`, `aarch64-windows-gnu`,
 `x86_64-macos` and `aarch64-macos`.
 
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
-
-The JSON Schema meta-schemas `strand_schema` embeds, in `src/schema/metaschemas`, are
-json-schema-org's, byte for byte, under the AFL or the BSD licence: see
-[their LICENSE](src/schema/metaschemas/LICENSE).

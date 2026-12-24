@@ -156,8 +156,7 @@ pub const Identity = union(enum) {
     /// rotation that rewrote a file in place would find the two the same.
     pub const Taken = struct {
         /// What the system calls the file, including its volume and every
-        /// bit of its file id. Required in a serialized checkpoint; the old
-        /// inode/volume shape is refused with `error.MissingField`.
+        /// bit of its file id. Required in a serialized checkpoint.
         id: FileId,
         /// The hash of the window, or `null` under `.file_id` and for a file
         /// that is not yet as long as the window.

@@ -8,17 +8,17 @@ fourteen.
 There is one API per thing: JSON is parsed and written by `strand.json` alone,
 and JSON Lines is framing around it and JSON-RPC an envelope in it, not codecs of their own. A separate build
 module buys something only where it keeps dependencies from users who do not need
-that part, or keeps a part from linking something. Here it bought neither: the
-parts need the same two packages, aegis for the core's checked work and airlock
-for JSONL's sync and file identity, so every user fetches both whichever part
-they take; nothing is linked; and Zig's lazy analysis leaves out whatever a
+that part, or keeps a part from linking something. Here it buys neither: the four
+packages strand is built on are small and pure Zig (aegis for the core's checked work,
+airlock for JSONL's sync and file identity, xenoglyph for case and JSON5's letters,
+almanac for the calendar), so nothing is linked whichever part is taken; and Zig's lazy analysis leaves out whatever a
 program does not name, so a program that names only `strand.json` analyses no
 JSON Lines or airlock code (`ci/json-consumer.zig` is that program).
 
 The layering inside the module is Gantry's, checked at file level by `ci/layers.zig`:
 every source has one named layer and imports only downward. Core and JSON import no
-airlock; JSONL owns that durability edge. Test/tool dependencies remain lazy
-and outside the module.
+airlock; JSONL owns that durability edge. What only the tests and the checks need is a
+dev dependency or a tool in `build.zig.zon`, which a project that uses strand never fetches.
 
 ## Scope and decisions
 
@@ -36,7 +36,6 @@ One API: nothing kept for an older one.
 | Transport | `std.Io.Reader` and `Writer` and borrowed bytes. strand opens no configuration files, guesses no network protocol and stores no Io; HTTP is uplink's, compression warp's, scheduling reactor's. |
 | Owns | Type mapping, every format's wire codec, JSONL framing, tail and follow. Not transport, compression, scheduling, durability semantics, file watching or journal semantics. |
 | Not admitted | BSON and Avro (narrow ecosystems whose users carry their own libraries); schema-first tooling (`.proto` and `.fbs` compilation, evolution checks, gRPC), a schema registry, RPC, object identity, automatic resource serialization, code execution. A Protobuf or FlatBuffers-compatible wire format is a strand format on the core when a consumer needs one, the schema's source deciding as in kotlinx.serialization. |
-| Adoption | Family consumers prove adoption; they do not limit what strand admits. gantry and preflight keep their own TOML and JSON readers: strand would bring an airlock edge into the tools' bootstrap. No family package replaces std only to adopt strand. |
 
 Core decisions:
 
@@ -116,7 +115,7 @@ are one file on JSON's facade, beside JSONL. ZON sits beside JSON
 on the core, wire/syntax → ZON API/facade, and imports neither JSON nor JSONL.
 URL-encoded forms sit beside them too, text → wire → API/facade; they import
 JSON's number grammar alone, since a form's number is spelled as JSON spells one.
-CSV is laid out the same way and reads rows on JSONL's line reader. CBOR and
+CSV is laid out the same way, imports the same grammar and reads rows on JSONL's line reader. CBOR and
 MessagePack are bytes → wire → values → API/facade each, and share one kernel below
 them, the map sorting of their deterministic profiles (`src/binary/sorted.zig`); no
 grammar is shared. TOML is text → syntax → wire → values → API/facade, and imports
@@ -124,7 +123,8 @@ JSON's exact number kernels alone. YAML is text (characters and the core schema)
 events → nodes → wire → values → API/facade, and imports JSON's exact number kernels
 alone. XML is text (characters, names, XML Schema's lexical forms) → tokens (the scanner
 and the doctype's internal subset) → nodes → wire → values → API/facade, and imports
-JSON's exact number kernels alone.
+JSON's exact number kernels alone. INI is text → wire → API/facade on the same kernels, and
+.env is laid out as INI is and reads its values with INI's `typed`.
 Mapping consumes immediate events, including JSON number lexemes; it requires no
 DOM or token tape. JSONL framing shares its line/drain boundary decision between
 the pull reader and the push decoder, and both parse a record with `json`.
@@ -477,7 +477,8 @@ input and says where it ended, as a stream decoder leaves the rest.
 
 `json.schema` derives a JSON Schema (2020-12) from the same descriptor at compile
 time, per direction: what `parse` accepts (`required` is the fields without a default,
-aliases are properties, unknown members refused unless the parse ignores them) and what
+aliases are properties, a field passed over (`skip_decode`) is any value, members no name
+is for are refused unless the parse passes over them, in a union as in a record) and what
 `write` writes (`required` is the fields always written). It never guesses a codec's
 shape: a type or field codec declares `strand_json_schema`, and one that does not is a
 compile error. A type reachable from itself is emitted once, under `$defs` (the root as
@@ -1113,7 +1114,7 @@ text, as python-dotenv's `""`, and only a key with no `=` is a null, its `None`.
 otherwise: a value in single quotes where it is one line with no `'` or `\`, else in double
 quotes with `\\`, `\"`, `\n` and `\r` escaped; a key in single quotes where it has `=`, `#`,
 white space, or begins with `'` or U+FEFF (which first in a file is a byte-order mark). A map's
-key given twice is refused, through INI's `Names`.
+key given twice is refused, by `core/keys.zig` as in the other streaming writers.
 
 The evidence is python-dotenv's own parser tests, every input read as python-dotenv reads a file
 of it (`src/testing/dotenv_suite.zig`, the expected readings written by trials'
@@ -1221,8 +1222,9 @@ every dependency with its default options; options are the application's to set.
 Timings are manual observations in private trials, never CI acceptance tests. The
 repository's own drivers are `bench/bench.zig` (JSON Lines write, read, tail,
 follow, carried values, syncs), `bench/s2.zig` (JSON parse and write against
-`std.json`), `bench/zon.zig`, `bench/schema.zig` (ten 100-field encoders against
-hand-written ones), `bench/core.zig` (the reference backend), `bench/xml.zig`,
-`bench/ini.zig` and `bench/edit.zig`, each measuring strand alone. Comparisons with other libraries, on the
+`std.json`), `bench/zon.zig` (against `std.zon`), `bench/schema.zig` (ten 100-field encoders
+against hand-written ones), `bench/core.zig` (the reference backend), and `bench/json5.zig`,
+`bench/toml.zig`, `bench/yaml.zig`, `bench/xml.zig`, `bench/ini.zig`, `bench/dotenv.zig` and
+`bench/edit.zig`, each measuring strand alone. Comparisons with other libraries, on the
 same documents, and earlier releases' rows are in
 [private trials](https://github.com/pedronaugusto/trials/tree/main/strand).

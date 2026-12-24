@@ -577,6 +577,49 @@ test "a float with underscores is the float of its digits, however std reads it"
     try testing.expectEqual(without.value, with.value);
 }
 
+test "a whole number of any length is rounded to a float once" {
+    const gpa = testing.allocator;
+    // What the writer spells as a whole number is read back as itself.
+    for ([_]f128{ 1e50, 3e60, 1e4000, std.math.floatMax(f128) }) |value| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const wide: core.Limits = .{ .numeric_bytes = .literal("8KiB") };
+        try zon.write(&out.writer, value, .{ .limits = wide });
+        var back = try zon.parse(f128, gpa, out.written(), .{ .limits = wide });
+        defer back.deinit();
+        try testing.expectEqual(value, back.value);
+    }
+    // 2^120 + 2^67 + 1, a hair above the midpoint of two f64s, in each base,
+    // and 2^67 below it and less, a hair under.
+    const above: f64 = 0x1p120 + 0x1p68;
+    const zeros = "0000000000000000000000000000000000000000";
+    inline for (.{
+        .{ "1329227995784916020477759649956757505", above },
+        .{ "1_329_227_995_784_916_020_477_759_649_956_757_505", above },
+        .{ "0x1" ++ zeros[0..13] ++ "8" ++ zeros[0..15] ++ "1", above },
+        .{ "0x1" ++ zeros[0..13] ++ "7" ++ "fffffffffffffff" ++ "f", 0x1p120 },
+        .{ "0o1" ++ zeros[0..17] ++ "2" ++ zeros[0..21] ++ "1", above },
+        .{ "0b1" ++ (zeros ++ zeros)[0..52] ++ "1" ++ (zeros ++ zeros)[0..66] ++ "1", above },
+        // The bit that decides far past those that are kept.
+        .{ "0x1" ++ zeros[0..13] ++ "8" ++ zeros ++ "1", std.math.ldexp(above, 100) },
+        .{ "0x1" ++ zeros[0..13] ++ "8" ++ zeros ++ "0", 0x1p220 },
+    }) |case| {
+        var parsed = try zon.parse(f64, gpa, case[0], .{});
+        defer parsed.deinit();
+        try testing.expectEqual(@as(f64, case[1]), parsed.value);
+    }
+    try testing.expectError(error.NumberOutOfRange, zon.parse(f32, gpa, "0x1" ++ zeros, .{}));
+    // An exact float takes one it holds and refuses one it would round.
+    const Exact = struct {
+        x: f64,
+        pub const strand = .{ .fields = .{ .x = .{ .exact = true } } };
+    };
+    var exact = try zon.parse(Exact, gpa, ".{ .x = 1267650600228229401496703205376 }", .{});
+    defer exact.deinit();
+    try testing.expectEqual(@as(f64, 0x1p100), exact.value.x);
+    try testing.expectError(error.InexactNumber, zon.parse(Exact, gpa, ".{ .x = 1267650600228229401496703205377 }", .{}));
+}
+
 test "ZON takes the shared policy: names, aliases, defaults, unknown fields, bytes, scalars" {
     const Config = struct {
         id: u32,

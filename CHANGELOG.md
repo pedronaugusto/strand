@@ -67,6 +67,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `csv.Reader.next` returns `error.OutOfMemory` where there was no memory to parse a row or the header, and the next call reads it: it was `error.MalformedRow`, the row was lost, and after a header lost so every row was refused.
 - `csv.Reader` fills its diagnostics for one row at a time and for the header: a row's path went on from the last refused one's, `format` was not set, and a header refused said nothing.
 - `ini.write` puts an empty line before a first key that begins with U+FEFF: at the start of a document it was read back as a byte-order mark, and the key without it.
+- `zon` reads a whole number past 64 bits as the float nearest it. Each of its digits was rounded, so that an `f128` of 1e50 written came back as its neighbour, and an `f64` near a midpoint was one unit off.
 
 ## [0.17.1] - 2026-12-22
 

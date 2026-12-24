@@ -154,12 +154,12 @@ pub fn floating(comptime T: type, spelling: []const u8, exact: bool, c: *core.Co
     // misreads others (`1.0_05e94` as 1.00e94), so it is given the digits alone.
     var buffer: [1024]u8 = undefined;
     var room: std.heap.BufferFirstAllocator = .init(&buffer, c.allocator());
-    const plain = if (kind == .float) try withoutUnderscores(room.allocator(), body, c) else body;
+    const plain = if (kind == .float or (kind == .big_int and kind.big_int == .decimal)) try withoutUnderscores(room.allocator(), body, c) else body;
     defer if (plain.ptr != body.ptr) room.allocator().free(plain);
     const value: T = switch (kind) {
         .failure => return error.SyntaxError,
         .float => std.fmt.parseFloat(T, plain) catch return error.SyntaxError,
-        .int, .big_int => try wholeAsFloat(T, kind, body),
+        .int, .big_int => try wholeAsFloat(T, kind, plain),
     };
     if (!std.math.isFinite(value)) return error.NumberOutOfRange;
     if (exact and !try isExact(T, value, kind, plain)) return error.InexactNumber;
@@ -179,23 +179,38 @@ fn withoutUnderscores(allocator: std.mem.Allocator, body: []const u8, c: *const 
     return out;
 }
 
+/// A whole number's literal as the nearest `T`, rounded once; a decimal one
+/// past 64 bits without its underscores.
 fn wholeAsFloat(comptime T: type, kind: literal.Result, body: []const u8) core.DecodeError!T {
-    switch (kind) {
-        .int => |small| return @floatFromInt(small),
-        .big_int => |base| {
-            // Accumulated in f128: exact to 113 bits, the nearest beyond them.
-            var value: f128 = 0;
-            const radix: u8 = @backingInt(base);
-            var at: usize = if (radix == 10) 0 else 2;
-            while (at < body.len) : (at += 1) {
-                if (body[at] == '_') continue;
-                const digit = std.fmt.charToDigit(body[at], radix) catch return error.SyntaxError;
-                value = value * @as(f128, @floatFromInt(radix)) + @as(f128, @floatFromInt(digit));
-            }
-            return @floatCast(value);
+    return switch (kind) {
+        .int => |small| @floatFromInt(small),
+        .big_int => |base| switch (base) {
+            .decimal => std.fmt.parseFloat(T, body) catch error.SyntaxError,
+            .binary => bitsAsFloat(T, body[2..], 1),
+            .octal => bitsAsFloat(T, body[2..], 3),
+            .hex => bitsAsFloat(T, body[2..], 4),
         },
         else => unreachable,
+    };
+}
+
+/// Digits of `width` bits each. The first 120 bits or more are kept, past what
+/// any float holds, and the lowest of them says whether any after them was
+/// set: what a rounding looks at, however long the number is.
+fn bitsAsFloat(comptime T: type, spelled: []const u8, comptime width: u3) core.DecodeError!T {
+    var kept: u128 = 0;
+    var dropped: i32 = 0;
+    for (spelled) |byte| {
+        if (byte == '_') continue;
+        const digit = std.fmt.charToDigit(byte, 1 << @as(u8, width)) catch return error.SyntaxError;
+        if (kept >> 120 == 0) {
+            kept = kept << width | digit;
+        } else {
+            if (digit != 0) kept |= 1;
+            dropped +|= width;
+        }
     }
+    return std.math.ldexp(@as(T, @floatFromInt(kept)), dropped);
 }
 
 fn isExact(comptime T: type, value: T, kind: literal.Result, body: []const u8) core.DecodeError!bool {

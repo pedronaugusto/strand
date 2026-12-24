@@ -207,7 +207,7 @@ pub fn Writer(comptime T: type) type {
         /// would be a log claiming a durability it does not have. Deal with
         /// the file, then build a writer over it.
         sync_failed: bool = false,
-        /// What the last sync reached: `.none` before the first, then
+        /// What the last sync that came back reached: `.none` before the first, then
         /// `airlock.Reached.expected(.data)` where the filesystem takes the
         /// call, and less where it declines it — `.written` from a network
         /// mount on macOS, which survives the system crashing and not the
@@ -267,7 +267,9 @@ pub fn Writer(comptime T: type) type {
         }
 
         /// What `write` can report: what writing a `T` can (`WriteFailed`
-        /// is the destination refusing the bytes), and `shared.Failure`.
+        /// is the destination refusing the bytes, and its own error says why:
+        /// a `std.Io.File.Writer`'s `err`, `error.Canceled` among them), and
+        /// `shared.Failure`.
         pub const Error = json.WriteError(T) || shared.Failure;
 
         /// A writer over `output`, borrowed until this writer's last call.
@@ -320,7 +322,9 @@ pub fn Writer(comptime T: type) type {
         /// whole, so one that fails partway (a codec that gives up, a value
         /// past a limit) leaves nothing behind and `count` does not move.
         /// Only a record longer than that buffer can fail after its head has
-        /// been handed on; see `torn` for what the next record does then.
+        /// been handed on; see `torn` for what the next record does then. A
+        /// drain or a sync that fails, or is canceled, comes after its record:
+        /// that one is written and counted.
         pub fn write(self: *Self, value: T) Error!void {
             const before = self.count;
             defer {

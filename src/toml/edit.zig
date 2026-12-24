@@ -14,7 +14,9 @@
 //! key takes its line; removing a table takes every section and dotted key
 //! it is made of. The comment lines right above a header are its section's:
 //! what goes between two sections goes above them, and a section removed
-//! ends at its last line, the comments after it left. Each edit is read
+//! ends at its last line, the comments after it left. Which comma, comments
+//! and line breaks go with an array's element or an inline table's member is
+//! `edit.List`'s to say, for every format alike. Each edit is read
 //! back before it is kept: a change that would leave text the reader
 //! refuses is an error, and the text is as it was.
 const std = @import("std");
@@ -27,6 +29,8 @@ const strings = @import("text.zig");
 
 pub const Error = edit.Error;
 const none = syntax.none;
+/// TOML's lines and comments.
+const layout: edit.Syntax = .{ .comment = "#" };
 
 pub const EditOptions = struct {
     limits: core.Limits = .{},
@@ -212,33 +216,18 @@ pub const Edit = struct {
         const kind = r.node(parent).kind;
         const text = self.bytes();
         var splices: std.ArrayList(edit.Splice) = .empty;
-        if (inlineValue(r, n)) {
-            const s = r.span(n);
-            const start = if (s.entry != none) s.entry else s.start;
-            if (inlineContainer(r, parent)) {
-                try splices.append(a, memberCut(r, parent, n, start, s.end));
-            } else if (inlineAround(r, n)) |container| {
-                // A dotted key's value inside braces: a member of them.
-                try splices.append(a, memberCut(r, container, n, start, s.end));
-            } else {
-                try splices.append(a, lineCut(text, start, s.end));
-            }
-            try self.commit(a, splices.items);
+        if (if (inlineContainer(r, parent)) parent else inlineAround(r, n)) |brackets| {
+            // An element, or a member of braces: or every member of them that
+            // makes a table of dotted keys.
+            const entries = try entriesOf(a, r, brackets);
+            const gone = try a.alloc(bool, entries.nodes.len);
+            for (gone, entries.nodes) |*g, at| g.* = r.isUnder(at, n);
+            try self.commit(a, try entries.list.removed(a, gone));
             return kind;
         }
-        if (inlineAround(r, n)) |container| {
-            // A table dotted keys make inside braces: the braces' members
-            // but those under it, written again between them.
-            var kept: std.ArrayList([]const u8) = .empty;
-            for (r.spans.nodes.items, 0..) |s, i| {
-                const at: u32 = @intCast(i);
-                if (s.entry == none or (inlineAround(r, at) orelse none) != container or r.isUnder(at, n)) continue;
-                try kept.append(a, text[s.entry..s.end]);
-            }
-            const inner = try std.mem.join(a, ", ", kept.items);
-            const c = r.span(container);
-            const replacement = if (kept.items.len == 0) "{}" else try std.mem.concat(a, u8, &.{ "{ ", inner, " }" });
-            try self.commit(a, &.{.{ .start = c.start, .end = c.end, .replacement = replacement }});
+        if (inlineValue(r, n)) {
+            const s = r.span(n);
+            try self.commit(a, &.{lineCut(text, s.entry, s.end)});
             return kind;
         }
         // A table: every section it or a table under it is, and every dotted
@@ -266,21 +255,21 @@ pub const Edit = struct {
         if (p.kind == .array) {
             if (p.state == .of_tables) return self.addTable(a, r, parent_path, parent, at, value);
             const index = at orelse if (token.isEnd()) p.count() else return error.PathNotFound;
-            return self.addElement(a, r, parent, index, try self.spellInline(a, value));
+            return self.addEntry(a, r, parent, index, try self.spellInline(a, value));
         }
         const name = token.unescape(try a.alloc(u8, token.written.len));
         const keys = try tableKeys(a, r, parent_path);
         if (inlineContainer(r, parent)) {
             const member = try std.mem.concat(a, u8, &.{ try spellKey(a, name), " = ", try self.spellInline(a, value) });
-            return self.addMember(a, r, parent, member);
+            return self.addEntry(a, r, parent, null, member);
         }
         if (p.state == .dotted) {
             // Under the dotted prefix of a key already there.
             const sibling = lastEntry(r, parent) orelse return error.PathNotFound;
             const s = r.span(sibling);
             const prefix = try dottedPrefix(a, text[s.entry..s.end], depthBetween(r, sibling, parent));
-            const line = try std.mem.concat(a, u8, &.{ edit.indentation(text, s.entry), prefix, try spellKey(a, name), " = ", try self.spellInline(a, value), "\n" });
-            const after = edit.lineEnd(text, s.end);
+            const line = try std.mem.concat(a, u8, &.{ layout.indentation(text, s.entry), prefix, try spellKey(a, name), " = ", try self.spellInline(a, value), "\n" });
+            const after = layout.lineEnd(text, s.end);
             return self.commit(a, &.{.{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, line) }});
         }
         // A table with a section of its own, or none yet.
@@ -336,33 +325,12 @@ pub const Edit = struct {
         }
         return self.commit(a, splices.items);
     }
-    fn addElement(self: *Edit, a: std.mem.Allocator, r: *const Read, parent: u32, at: usize, spelled: []const u8) Error!void {
-        const text = self.bytes();
-        const s = r.span(parent);
-        var kids: std.ArrayList(u32) = .empty;
-        var child = r.node(parent).first();
-        while (child != none) : (child = r.node(child).next) try kids.append(a, child);
-        if (kids.items.len == 0) return self.commit(a, &.{.{ .start = s.start + 1, .end = s.start + 1, .replacement = spelled }});
-        const lines = std.mem.findScalar(u8, text[s.start..r.span(kids.items[0]).start], '\n') != null;
-        const indent = edit.indentation(text, r.span(kids.items[0]).start);
-        if (at < kids.items.len) {
-            const before = r.span(kids.items[at]).start;
-            const replacement = if (lines) try std.mem.concat(a, u8, &.{ spelled, ",\n", indent }) else try std.mem.concat(a, u8, &.{ spelled, ", " });
-            return self.commit(a, &.{.{ .start = before, .end = before, .replacement = replacement }});
-        }
-        const last_end = r.span(kids.items[kids.items.len - 1]).end;
-        const replacement = if (lines) try std.mem.concat(a, u8, &.{ ",\n", indent, spelled }) else try std.mem.concat(a, u8, &.{ ", ", spelled });
-        return self.commit(a, &.{.{ .start = last_end, .end = last_end, .replacement = replacement }});
-    }
-    fn addMember(self: *Edit, a: std.mem.Allocator, r: *const Read, parent: u32, member: []const u8) Error!void {
-        const s = r.span(parent);
-        const last = lastChild(r, parent);
-        if (last == none) {
-            // `{}`, or `{ }`: the member between the braces.
-            return self.commit(a, &.{.{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "{ ", member, " }" }) }});
-        }
-        const end = r.span(last).end;
-        return self.commit(a, &.{.{ .start = end, .end = end, .replacement = try std.mem.concat(a, u8, &.{ ", ", member }) }});
+    /// `entry` put between the brackets of `container`, at `at` among its
+    /// entries or after them.
+    fn addEntry(self: *Edit, a: std.mem.Allocator, r: *const Read, container: u32, at: ?usize, entry: []const u8) Error!void {
+        const entries = try entriesOf(a, r, container);
+        const place = try entries.list.slot(a, at orelse entries.nodes.len);
+        return self.commit(a, try entries.list.added(a, place, entry));
     }
 
     fn spellInline(self: *Edit, a: std.mem.Allocator, value: anytype) Error![]const u8 {
@@ -440,11 +408,40 @@ fn inlineContainer(r: *const Read, n: u32) bool {
     const s = r.span(n);
     return node.state == .closed and s.start < r.text.len and r.text[s.start] == '{';
 }
-fn lastChild(r: *const Read, parent: u32) u32 {
-    var last: u32 = none;
-    var child = r.node(parent).first();
-    while (child != none) : (child = r.node(child).next) last = child;
-    return last;
+/// What an array or an inline table holds between its brackets, and the node
+/// of each: an element, or the value of a `key = value`.
+const Entries = struct { list: edit.List, nodes: []const u32 };
+fn entriesOf(a: std.mem.Allocator, r: *const Read, container: u32) error{OutOfMemory}!Entries {
+    const around = r.span(container);
+    var nodes: std.ArrayList(u32) = .empty;
+    var items: std.ArrayList(edit.Item) = .empty;
+    const array = r.node(container).kind == .array;
+    if (array) {
+        var child = r.node(container).first();
+        while (child != none) : (child = r.node(child).next) {
+            try nodes.append(a, child);
+            try items.append(a, .{ .start = r.span(child).start, .end = r.span(child).end });
+        }
+    } else {
+        // What is read between the braces comes right after them, dotted keys'
+        // values among it.
+        for (r.spans.nodes.items[container + 1 ..], container + 1..) |s, i| { // `container` is a node read, and each has a span
+            if (s.start >= around.end) break;
+            const n: u32 = @intCast(i); // safe: node positions are 32 bits
+            if (s.entry == none or inlineAround(r, n) != container) continue;
+            try nodes.append(a, n);
+            try items.append(a, .{ .start = s.entry, .end = s.end });
+        }
+    }
+    const list: edit.List = .{
+        .syntax = layout,
+        .text = r.text,
+        .open = around.start + 1,
+        .close = around.end - 1, // a value between brackets ends past the closing one
+        .items = items.items,
+        .pad = if (array) "" else " ",
+    };
+    return .{ .list = list, .nodes = nodes.items };
 }
 /// The last node under `table` written as `key = value`.
 fn lastEntry(r: *const Read, table: u32) ?u32 {
@@ -476,50 +473,20 @@ fn depthBetween(r: *const Read, n: u32, ancestor: u32) usize {
     return d;
 }
 
-/// A member of an inline table or array cut with its comma.
-fn memberCut(r: *const Read, parent: u32, n: u32, start: u32, end: u32) edit.Splice {
-    const text = r.text;
-    var after = end;
-    while (after < text.len and (text[after] == ' ' or text[after] == '\t')) after += 1;
-    if (after < text.len and text[after] == ',') {
-        var stop = after + 1;
-        while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-        return .{ .start = start, .end = stop, .replacement = "" };
-    }
-    // The last: the comma before it goes, unless it is the only one.
-    var previous: u32 = none;
-    if (r.node(parent).kind == .array) {
-        var child = r.node(parent).first();
-        while (child != n) : (child = r.node(child).next) previous = child;
-    } else {
-        // The member written before it, dotted keys among them.
-        for (r.spans.nodes.items, 0..) |s, i| {
-            const at: u32 = @intCast(i);
-            if (s.entry == none or s.end > start or (inlineAround(r, at) orelse none) != parent) continue;
-            if (previous == none or s.end > r.span(previous).end) previous = at;
-        }
-    }
-    if (previous == none) return .{ .start = start, .end = end, .replacement = "" };
-    return .{ .start = r.span(previous).end, .end = end, .replacement = "" };
-}
 /// A `key = value` cut with its line, where nothing else stands on it but a
 /// comment.
 fn lineCut(text: []const u8, start: usize, end: usize) edit.Splice {
-    const line = edit.lineStart(text, start);
-    var stop = end;
-    while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-    if (stop < text.len and text[stop] == '#') stop = std.mem.findScalarPos(u8, text, stop, '\n') orelse text.len;
-    if (stop < text.len and text[stop] == '\r') stop += 1;
-    const alone = edit.blankBetween(text, line, start) and (stop == text.len or text[stop] == '\n');
-    if (!alone) return .{ .start = start, .end = end, .replacement = "" };
-    return .{ .start = line, .end = if (stop < text.len) stop + 1 else stop, .replacement = "" };
+    const line = layout.lineStart(text, start);
+    const rest = layout.restOfLine(text, end);
+    if (rest == null or !edit.blankBetween(text, line, start)) return .{ .start = start, .end = end, .replacement = "" };
+    return .{ .start = line, .end = rest.?, .replacement = "" };
 }
 /// Where the blank lines from `from`, a line's start, end: at a line that
 /// holds something, or at `to`.
 fn blankEnd(text: []const u8, from: usize, to: usize) usize {
     var at = from;
     while (at < to) {
-        const line_end = edit.lineEnd(text, at);
+        const line_end = layout.lineEnd(text, at);
         if (std.mem.trim(u8, text[at..line_end], " \t\r\n").len != 0) return at;
         at = line_end;
     }
@@ -583,7 +550,7 @@ fn sectionStart(r: *const Read, at: usize) usize {
     var start: ?usize = null;
     var line: usize = before.body_end;
     while (line < at) {
-        const line_end = edit.lineEnd(r.text, line);
+        const line_end = layout.lineEnd(r.text, line);
         const comment = std.mem.startsWith(u8, std.mem.trimStart(u8, r.text[line..line_end], " \t"), "#");
         if (!comment) start = null else if (start == null) start = line;
         line = line_end;

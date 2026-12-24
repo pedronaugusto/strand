@@ -670,3 +670,110 @@ test "JSONC: a value of any size is written, and a document of any depth edited,
     try twice.set("/a/k", @as(u8, 3));
     try std.testing.expectEqualStrings("{\"a\": {\"k\": 1, \"k\": 3}, \"b\": 2}", twice.bytes());
 }
+
+/// `list` as the value `l` of a document of each format, `#` starting its
+/// comments, edited, and what is in the list's place then.
+fn listEdited(comptime Edit: type, comptime before: []const u8, comptime after: []const u8, comptime slashes: bool, case: ListCase) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const texts = [2][]const u8{ case.list, case.want };
+    var documents: [2][]const u8 = undefined;
+    for (texts, &documents) |text, *document| {
+        const list = if (slashes) try std.mem.replaceOwned(u8, a, text, "#", "//") else text;
+        document.* = try std.mem.concat(a, u8, &.{ before, list, after });
+    }
+    var e = try Edit.init(gpa, documents[0], .{});
+    defer e.deinit();
+    errdefer std.debug.print("{s}: {t} {s} on:\n{s}\n", .{ @typeName(Edit), case.edit, case.path, documents[0] });
+    switch (case.edit) {
+        .insert => try e.insert(case.path, @as(u8, 9)),
+        .remove => try e.remove(case.path),
+    }
+    try std.testing.expectEqualStrings(documents[1], e.bytes());
+}
+const ListCase = struct { list: []const u8, edit: enum { insert, remove }, path: []const u8, want: []const u8 };
+
+test "an entry between brackets goes with its comma, its lines and the comment after it, in every format" {
+    const cases = [_]ListCase{
+        // Lines of its own go whole; the comma the last one leaves goes, the comment on that line not.
+        .{ .list = "[\n  1, # one\n  2 # two\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1 # one\n]" },
+        .{ .list = "[\n  1, # one\n  2 # two\n]", .edit = .remove, .path = "/l/0", .want = "[\n  2 # two\n]" },
+        .{ .list = "[\n  1, # one\n  2, # two\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1, # one\n]" },
+        .{ .list = "[\n  1 # one\n]", .edit = .remove, .path = "/l/0", .want = "[\n]" },
+        .{ .list = "[\n  1,\n  # about two\n  2\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1\n  # about two\n]" },
+        // A line it shares stays, the comment and the line break too.
+        .{ .list = "[\n  1, 2, # both\n  3\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1, # both\n  3\n]" },
+        .{ .list = "[\n  1, 2, # both\n  3\n]", .edit = .remove, .path = "/l/0", .want = "[\n  2, # both\n  3\n]" },
+        .{ .list = "[\n  1, 2\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1\n]" },
+        .{ .list = "[1, 2, 3]", .edit = .remove, .path = "/l/1", .want = "[1, 3]" },
+        .{ .list = "[1, 2, 3]", .edit = .remove, .path = "/l/2", .want = "[1, 2]" },
+        // A comma on a later line, alone there or before the next entry.
+        .{ .list = "[1\n, 2]", .edit = .remove, .path = "/l/0", .want = "[\n2]" },
+        .{ .list = "[\n  1 # one\n  , 2\n]", .edit = .remove, .path = "/l/0", .want = "[\n  2\n]" },
+        .{ .list = "[\n  1\n  ,\n  2\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1\n]" },
+        .{ .list = "[\n  1 # one\n  , 2 # two\n  , 3 # three\n]", .edit = .remove, .path = "/l/1", .want = "[\n  1 # one\n  , 3 # three\n]" },
+        .{ .list = "[\n  1 # one\n  , 2 # two\n  , 3 # three\n]", .edit = .remove, .path = "/l/2", .want = "[\n  1 # one\n  , 2 # two\n]" },
+        // One put at the end goes after the last one's comment, one before another below the comment above that.
+        .{ .list = "[\n  1, # one\n  2 # two\n]", .edit = .insert, .path = "/l/-", .want = "[\n  1, # one\n  2, # two\n  9\n]" },
+        .{ .list = "[\n  1, # one\n  2, # two\n]", .edit = .insert, .path = "/l/-", .want = "[\n  1, # one\n  2, # two\n  9,\n]" },
+        .{ .list = "[\n  1\n  # the end\n]", .edit = .insert, .path = "/l/-", .want = "[\n  1,\n  9\n  # the end\n]" },
+        .{ .list = "[\n  1,\n  # about two\n  2\n]", .edit = .insert, .path = "/l/1", .want = "[\n  1,\n  # about two\n  9,\n  2\n]" },
+        .{ .list = "[\n  1, 2\n]", .edit = .insert, .path = "/l/1", .want = "[\n  1, 9, 2\n]" },
+        .{ .list = "[ 1, 2 ]", .edit = .insert, .path = "/l/-", .want = "[ 1, 2, 9 ]" },
+        .{ .list = "[1, 2,]", .edit = .insert, .path = "/l/-", .want = "[1, 2, 9,]" },
+        // The line breaks are the text's.
+        .{ .list = "[\r\n  1\r\n]", .edit = .insert, .path = "/l/-", .want = "[\r\n  1,\r\n  9\r\n]" },
+        // An empty one takes it on its line, or on a line of its own after what comments there are.
+        .{ .list = "[]", .edit = .insert, .path = "/l/-", .want = "[9]" },
+        .{ .list = "[\n]", .edit = .insert, .path = "/l/0", .want = "[\n  9\n]" },
+        .{ .list = "[\n  # none yet\n]", .edit = .insert, .path = "/l/-", .want = "[\n  # none yet\n  9\n]" },
+        .{ .list = "[ # [\n  ]", .edit = .insert, .path = "/l/-", .want = "[ # [\n    9\n  ]" },
+    };
+    for (cases) |case| {
+        try listEdited(json.jsonc.Edit, "{\"l\": ", "}\n", true, case);
+        try listEdited(toml.Edit, "l = ", "\n", false, case);
+        // In braces: a line inside brackets starts past the column of the block they are in.
+        try listEdited(yaml.Edit, "{l: ", "}\n", false, case);
+    }
+}
+
+test "a member between braces goes as an element does, in every format" {
+    var jsonc = try json.jsonc.Edit.init(gpa, "{\n  \"a\": 1, \"b\": 2, // both\n  \"c\": 3 /* three */\n}", .{});
+    defer jsonc.deinit();
+    try jsonc.remove("/b");
+    try std.testing.expectEqualStrings("{\n  \"a\": 1, // both\n  \"c\": 3 /* three */\n}", jsonc.bytes());
+    try jsonc.set("/d", @as(u8, 4));
+    try std.testing.expectEqualStrings("{\n  \"a\": 1, // both\n  \"c\": 3, /* three */\n  \"d\": 4\n}", jsonc.bytes());
+
+    var tables = try toml.Edit.init(gpa, "t = {\n  a = 1, # a\n  b.c = 2, # c\n  b.d = 3 # d\n}\n", .{});
+    defer tables.deinit();
+    try tables.set("/t/e", @as(u8, 4));
+    try std.testing.expectEqualStrings("t = {\n  a = 1, # a\n  b.c = 2, # c\n  b.d = 3, # d\n  e = 4\n}\n", tables.bytes());
+    try tables.remove("/t/b");
+    try std.testing.expectEqualStrings("t = {\n  a = 1, # a\n  e = 4\n}\n", tables.bytes());
+    try tables.remove("/t/a");
+    try std.testing.expectEqualStrings("t = {\n  e = 4\n}\n", tables.bytes());
+
+    var flow = try yaml.Edit.init(gpa, "m: {\n  a: 1, # a\n  ? b # b\n  }\n", .{});
+    defer flow.deinit();
+    try flow.set("/m/c", @as(u8, 3));
+    try std.testing.expectEqualStrings("m: {\n  a: 1, # a\n  ? b, # b\n  c: 3\n  }\n", flow.bytes());
+    try flow.remove("/m/b");
+    try std.testing.expectEqualStrings("m: {\n  a: 1, # a\n  c: 3\n  }\n", flow.bytes());
+}
+
+test "an entry after a comment that ends the only line of a list goes below it, under the first" {
+    var jsonc = try json.jsonc.Edit.init(gpa, "{\"l\": [1 // one\n]}", .{});
+    defer jsonc.deinit();
+    try jsonc.set("/l/-", @as(u8, 2));
+    try std.testing.expectEqualStrings("{\"l\": [1, // one\n       2\n]}", jsonc.bytes());
+    var tables = try toml.Edit.init(gpa, "l = [1 # one\n]\n", .{});
+    defer tables.deinit();
+    try tables.set("/l/-", @as(u8, 2));
+    try std.testing.expectEqualStrings("l = [1, # one\n     2\n]\n", tables.bytes());
+    var flow = try yaml.Edit.init(gpa, "l: [1 # one\r ]\r", .{});
+    defer flow.deinit();
+    try flow.set("/l/-", @as(u8, 2));
+    try std.testing.expectEqualStrings("l: [1, # one\r    2\r ]\r", flow.bytes());
+}

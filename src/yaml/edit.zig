@@ -11,8 +11,9 @@
 //! line after its last member's (after the empty lines too that a block
 //! scalar there keeps, `|+`), at the column its members start at; an
 //! entry added to a block sequence likewise, or before the entry it is
-//! inserted at; in a flow collection both go between its brackets, after a
-//! comma. Removing a member takes its lines (a comment on the last of them
+//! inserted at; in a flow collection which comma, comments and line breaks go
+//! with a member is `edit.List`'s to say, for every format alike. Removing a
+//! block collection's member takes its lines (a comment on the last of them
 //! too), and of the lines then left right after a block scalar, those that
 //! would be its text: empty ones go, and a comment is brought back to the
 //! members' column. Removing a collection's only member leaves it empty
@@ -28,6 +29,8 @@ const document = @import("document.zig");
 const api = @import("api.zig");
 
 pub const Error = edit.Error;
+/// YAML's lines and comments.
+const layout: edit.Syntax = .{ .comment = "#", .lone_returns = true };
 
 pub const EditOptions = struct {
     limits: core.Limits = .{},
@@ -66,10 +69,7 @@ const Read = struct {
         for (list, 0..) |*m, i| m.* = .{ .first = kids[2 * i], .last = kids[2 * i + 1] };
         return list;
     }
-    fn start(self: *const Read, m: Member) u32 {
-        return self.span(m.first).start;
-    }
-    /// Where a block collection's member starts: its `-` or `?`, or its key.
+    /// Where a member starts: its `-` or `?`, or its key.
     fn entry(self: *const Read, m: Member) u32 {
         return self.span(m.first).entry;
     }
@@ -204,9 +204,10 @@ pub const Edit = struct {
                 const s = r.span(parent);
                 return self.commit(a, &.{.{ .start = s.start, .end = s.end, .replacement = "{}" }});
             }
-            var splices: std.ArrayList(edit.Splice) = .empty;
-            try flowCut(a, r, members, i, &splices);
-            return self.commit(a, splices.items);
+            const gone = try a.alloc(bool, members.len);
+            @memset(gone, false);
+            gone[i] = true;
+            return self.commit(a, try (try flowList(a, r, parent, members)).removed(a, gone));
         }
         if (members.len == 1) {
             // A block collection's only member: the collection made empty.
@@ -229,9 +230,17 @@ pub const Edit = struct {
             else => return error.PathNotFound,
         };
         const index = if (p.kind == .mapping) members.len else at orelse if (token.isEnd()) members.len else return error.PathNotFound;
-        if (flow) return self.commit(a, &.{try flowAdd(a, r, parent, members, index, spelled)});
-        // A block collection has a member: an empty one is in flow style.
         const text = self.bytes();
+        if (flow) {
+            if (p.kind == .mapping and !braced(r, parent)) {
+                // A pair in a flow sequence: braces make it a mapping of two.
+                const s = r.span(parent);
+                return self.commit(a, &.{.{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "{", text[s.start..s.end], markGap(text, s.end), ", ", spelled, "}" }) }});
+            }
+            const list = try flowList(a, r, parent, members);
+            return self.commit(a, try list.added(a, try list.slot(a, index), spelled));
+        }
+        // A block collection has a member: an empty one is in flow style.
         const indent = try spaces(a, column(text, r.entry(members[0])));
         const lines = try edit.indented(a, spelled, indent);
         if (index < members.len) {
@@ -239,7 +248,7 @@ pub const Edit = struct {
             return self.commit(a, &.{.{ .start = before, .end = before, .replacement = try std.mem.concat(a, u8, &.{ lines, indent }) }});
         }
         const last = members[members.len - 1];
-        const after = if (r.tail(last)) |tail| tail.end else lineEnd(text, r.end(last));
+        const after = if (r.tail(last)) |tail| tail.end else layout.lineEnd(text, r.end(last));
         return self.commit(a, &.{.{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, try std.mem.concat(a, u8, &.{ indent, lines })) }});
     }
 
@@ -305,12 +314,12 @@ fn placed(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8) Err
     const one_line = std.mem.findScalar(u8, body, '\n') == null;
     const parent = r.parents[n];
     if (parent == 0) {
-        if (one_line or edit.blankBetween(text, lineStart(text, s.start), s.start)) return .{ .start = s.start, .end = s.end, .replacement = body };
+        if (one_line or edit.blankBetween(text, layout.lineStart(text, s.start), s.start)) return .{ .start = s.start, .end = s.end, .replacement = body };
         // After `---` on its line: a block starts on the next.
         return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "\n", body }) };
     }
     // An empty node right after its `-` or `:` is given a space.
-    const gap: []const u8 = if (s.start > 0 and text[s.start - 1] != ' ' and lineStart(text, s.start) != s.start) " " else "";
+    const gap: []const u8 = if (s.start > 0 and text[s.start - 1] != ' ' and layout.lineStart(text, s.start) != s.start) " " else "";
     if (r.node(parent).kind == .mapping) {
         const k = keyBefore(r, parent, n);
         if (colonAfter(text, r.span(k).end)) |colon| {
@@ -349,7 +358,7 @@ fn emptyValue(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8)
     const body = trimLine(spelled);
     if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ ": ", body }) };
     const key_column = column(text, r.span(k).entry);
-    const after = if (r.span(k).tail) |tail| tail.end else lineEnd(text, key_end);
+    const after = if (r.span(k).tail) |tail| tail.end else layout.lineEnd(text, key_end);
     const line = try std.mem.concat(a, u8, &.{ try spaces(a, key_column), ": ", try edit.indented(a, body, try spaces(a, key_column + 2)), "\n" });
     return .{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, line) };
 }
@@ -366,16 +375,6 @@ fn writtenNowhere(r: *const Read, k: u32, n: u32) bool {
 fn braced(r: *const Read, n: u32) bool {
     return r.span(n).bracket != null;
 }
-/// Past the white space, line breaks and comments from `at`.
-fn skipGap(text: []const u8, at: usize) usize {
-    var i = at;
-    while (i < text.len) switch (text[i]) {
-        ' ', '\t', '\r', '\n' => i += 1,
-        '#' => i = lineEnd(text, i),
-        else => break,
-    };
-    return i;
-}
 /// The key value `n` of `mapping` is after.
 fn keyBefore(r: *const Read, mapping: u32, n: u32) u32 {
     var key = mapping + 1;
@@ -384,64 +383,28 @@ fn keyBefore(r: *const Read, mapping: u32, n: u32) u32 {
 }
 /// The `:` after an implicit key ending at `at`, on its line.
 fn colonAfter(text: []const u8, at: usize) ?usize {
-    var i = at;
-    while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+    const i = edit.pastBlanks(text, at);
     return if (i < text.len and text[i] == ':') i else null;
 }
 
-/// A member added to a flow collection at `index`: after a comma, on a line
-/// of its own where its members stand on lines of their own.
-fn flowAdd(a: std.mem.Allocator, r: *const Read, parent: u32, members: []const Member, index: usize, spelled: []const u8) Error!edit.Splice {
-    const text = r.text;
-    const s = r.span(parent);
-    if (r.node(parent).kind == .mapping and !braced(r, parent)) {
-        // A pair in a flow sequence: braces make it a mapping of two.
-        return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "{", text[s.start..s.end], markGap(text, s.end), ", ", spelled, "}" }) };
-    }
-    if (members.len == 0) {
-        // `{}`, `[ ]`: the member between the brackets.
-        var open = s.end - 1;
-        while (open > s.start and text[open - 1] != '[' and text[open - 1] != '{') open -= 1;
-        return .{ .start = open, .end = s.end - 1, .replacement = spelled };
-    }
-    const lines = std.mem.findAny(u8, text[s.start..r.start(members[0])], "\r\n") != null;
-    const indent = indentation(text, r.start(members[0]));
-    if (index < members.len) {
-        const before = r.start(members[index]);
-        const replacement = if (lines) try std.mem.concat(a, u8, &.{ spelled, ",\n", indent }) else try std.mem.concat(a, u8, &.{ spelled, ", " });
-        return .{ .start = before, .end = before, .replacement = replacement };
-    }
-    const last_end = r.end(members[members.len - 1]);
-    const gap = markGap(text, last_end);
-    const replacement = if (lines) try std.mem.concat(a, u8, &.{ gap, ",\n", indent, spelled }) else try std.mem.concat(a, u8, &.{ gap, ", ", spelled });
-    return .{ .start = last_end, .end = last_end, .replacement = replacement };
+/// The members of flow collection `n`, which is written in brackets, between them.
+fn flowList(a: std.mem.Allocator, r: *const Read, n: u32, members: []const Member) error{OutOfMemory}!edit.List {
+    const items = try a.alloc(edit.Item, members.len);
+    for (items, members) |*item, m| item.* = .{ .start = r.entry(m), .end = r.end(m) };
+    const s = r.span(n);
+    return .{
+        .syntax = layout,
+        .text = r.text,
+        .open = s.bracket.? + 1, // a flow collection that is no pair has one: `braced`, or a sequence
+        .close = s.end - 1, // it ends past the closing one
+        .items = items,
+        .before_comma = if (items.len == 0) "" else markGap(r.text, items[items.len - 1].end),
+    };
 }
 /// What goes between text ending at `at` and a comma: a space after a `?`,
 /// which marks a key only where white space follows it (`{a: 1, ?}`).
 fn markGap(text: []const u8, at: usize) []const u8 {
     return if (at > 0 and text[at - 1] == '?') " " else "";
-}
-/// Member `i` of a flow collection cut with its comma, and its line where
-/// it stands alone on one; a comment between it and its comma stays.
-fn flowCut(a: std.mem.Allocator, r: *const Read, members: []const Member, i: usize, splices: *std.ArrayList(edit.Splice)) Error!void {
-    const text = r.text;
-    const start = r.entry(members[i]);
-    const end = r.end(members[i]);
-    const comma = skipGap(text, end);
-    if (comma < text.len and text[comma] == ',') {
-        var stop = comma + 1;
-        while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-        if (!edit.blankBetween(text, end, comma)) {
-            try splices.append(a, .{ .start = start, .end = end, .replacement = "" });
-            return splices.append(a, .{ .start = comma, .end = stop, .replacement = "" });
-        }
-        const line = lineStart(text, start);
-        if (pastBreak(text, stop)) |past| if (edit.blankBetween(text, line, start)) return splices.append(a, .{ .start = line, .end = past, .replacement = "" });
-        return splices.append(a, .{ .start = start, .end = stop, .replacement = "" });
-    }
-    // The last: the comma before it goes, unless it is the only one.
-    if (i == 0) return splices.append(a, .{ .start = start, .end = end, .replacement = "" });
-    try splices.append(a, .{ .start = r.end(members[i - 1]), .end = end, .replacement = "" });
 }
 /// Member `i` of a block collection cut with its lines, where nothing else
 /// stands on the first before it; else up to the next member.
@@ -449,7 +412,7 @@ fn blockCut(a: std.mem.Allocator, r: *const Read, members: []const Member, i: us
     const text = r.text;
     const start = r.entry(members[i]);
     const end = r.end(members[i]);
-    const line = lineStart(text, start);
+    const line = layout.lineStart(text, start);
     if (edit.blankBetween(text, line, start)) {
         if (linesEnd(r, members[i])) |past| {
             try splices.append(a, .{ .start = line, .end = past, .replacement = "" });
@@ -467,12 +430,8 @@ fn blockCut(a: std.mem.Allocator, r: *const Read, members: []const Member, i: us
 /// Past the lines of a member that starts on a line of its own, a comment on
 /// the last too; null where something else follows it there.
 fn linesEnd(r: *const Read, m: Member) ?usize {
-    const text = r.text;
     if (r.tail(m)) |tail| return tail.end;
-    var stop: usize = r.end(m);
-    while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-    if (stop < text.len and text[stop] == '#') stop = std.mem.findAnyPos(u8, text, stop, "\r\n") orelse text.len;
-    return if (stop == text.len) stop else pastBreak(text, stop);
+    return layout.restOfLine(r.text, r.end(m));
 }
 /// The lines from `from` kept from being text of the block scalar that
 /// `tail` ends, which nothing now parts them from: an empty line that would
@@ -483,9 +442,8 @@ fn detach(a: std.mem.Allocator, text: []const u8, from: usize, tail: document.Ta
     while (at < text.len) {
         var deep = at;
         while (deep < text.len and text[deep] == ' ') deep += 1;
-        var stop = deep;
-        while (stop < text.len and (text[stop] == ' ' or text[stop] == '\t')) stop += 1;
-        const past = if (stop == text.len) stop else pastBreak(text, stop) orelse {
+        const stop = edit.pastBlanks(text, deep);
+        const past = if (stop == text.len) stop else layout.pastBreak(text, stop) orelse {
             if (text[stop] == '#' and deep - at >= tail.indent) try splices.append(a, .{ .start = at, .end = deep, .replacement = indent });
             return;
         };
@@ -500,41 +458,7 @@ fn trimLine(spelled: []const u8) []const u8 {
     return std.mem.trimEnd(u8, spelled, "\n");
 }
 fn column(text: []const u8, at: usize) usize {
-    return at - lineStart(text, at);
-}
-// YAML ends a line at a line feed, a carriage return, or the two together
-// (as its scanner reads them), where `edit`'s lines end at a line feed alone:
-// a lone carriage return after a comment is the comment's end.
-
-/// Past the line break at `at`, if one is there.
-fn pastBreak(text: []const u8, at: usize) ?usize {
-    if (at == text.len) return null;
-    return switch (text[at]) {
-        '\n' => at + 1,
-        '\r' => if (at + 1 < text.len and text[at + 1] == '\n') at + 2 else at + 1,
-        else => null,
-    };
-}
-/// Where the line holding `at` starts.
-fn lineStart(text: []const u8, at: usize) usize {
-    var i = at;
-    while (i > 0) : (i -= 1) {
-        // The carriage return of a CRLF ends no line on its own.
-        if (text[i - 1] == '\n' or (text[i - 1] == '\r' and (i == text.len or text[i] != '\n'))) return i;
-    }
-    return 0;
-}
-/// Past the line break that ends the line holding `at`, or the text's end.
-fn lineEnd(text: []const u8, at: usize) usize {
-    const k = std.mem.findAnyPos(u8, text, at, "\r\n") orelse return text.len;
-    return pastBreak(text, k).?;
-}
-/// The spaces and tabs that start the line holding `at`.
-fn indentation(text: []const u8, at: usize) []const u8 {
-    const start = lineStart(text, at);
-    var i = start;
-    while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
-    return text[start..i];
+    return at - layout.lineStart(text, at);
 }
 fn spaces(a: std.mem.Allocator, n: usize) Error![]const u8 {
     const s = try a.alloc(u8, n);
@@ -542,6 +466,6 @@ fn spaces(a: std.mem.Allocator, n: usize) Error![]const u8 {
     return s;
 }
 fn newlineBefore(a: std.mem.Allocator, text: []const u8, at: usize, line: []const u8) Error![]const u8 {
-    if (lineStart(text, at) == at) return line;
+    if (layout.lineStart(text, at) == at) return line;
     return std.mem.concat(a, u8, &.{ "\n", line });
 }

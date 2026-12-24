@@ -1139,6 +1139,29 @@ lines it keeps, and how deep a line after it would be its text (`scanner.Tail`),
 addition goes past those lines and a removal leaves none that would join it. A path is a JSON
 Pointer (RFC 6901), the one syntax the three data models share.
 
+What of the text around an entry between brackets is the entry's is decided once, for the
+three formats, by `edit.List`: an element or a member of a JSONC array or object, of a TOML
+array or inline table, of a YAML flow collection. An editor gives it the positions of the
+brackets and of the entries, and how its format's text falls into lines and comments
+(`edit.Syntax`); it gives back the splices.
+
+- An entry's lines are its own where nothing but its comma and comments stand on them
+  beside it. A removal then takes them whole, the comment after the entry with them. On a
+  line it shares, the entry goes and the comment stays, since it may be about the rest.
+- The comma after an entry goes with it, on whatever line it is. The comma before it goes
+  instead where it starts the entry's line (`, entry`), or where the entry was the last and
+  the list has no comma after its last.
+- A comment above an entry, or between it and a comma on a later line, is nobody's: it
+  stays where it is. No rule tells one about the entry from a heading over several.
+- A new entry goes right before the one it is put before, so below the comment above that.
+  At the end it goes after the last one's comment, which stays with its entry, and above
+  the comments on the lines below. It has a line of its own where the first entry has one,
+  or where a comment ends the last one's line, with the line break the text uses there.
+
+A YAML block collection has no commas and its lines are its structure, and a TOML section
+is lines alone, so those stay their editors' own; they take a line's comment by the same
+rule.
+
 An edit is kept only if the text it makes reads whole. The editor holds the text and
 that read on an arena of its own (`edit.Held`), so the read that checked one edit finds
 the next one's place: a session of n edits reads the text n + 1 times. TOML and YAML

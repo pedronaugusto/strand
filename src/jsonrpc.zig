@@ -148,13 +148,12 @@ pub fn decodeBatch(arena: Allocator, bytes: []const u8, options: DecodeOptions) 
     var unread: Diagnostics = .{};
     const diagnostics = options.diagnostics orelse &unread;
     diagnostics.* = .{};
-    if (!isBatch(bytes)) return refuse(diagnostics, .invalid_request, "a batch is a JSON array");
-    const raws = json.parseLeaky([]const json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.SyntaxError, error.InvalidUtf8 => return refuse(diagnostics, .parse_error, "the batch is not JSON"),
-        error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => return refuse(diagnostics, .invalid_request, "the batch is past a limit"),
-        else => return refuse(diagnostics, .invalid_request, "the batch is not an array of messages"),
-    };
+    if (!isBatch(bytes)) {
+        // Whether it is JSON at all is what the answer turns on.
+        _ = json.parseLeaky(json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| return refuseBatch(diagnostics, err);
+        return refuse(diagnostics, .invalid_request, "a batch is a JSON array");
+    }
+    const raws = json.parseLeaky([]const json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| return refuseBatch(diagnostics, err);
     if (raws.len == 0) return refuse(diagnostics, .invalid_request, "the batch is empty");
     const elements = try arena.alloc(Element, raws.len);
     for (raws, elements) |raw, *element| {
@@ -234,6 +233,15 @@ fn refuse(diagnostics: *Diagnostics, code: Code, reason: []const u8) DecodeError
     diagnostics.code = code;
     diagnostics.reason = reason;
     return if (code == .parse_error) error.Malformed else error.Invalid;
+}
+
+fn refuseBatch(diagnostics: *Diagnostics, err: json.ParseError([]const json.Raw)) DecodeError {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.SyntaxError, error.InvalidUtf8 => refuse(diagnostics, .parse_error, "the batch is not JSON"),
+        error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => refuse(diagnostics, .invalid_request, "the batch is past a limit"),
+        else => refuse(diagnostics, .invalid_request, "the batch is not an array of messages"),
+    };
 }
 
 fn refuseMembers(diagnostics: *Diagnostics, err: json.MembersError, bytes: []const u8) DecodeError {

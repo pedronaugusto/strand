@@ -164,6 +164,12 @@ test "a batch that is not JSON, empty, past a limit or not an array is refused w
     for ([_]struct { []const u8, jsonrpc.DecodeError, jsonrpc.Code }{
         .{ "[{\"jsonrpc\":\"2.0\",", error.Malformed, .parse_error },
         .{ "[01]", error.Malformed, .parse_error },
+        .{ "", error.Malformed, .parse_error },
+        .{ " \n", error.Malformed, .parse_error },
+        .{ "garbage", error.Malformed, .parse_error },
+        .{ "{\"jsonrpc\":", error.Malformed, .parse_error },
+        .{ "{} {}", error.Malformed, .parse_error },
+        .{ "7", error.Invalid, .invalid_request },
         .{ "[]", error.Invalid, .invalid_request },
         .{ "[1,2,3,4,5]", error.Invalid, .invalid_request },
         .{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", error.Invalid, .invalid_request },

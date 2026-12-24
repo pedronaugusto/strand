@@ -405,8 +405,9 @@ pub fn integer(comptime T: type, text: []const u8, c: *core.Context) core.Decode
 fn hexadecimal(comptime T: type, negative: bool, digits: []const u8, c: *core.Context) core.DecodeError!T {
     try c.chargeWork(digits.len);
     const bits = @typeInfo(T).int.bits;
-    // Wide enough for the magnitude of any `T`, the signed minimum's included.
-    const Magnitude = @Int(.unsigned, @max(bits, 1));
+    // Wide enough for the magnitude of any `T`, the signed minimum's included,
+    // and for a digit and the 16 it is multiplied by.
+    const Magnitude = @Int(.unsigned, @max(bits, 8));
     var magnitude: Magnitude = 0;
     for (digits) |digit| {
         const nibble = std.fmt.charToDigit(digit, 16) catch return error.SyntaxError;

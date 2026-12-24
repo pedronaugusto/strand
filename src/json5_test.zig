@@ -136,6 +136,15 @@ test "JSON5 numbers: hexadecimal, signs, bare points, Infinity and NaN" {
     for (value.value.array, [_][]const u8{ "0x1F", "+1", ".5", "-Infinity", "NaN" }) |item, lexeme| try std.testing.expectEqualStrings(lexeme, item.number);
 }
 
+test "JSON5 integers of any width, in decimals and hexadecimal" {
+    const Narrow = struct { a: u3, b: i5, c: u7, d: i1 };
+    var parsed = try json.json5.parse(Narrow, gpa, "{a: 0x7, b: -0x10, c: 127, d: -0x1}", .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(Narrow{ .a = 7, .b = -16, .c = 127, .d = -1 }, parsed.value);
+    for ([_][]const u8{ "{a: 0x8, b: 0, c: 0, d: 0}", "{a: 0, b: 0x10, c: 0, d: 0}", "{a: 0, b: -0x11, c: 0, d: 0}", "{a: 0, b: 0, c: 0x80, d: 0}", "{a: 0, b: 0, c: 0, d: 0x1}", "{a: 0x100, b: 0, c: 0, d: 0}" }) |input|
+        try std.testing.expectError(error.NumberOutOfRange, json.json5.parse(Narrow, gpa, input, .{}));
+}
+
 test "JSON5 white space and comments" {
     // The vertical tab, the form feed, U+00A0, U+FEFF, U+2028, U+2029 and the
     // space separators; a line comment ends at a carriage return or U+2028 too.

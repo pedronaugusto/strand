@@ -104,6 +104,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Edit.set` of the value of a `?` with no key in a flow mapping (`{a: 1, ? }`) keeps the key empty, where it made it the text `?`.
 - YAML: each empty line after an escaped line break in a double-quoted string is a line feed, as YAML 1.2 has it: `"a\`, an empty line and `b"` read as `a b`, and one line feed was lost of more.
 - `json.write` writes every finite float of a `std.json.Value`, in the spelling an `f64` has: past about 1e128 and below about 1e-125 it was `error.NumberOutOfRange`, and from 1e21 its decimals were written out. `json.json5.write` writes one that is not finite as `Infinity`, `-Infinity` or `NaN`, as it does an `f64`, where it was `error.UnsupportedValue`.
+- `json.json5` reads integers narrower than 8 bits; a type with one did not compile.
 
 ## [0.17.1] - 2026-12-22
 

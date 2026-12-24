@@ -546,11 +546,13 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     self.skipped += torn;
                     self.fault.framing(self.number);
                 }
-                if (limit.exceeds(length, self.options.max_line_bytes)) {
+                // A length past what a `usize` holds is past any limit.
+                const payload = std.math.cast(usize, length);
+                if (payload == null or limit.exceeds(payload.?, self.options.max_line_bytes)) {
                     self.fault.framing(self.number);
                     return error.LineTooLong;
                 }
-                const physical: usize = @intCast(length + @intFromBool(whole.trailing_cr));
+                const physical = payload.? + @intFromBool(whole.trailing_cr);
                 const record = self.record.held();
                 return record[record.len - physical ..];
             }

@@ -160,14 +160,14 @@ fn emitStruct(comptime T: type, value: T, out: anytype, c: *ctx.Context, active:
     // A comptime field is part of the value as any other is: an
     // anonymous literal's constants are written as its members.
     inline for (i.field_names) |name| {
-        if (!(try omit(T, name, value, c))) count += 1;
+        if (!(try omit(@TypeOf(out.*), T, name, value, c))) count += 1;
     }
     if (comptime separatesContent(@TypeOf(out.*))) out.holdsContent(try recordContent(@TypeOf(out.*), T, value, c));
     try begin(out, c, if (i.is_tuple) .tuple else .record, @typeName(T), count);
     defer c.leave();
     inline for (i.field_names) |name| {
         const f = comptime descriptor.field(T, name);
-        if (!(try omit(T, name, value, c))) {
+        if (!(try omit(@TypeOf(out.*), T, name, value, c))) {
             if (!i.is_tuple) {
                 try c.node();
                 try c.span(f.name.len, true);
@@ -195,7 +195,7 @@ fn separatesContent(comptime Out: type) bool {
 fn recordContent(comptime Out: type, comptime T: type, value: T, c: *ctx.Context) ctx.EncodeError!bool {
     if (comptime @typeInfo(T).@"struct".is_tuple) return false;
     inline for (@typeInfo(T).@"struct".field_names) |name| {
-        if (comptime std.mem.eql(u8, descriptor.field(T, name).name, Out.content_key)) return !try omit(T, name, value, c);
+        if (comptime std.mem.eql(u8, descriptor.field(T, name).name, Out.content_key)) return !try omit(Out, T, name, value, c);
     }
     return false;
 }
@@ -214,9 +214,15 @@ fn begin(out: anytype, c: *ctx.Context, kind: model.Kind, name: []const u8, n: u
     try c.count(n);
     try out.begin(kind, name, n, c);
 }
-fn omit(comptime T: type, comptime name: []const u8, value: T, c: *ctx.Context) ctx.EncodeError!bool {
+/// Whether a field is left out of its record. In a format whose record has a
+/// place for every field (`columns`) leaving one out names nothing: the place
+/// is still there, empty, and reads back as an empty value and not as a member
+/// that was not given. So a value goes in its place, whatever its type would
+/// leave out where members are named.
+fn omit(comptime Out: type, comptime T: type, comptime name: []const u8, value: T, c: *ctx.Context) ctx.EncodeError!bool {
     const policy = comptime descriptor.field(T, name);
     if (policy.skip_encode) return true;
+    if (comptime @hasDecl(Out, "columns") and Out.columns) return false;
     const declared = comptime descriptor.fieldOptions(T, name);
     // A tuple keeps its positions, a null in it included.
     if (c.omit_nulls and comptime !@typeInfo(T).@"struct".is_tuple and @typeInfo(@FieldType(T, name)) == .optional and !@hasField(@TypeOf(declared), "codec")) {
@@ -452,7 +458,7 @@ fn tagged(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*c
             }
             const count = if (@hasField(@TypeOf(opt), "content")) 2 else if (F == void) 1 else blk: {
                 var n: usize = 1;
-                inline for (@typeInfo(F).@"struct".field_names, @typeInfo(F).@"struct".field_attrs) |name, attrs| if (!attrs.@"comptime" and !try omit(F, name, v, c)) {
+                inline for (@typeInfo(F).@"struct".field_names, @typeInfo(F).@"struct".field_attrs) |name, attrs| if (!attrs.@"comptime" and !try omit(@TypeOf(out.*), F, name, v, c)) {
                     n += 1;
                 };
                 break :blk n;
@@ -480,7 +486,7 @@ fn tagged(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*c
             } else if (F != void) {
                 inline for (@typeInfo(F).@"struct".field_names, @typeInfo(F).@"struct".field_attrs) |name, attrs| {
                     if (attrs.@"comptime") continue;
-                    if (!try omit(F, name, v, c)) {
+                    if (!try omit(@TypeOf(out.*), F, name, v, c)) {
                         const policy = comptime descriptor.field(F, name);
                         try c.node();
                         try c.span(policy.name.len, true);

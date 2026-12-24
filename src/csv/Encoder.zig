@@ -2,8 +2,9 @@
 //! row, CRLF after each (or LF), a field quoted when it holds the delimiter,
 //! the quote or a line break, is empty text, or starts its row with a
 //! byte-order mark, with its quotes doubled. A
-//! row's fields go in the header's order: one the core leaves out (a null
-//! omitted, a default left off) is an empty field. A null is an empty field.
+//! row's fields go in the header's order, each in its column whatever its type
+//! leaves out elsewhere (a default, say): an empty field is a null, not a field
+//! left out. One never written (`skip_encode`) is an empty field.
 //! A row with nothing on its line (its one field a null, or no field at all)
 //! is `UnsupportedValue`: a reader passes over an empty line.
 //! A field holds a value alone: a record, a sequence or a union in one is
@@ -16,6 +17,8 @@ const fields = @import("text.zig");
 pub const Format = Decoder.Format;
 pub const capabilities = Decoder.capabilities;
 pub const canonical = false;
+/// A row has a place for every field: see `core/encode.zig`'s `omit`.
+pub const columns = true;
 pub const Error = core.EncodeError || std.Io.Writer.Error;
 
 const Frame = enum { none, rows, record, tuple, done };
@@ -138,8 +141,8 @@ pub fn nullValue(self: *Self, c: *core.Context) Error!void {
 pub fn unit(self: *Self, c: *core.Context) Error!void {
     try self.scalarField("", false, c);
 }
-/// A struct row's field name: the header's column it is, past any the row
-/// left out, which are empty fields.
+/// A struct row's field name: the header's column it is, past any never
+/// written, which are empty fields.
 pub fn key(self: *Self, name: []const u8, c: *core.Context) Error!void {
     if (self.frame != .record or self.pending != null) return error.CustomRejected;
     try c.chargeWork(name.len);

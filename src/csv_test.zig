@@ -343,6 +343,48 @@ test "a row whose line would be empty is refused" {
     try std.testing.expectEqualStrings("a,b\r\n,\r\n", out.written());
 }
 
+test "a field its type leaves out elsewhere is in its column" {
+    const Setting = struct {
+        mode: Mode = .fast,
+        level: u8 = 3,
+        name: []const u8 = "main",
+        cap: ?u8 = 7,
+        port: u16 = 0,
+        pub const strand = .{ .fields = .{
+            .mode = .{ .omit = .default_value },
+            .level = .{ .omit = .default_value },
+            .name = .{ .omit = .default_value },
+            .cap = .{ .omit = .null_value },
+            .port = .{ .omit_if = isZero },
+        } };
+        fn isZero(port: u16) bool {
+            return port == 0;
+        }
+    };
+    const settings = [_]Setting{ .{}, .{ .mode = .careful, .cap = null, .port = 80 }, .{ .name = "" } };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try csv.write(&out.writer, &settings, .{});
+    try std.testing.expectEqualStrings("mode,level,name,cap,port\r\nfast,3,main,7,0\r\ncareful,3,main,,80\r\nfast,3,\"\",7,0\r\n", out.written());
+    var parsed = try csv.parse([]const Setting, gpa, out.written(), .{});
+    defer parsed.deinit();
+    for (settings, parsed.value) |want, got| {
+        try std.testing.expectEqual(want.mode, got.mode);
+        try std.testing.expectEqual(want.level, got.level);
+        try std.testing.expectEqualStrings(want.name, got.name);
+        try std.testing.expectEqual(want.cap, got.cap);
+        try std.testing.expectEqual(want.port, got.port);
+    }
+    // A row of one default is a row, not an empty line.
+    const Alone = struct {
+        level: u8 = 3,
+        pub const strand = .{ .fields = .{ .level = .{ .omit = .default_value } } };
+    };
+    out.clearRetainingCapacity();
+    try csv.write(&out.writer, &[_]Alone{.{}}, .{});
+    try std.testing.expectEqualStrings("level\r\n3\r\n", out.written());
+}
+
 const Generated = struct {
     text: []const u8,
     raw: []const u8,

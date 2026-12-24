@@ -706,8 +706,12 @@ same pass, what does not fit dropped, and written again straight out. So a row r
 leaves nothing, with no storage of the writer's own, and only a destination that fails
 can leave part of one: the writer then takes no more rows, since the next would go on
 in the middle of a line. The header's names are the
-struct's, as the core writes them (`core.wireNames`), so a field the core leaves out of
-a row is an empty field in its column. A document's dialect reaches its decoder inside
+struct's, as the core writes them (`core.wireNames`), and a row
+has a column for every one. Leaving a field out of a row would leave its column empty,
+which reads back as a null or an empty text and never as the field's default: so the
+encoder declares `columns`, and the core writes every field in its place, whatever
+`omit`, `omit_if` or a null left out elsewhere say. Only a field never written
+(`skip_encode`) is an empty one. A document's dialect reaches its decoder inside
 the acquisition, which takes a decoder value with a `run` method for a decoder that
 carries settings.
 

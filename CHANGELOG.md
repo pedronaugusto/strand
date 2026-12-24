@@ -63,6 +63,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `csv.Writer.write` that refuses a row, on a NaN in its second column say, leaves nothing of it: its first fields stayed on the line, and the next row was written onto them. The header goes out with the first row written, not with one refused. After the destination itself fails within a row, every later row is `error.WriteFailed`, and `csv.Writer.broken` says so.
 - `csv.parse`, `parseOwned`, `parseLeaky` and `parseLeakySeeded` pass over a byte-order mark before the document, as `csv.Reader` does: it was part of the first column's name, so that a table Excel saved was `error.UnknownField`. Text that starts a row with one is written quoted, and reads back as it was.
 - A CSV row holds every field its type has: one left out by `omit` or `omit_if`, a field equal to its default say, was an empty field, which reads back as empty text, as a null, or not at all.
+- `csv.Reader(T)` compiles for a `T` whose codec has an error of its own: a row refused with it is `error.MalformedRow`, and `error.CustomRejected` in `fault`, as the JSON Lines readers say it.
 
 ## [0.17.1] - 2026-12-22
 

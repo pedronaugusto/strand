@@ -192,6 +192,23 @@ test "a byte-order mark before a document is no part of it, whole and streamed" 
     try std.testing.expectEqualStrings("\u{feff}a", (try rows.next()).?.value[0]);
 }
 
+test "a row a codec refuses with an error of its own is malformed, and the reader reads on" {
+    const Even = struct {
+        value: u8,
+        pub fn strandDeserialize(access: anytype) (@TypeOf(access.*).Error || error{Odd})!@This() {
+            const value = try access.read(u8);
+            return if (value % 2 == 0) .{ .value = value } else error.Odd;
+        }
+    };
+    var source: std.Io.Reader = .fixed("n\n1\n2\n");
+    var rows: csv.Reader(struct { n: Even }) = .init(gpa, &source, .{});
+    defer rows.deinit();
+    try std.testing.expectError(error.MalformedRow, rows.next());
+    try std.testing.expectEqual(error.CustomRejected, rows.fault.err.?);
+    try std.testing.expectEqual(2, rows.fault.line);
+    try std.testing.expectEqual(2, (try rows.next()).?.value.n.value);
+}
+
 test "a line of tabs or spaces is a row, whole and streamed" {
     const Three = struct { a: ?u8, b: ?u8, c: ?u8 };
     const One = struct { note: []const u8 };

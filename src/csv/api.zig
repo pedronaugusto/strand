@@ -8,6 +8,7 @@ const WireDecoder = @import("Decoder.zig");
 const WireEncoder = @import("Encoder.zig");
 const fields = @import("text.zig");
 const LineReader = @import("../jsonl/line/reader.zig").LineReader;
+const line_mod = @import("../jsonl/line.zig");
 pub const Format = WireDecoder.Format;
 pub const capabilities = WireDecoder.capabilities;
 pub const Dialect = fields.Dialect;
@@ -226,7 +227,8 @@ pub fn Reader(comptime T: type) type {
         /// field: the lines up to the field's end are the rest of that row.
         refused_open: bool = false,
         rows: u64 = 0,
-        /// What the last malformed row was refused for, and its line.
+        /// What the last malformed row was refused for, and its line: an error
+        /// of a codec's own is `CustomRejected`.
         fault: struct { line: u64 = 0, err: ?core.DecodeError = null } = .{},
 
         pub fn init(gpa: std.mem.Allocator, input: *std.Io.Reader, options: Options) Self {
@@ -317,8 +319,7 @@ pub fn Reader(comptime T: type) type {
                 }) orelse return null;
                 self.header_done = true;
                 self.names = self.readNames(head.bytes) catch |err| {
-                    self.fault = .{ .line = head.line, .err = err };
-                    return error.MalformedRow;
+                    return self.refused(head, err);
                 };
             }
             const row = (try self.record()) orelse return null;
@@ -326,12 +327,15 @@ pub fn Reader(comptime T: type) type {
             var c = core.Context.init(self.arena.allocator(), options.limits, .borrowed);
             c.acceptance = acceptance(options);
             c.diagnostics = options.diagnostics;
-            const value = self.parseRow(&c, row.bytes) catch |err| {
-                self.fault = .{ .line = row.line, .err = err };
-                return error.MalformedRow;
-            };
+            const value = self.parseRow(&c, row.bytes) catch |err| return self.refused(row, err);
             self.rows += 1;
             return .{ .value = value, .number = self.rows, .line = row.line, .offset = row.offset };
+        }
+
+        /// What a call ends with whose record was not read.
+        fn refused(self: *Self, from: Record, err: anytype) error{MalformedRow} {
+            self.fault = .{ .line = from.line, .err = line_mod.decodeError(err) };
+            return error.MalformedRow;
         }
 
         fn parseRow(self: *Self, c: *core.Context, bytes: []const u8) Decode(T).Error!T {

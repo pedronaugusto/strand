@@ -672,7 +672,8 @@ reference to one is refused. UTF-8 and UTF-16 by its byte-order mark are read; a
 declared in another encoding is read only when it is ASCII. The writer quotes and escapes
 what XML needs, writes attributes before children (declare `@` fields first), leaves a
 null field out, and refuses a character XML cannot hold. White space between child
-elements is formatting, and read only where the element's content is mixed.
+elements is formatting, and read only where the element's content is mixed; white space
+that is all an element holds is its text, and nothing to a record with no `$text`.
 [examples/listing.zig](examples/listing.zig) reads a bucket listing.
 
 <!-- BEGIN GENERATED zig build docs -- xml -->

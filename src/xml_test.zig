@@ -346,6 +346,45 @@ test "a union's content that is a sequence is every element of its name, as a fi
     try std.testing.expectEqualDeep(&[_]Text{ .{ .n = 7 }, .{ .n = 8 } }, run.value.v);
 }
 
+test "white space alone in an element is its text to a type that has one, and nothing to a record that has none" {
+    const List = struct { item: []const []const u8 = &.{}, @"@n": u8 = 7 };
+    for ([_][]const u8{ "<list/>", "<list>\n</list>", "<list>\r\n\t </list>", "<list>\n<item>a</item>\n</list>" }, [_]usize{ 0, 0, 0, 1 }) |input, items| {
+        var parsed = try xml.parse(List, gpa, input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(items, parsed.value.item.len);
+        try std.testing.expectEqual(@as(u8, 7), parsed.value.@"@n");
+    }
+    try std.testing.expectError(error.UnknownField, xml.parse(List, gpa, "<list>\nx</list>", .{}));
+    var held = try xml.parse(struct { list: ?List = null }, gpa, "<r><list>\n</list></r>", .{});
+    defer held.deinit();
+    try std.testing.expectEqual(@as(usize, 0), held.value.list.?.item.len);
+    // A union tagged inside its element, the tag first or not.
+    const Tagged = union(enum) {
+        list: List,
+        none,
+        pub const strand = .{ .tag = "@kind" };
+    };
+    for ([_][]const u8{ "<r kind=\"list\" n=\"1\">\n</r>", "<r n=\"1\" kind=\"list\">\n</r>" }) |input| {
+        var parsed = try xml.parse(Tagged, gpa, input, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(u8, 1), parsed.value.list.@"@n");
+    }
+    var none = try xml.parse(Tagged, gpa, "<r kind=\"none\">\n</r>", .{});
+    defer none.deinit();
+    try std.testing.expectEqual(.none, std.meta.activeTag(none.value));
+    try std.testing.expectError(error.UnknownField, xml.parse(Tagged, gpa, "<r kind=\"none\">x</r>", .{}));
+    // Text, a record's `$text` and an element's content keep it.
+    var text = try xml.parse([]const u8, gpa, "<r>\n</r>", .{});
+    defer text.deinit();
+    try std.testing.expectEqualStrings("\n", text.value);
+    var note = try xml.parse(struct { @"$text": []const u8 = "" }, gpa, "<r>\n</r>", .{});
+    defer note.deinit();
+    try std.testing.expectEqualStrings("\n", note.value.@"$text");
+    var element = try xml.parse(xml.Element, gpa, "<r>\n</r>", .{});
+    defer element.deinit();
+    try std.testing.expectEqualStrings("\n", element.value.child("$text").?.text);
+}
+
 test "what XML cannot hold is refused when written" {
     const T = struct { a: []const u8 };
     var buffer: [64]u8 = undefined;

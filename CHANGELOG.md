@@ -83,6 +83,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `jsonl.Tail.last` under `.on_malformed = .skip` holds only the records it returns: each line passed over stayed in the result, so that looking for a few records in a long log of others held as much as the log.
 - `xml` reads each union of a list tagged inside its element (`strand.tag`) from its own element. Where the tag was not the first member, every one after the first was read from the last member of the one before it, so its fields took their defaults, or it was refused. A value a codec holds (`hold`) from a sequence was misread alike, and what is refused in a list is now placed at the item it is in.
 - `xml` reads a union written with a tag and a content (`strand.tag`, `strand.content`) back where the content is a sequence: every element of its name is an item, as for a field, where two were `error.DuplicateField` and one was opened for items inside it. A content that is an attribute or the element's text is read too. A value a codec holds from a record is read as a field of the type would be.
+- `xml` reads an element that holds only white space (`<list>\n</list>`) as a record with no `$text` as it reads `<list/>`, where it was `error.UnknownField`. A type that has a `$text`, text and `xml.Element` still get the white space.
 
 ## [0.17.1] - 2026-12-22
 

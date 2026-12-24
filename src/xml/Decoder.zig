@@ -184,6 +184,19 @@ pub fn atEnd(self: *Self) Error!bool {
     };
 }
 
+/// Whether the member whose key was read last is white space alone: content
+/// to a type that names `$text`, or takes any key, and else only how the
+/// document is laid out.
+pub fn formatting(self: *const Self) bool {
+    if (self.frames.items.len == 0) return false;
+    const e = switch (self.frames.items[self.frames.items.len - 1]) {
+        .element => |e| e,
+        else => return false,
+    };
+    const node = self.doc.?.nodes.items[e.value orelse return false];
+    return node.kind == .text and node.blank;
+}
+
 pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
     const d = try self.load(c);
     const frame = self.top() orelse return self.root(d, c, request);

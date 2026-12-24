@@ -914,6 +914,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     const payload_start = self.valueStart();
                     try self.skip();
                     payload = .{ .start = payload_start, .end = self.backend.offset() };
+                } else if (try self.passFormatting()) {
+                    count -= 1;
                 } else {
                     // Beside a content nothing else is the arm's; without one
                     // the arm's own record says what it knows.
@@ -980,6 +982,15 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 return @unionInit(T, opt.other, try deserialize(F, &backend, self.context, reading));
             }
             return error.UnknownVariant;
+        }
+        /// Passes over the member whose key was just read, one no name of the
+        /// type is, where the format says it is only how the text is laid out
+        /// (`formatting`: XML's white space): whether it was.
+        fn passFormatting(self: *Self) Error!bool {
+            if (comptime !@hasDecl(Backend, "formatting")) return false;
+            if (!self.backend.formatting()) return false;
+            try self.skip();
+            return true;
         }
         /// Refuses a union's content that came again, at `again`, where the
         /// payload `F` is no sequence for it to be another item of.
@@ -1285,6 +1296,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     },
                     else => unreachable,
                 } else {
+                    if (try self.passFormatting()) continue;
                     if (unknown == .reject) {
                         if (self.context.diagnostics) |d| d.field(name);
                         return error.UnknownField;
@@ -1833,6 +1845,10 @@ fn Filtered(comptime Backend: type) type {
             if (comptime !@hasDecl(Backend, "opened")) return null;
             const n = self.backend.opened() orelse return null;
             return if (self.level == 1) n - 1 else n;
+        }
+        pub fn formatting(self: *const Self) bool {
+            if (comptime !@hasDecl(Backend, "formatting")) return false;
+            return self.backend.formatting();
         }
         pub const Replayed = Backend;
         pub fn replay(self: *const Self, into: *Backend, start: usize, end: usize) void {

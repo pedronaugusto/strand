@@ -89,6 +89,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `xml.Scanner` reads a document past 4 GiB: the first element opened past there stopped a safe build, and in any other could be matched with the wrong end tag.
 - `urlencoded.write` refuses a member's name that holds `[` or `]` with `error.UnsupportedValue`. A map's key `a[b]` was written as `a%5Bb%5D`, which every reader of bracketed names takes for the member `b` of a record `a`, and `a]` as a name `urlencoded.parse` refuses.
 - `urlencoded` passes over a field the type does not have, under `.ignore_unknown_fields`, whatever its pairs are: `items[][name]=x`, and one name given both `x[]=` and `x[a]=`, were `error.UnexpectedType`.
+- `urlencoded.parse` reads a union at the root (`square=4`), which `urlencoded.write` wrote and it refused with `error.UnexpectedType`.
 
 ## [0.17.1] - 2026-12-22
 

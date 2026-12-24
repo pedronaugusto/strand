@@ -152,6 +152,21 @@ test "what the writer writes reads back as it was" {
     try std.testing.expectEqual(4, got.present);
 }
 
+test "a union at the root is its arm's member, written and read back" {
+    for ([_]Shape{ .{ .square = 4 }, .{ .circle = .{ .radius = 1.5 } }, .empty }, [_][]const u8{ "square=4", "circle%5Bradius%5D=1.5", "empty=" }) |shape, expected| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try form.write(&out.writer, shape, .{});
+        try std.testing.expectEqualStrings(expected, out.written());
+        var parsed = try form.parse(Shape, gpa, out.written(), .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualDeep(shape, parsed.value);
+    }
+    try std.testing.expectError(error.UnknownVariant, form.parse(Shape, gpa, "triangle=1", .{}));
+    // One arm and nothing beside it.
+    if (form.parse(Shape, gpa, "square=4&square=5", .{})) |_| return error.TestUnexpectedResult else |_| {}
+}
+
 fn longNameSweep(a: std.mem.Allocator, name: []const u8) !void {
     var buffer: [8192]u8 = undefined;
     var out = std.Io.Writer.fixed(&buffer);

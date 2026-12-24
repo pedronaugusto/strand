@@ -286,7 +286,8 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
     if (self.frames.items.len == 0) {
         if (self.root_done) return error.SyntaxError;
         switch (request.expected) {
-            .record, .map, .unknown => {},
+            // A union is the one member named for its arm.
+            .record, .map, .variant, .unknown => {},
             else => return error.UnexpectedType,
         }
         self.root_done = true;

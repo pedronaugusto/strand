@@ -2483,6 +2483,31 @@ test "a sync that fails stops the writer, and nothing is synced after it" {
     try testing.expectEqual(@as(u32, 2), hooked.syncs());
 }
 
+test "a sync the task's cancel stops is no fault of the file's" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const hooked = try Seam.create(testing.allocator, testing.io, .{ .plan = &.{.{
+        .at = .{ .nth = .{ .call = seam.data_sync, .n = 1 } },
+        .fault = .canceled,
+    }} });
+    defer hooked.destroy();
+    const io = hooked.io();
+    const file = try tmp.dir.createFile(io, "log.jsonl", .{});
+    defer file.close(io);
+
+    var buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &buffer);
+    var log: jsonl.Writer(Event) = .initFile(&file_writer, .{ .sync = .per_record });
+    try testing.expectError(error.Canceled, log.write(.{ .kind = "one", .at = 1 }));
+    // The record is in the file, unsynced, and the next sync takes it along.
+    try testing.expect(!log.sync_failed);
+    try testing.expectEqual(@as(u64, 1), log.count);
+    try testing.expect(try file.length(io) > 0);
+    try testing.expectEqual(jsonl.Reached.none, log.reached);
+    try log.sync();
+    try testing.expectEqual(jsonl.Reached.expected(.data), log.reached);
+}
+
 test "only a file writer takes a sync policy" {
     const Log = jsonl.Writer(Event);
     // Asking a writer with no file for syncs does not compile: the setting

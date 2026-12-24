@@ -120,6 +120,10 @@ const shared = struct {
         /// record — and it is not a thing to write past either. Deal with
         /// the file, then build a writer over it.
         ///
+        /// A sync the `std.Io` cancels is `error.Canceled`, and nothing has
+        /// failed: the records are in the file, not synced, and the writer
+        /// takes more. The next sync covers them too.
+        ///
         /// There is no setting that drains on a timer. A writer is only
         /// ever called when there is a record, so a timer would need a
         /// task of its own, and this package does not own one — a caller
@@ -173,8 +177,9 @@ const shared = struct {
     /// What `write` can report beyond what writing the value can: a sync the
     /// file refused, `SyncFailed` (ask the file for diagnostics), and this
     /// writer's own bound, `LineTooLong`, if it was given one. `OutOfMemory`
-    /// is bounded record storage refusing to grow.
-    pub const Failure = std.mem.Allocator.Error || error{ SyncFailed, LineTooLong };
+    /// is bounded record storage refusing to grow, and `Canceled` the task
+    /// being canceled while the file was synced.
+    pub const Failure = std.mem.Allocator.Error || std.Io.Cancelable || error{ SyncFailed, LineTooLong };
 };
 
 /// Writes values as JSON Lines to a `*std.Io.Writer`, and counts them.
@@ -445,7 +450,10 @@ pub fn Writer(comptime T: type) type {
         fn drainAndSync(self: *Self) Error!void {
             try self.flushOutput();
             const dest = (self.file orelse return self.syncFault()).writer;
-            self.reached = airlock.syncFile(dest.io, dest.file, .{ .level = .data }) catch return self.syncFault();
+            self.reached = airlock.syncFile(dest.io, dest.file, .{ .level = .data }) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => return self.syncFault(),
+            };
         }
 
         /// `initFile` knows the concrete writer behind `output`. Calling its

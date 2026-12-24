@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `core.edit.lineStart`, `core.edit.lineEnd` and `core.edit.indentation` are methods of `core.edit.Syntax`, which says how a format's text falls into lines and comments: `core.edit.lineStart(text, at)` is `syntax.lineStart(text, at)`.
 - `core.edit.Text.spliced` is gone: `core.edit.applied` makes the text of any number of splices.
 - `yaml.Value` has one more arm, `number`: a number neither an `i128` nor an `f64` holds, as it is spelled. A `switch` over a value that names every arm names it too; written to another format than YAML it is `error.NumberOutOfRange`.
+- `jsonl.Writer(T).Error` has `error.Canceled`: a sync the task's cancel stopped, which was `error.SyncFailed` and stopped the writer for good. The records are in the file, unsynced, the writer takes more, and the next sync covers them.
 
 ### Added
 

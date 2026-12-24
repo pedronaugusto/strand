@@ -69,6 +69,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ini.write` puts an empty line before a first key that begins with U+FEFF: at the start of a document it was read back as a byte-order mark, and the key without it.
 - `zon` reads a whole number past 64 bits as the float nearest it. Each of its digits was rounded, so that an `f128` of 1e50 written came back as its neighbour, and an `f64` near a midpoint was one unit off.
 - `zon` reads a whole number written with zeros after its point into any integer that holds it: `100.0` as a `u8` was `error.NumberOutOfRange`, since the zeros were counted against the type.
+- `zon` passes over a byte-order mark before the document, as `std.zon` does, where it was `error.SyntaxError`.
 
 ## [0.17.1] - 2026-12-22
 

@@ -59,7 +59,8 @@ const Self = @This();
 /// is built where it lies, field by field: its frames and keys are kilobytes
 /// that a struct literal would build elsewhere and copy, unread.
 pub fn init(self: *Self, c: *core.Context, bytes: []const u8) void {
-    self.begin(bytes, text.skipTrivia(bytes, 0), c.allocator());
+    const from = if (std.mem.startsWith(u8, bytes, text.mark)) text.mark.len else 0;
+    self.begin(bytes, text.skipTrivia(bytes, from), c.allocator());
 }
 fn begin(self: *Self, bytes: []const u8, at: usize, allocator: std.mem.Allocator) void {
     self.input = bytes;

@@ -111,6 +111,18 @@ test "integers in every spelling and width" {
     try all(u3, &.{ "7", "8", "0b111", "0b1000" });
 }
 
+test "a byte-order mark before a document is no part of it" {
+    try all(u8, &.{ "\u{feff}5", "\u{feff} 5", "\u{feff}// c\n5", "\u{feff}", "\u{feff}\u{feff}5", " \u{feff}5", "5\u{feff}" });
+    try all(Point, &.{ "\u{feff}.{ .x = 1, .y = 2 }", ".{ .x = \u{feff}1, .y = 2 }" });
+    // A raw value is the value alone, and is not written with a mark.
+    var raw = try zon.parse(zon.Raw, testing.allocator, "\u{feff}5", .{});
+    defer raw.deinit();
+    try testing.expectEqualStrings("5", raw.value.bytes);
+    var buffer: [16]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try testing.expectError(error.InvalidRaw, zon.write(&out, zon.Raw{ .bytes = "\u{feff}5" }, .{}));
+}
+
 test "a whole number's zeros after the point are not held to the integer's width" {
     try all(u8, &.{ "100.0", "1.000", "255.0", "255.000_000", "256.0", "1000.0", "100.5", "0.000", "25500e-2", "25501e-2", "2.55e2", "2.550e2", "2.551e2", "0.0001", "0.00e9", "1e-400", "0e-400", "0e400", "1e400" });
     try all(u16, &.{ "65535.0", "65536.0", "6.5535000e4", "655350e-1" });

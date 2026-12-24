@@ -6,6 +6,10 @@ const aegis = @import("aegis");
 const work = @import("../core/work.zig");
 const literal = std.zig.string_literal;
 
+/// The UTF-8 byte-order mark, which may stand before a document and is no part
+/// of it, as Zig's own tokenizer reads one.
+pub const mark = "\u{feff}";
+
 pub fn isSpace(b: u8) bool {
     return b == ' ' or b == '\t' or b == '\n' or b == '\r';
 }

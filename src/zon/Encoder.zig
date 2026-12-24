@@ -420,6 +420,8 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
 }
 pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
     c.input(payload.len) catch |err| return encodeError(err);
+    // A byte-order mark may stand before a document, never before a value in one.
+    if (std.mem.startsWith(u8, payload, syntax.mark)) return error.InvalidRaw;
     var decoder: Decoder = undefined;
     decoder.init(c, payload);
     decoder.checking = true;

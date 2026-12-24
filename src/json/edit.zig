@@ -98,7 +98,7 @@ pub const Edit = struct {
         const split = path.split() orelse return error.PathNotFound;
         if (container.object) {
             var name: std.Io.Writer.Allocating = .init(a);
-            api.write(&name.writer, split.last.unescape(try a.alloc(u8, split.last.written.len)), .{}) catch |err| return inMemory(err);
+            api.write(&name.writer, split.last.unescape(try a.alloc(u8, split.last.written.len)), .{ .gpa = a }) catch |err| return inMemory(err);
             return self.add(a, container, container.children.len, name.written(), value);
         }
         if (!split.last.isEnd()) return error.PathNotFound;
@@ -168,7 +168,7 @@ pub const Edit = struct {
     fn find(self: *Edit, a: std.mem.Allocator, path: edit.Pointer) Error!Reached {
         const text = self.bytes();
         const root_start = space(text, 0);
-        if (path.done()) return .{ .place = .{ .start = root_start, .end = try valueEnd(text, root_start, self.options) } };
+        if (path.done()) return .{ .place = .{ .start = root_start, .end = try valueEnd(a, text, root_start, self.options) } };
         var place: Place = .{ .start = root_start, .end = undefined }; // `end` is set by the first token
         var rest = path;
         while (rest.next()) |token| {
@@ -249,7 +249,7 @@ pub const Edit = struct {
     /// level, each line after the first after `indent`), or on one line.
     fn spell(self: *Edit, a: std.mem.Allocator, value: anytype, indent: []const u8) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
-        api.write(&out.writer, value, .{ .limits = self.options.limits, .whitespace = .indent_2 }) catch |err| return inMemory(err);
+        api.write(&out.writer, value, .{ .limits = self.options.limits, .gpa = a, .whitespace = .indent_2 }) catch |err| return inMemory(err);
         return edit.indented(a, out.written(), indent);
     }
     /// `splice` made, if the text it makes reads as JSONC.
@@ -272,9 +272,8 @@ fn check(gpa: std.mem.Allocator, text: []const u8, options: EditOptions) Error!v
     work.editRead();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var c: core.Context = .init(arena.allocator(), options.limits, .borrowed);
-    c.acceptance.duplicates = .last;
-    checked(&c, text) catch |err| return if (err == error.OutOfMemory and c.allocation_limited) error.AllocationLimit else err;
+    var c = reading(arena.allocator(), options);
+    checked(&c, text) catch |err| return limited(&c, err);
 }
 fn checked(c: *core.Context, text: []const u8) Error!void {
     try c.input(text.len);
@@ -316,34 +315,52 @@ fn lineRest(text: []const u8, at: usize) ?usize {
     return null;
 }
 
+/// What every reading of the text is held to: the edit's limits, on `a`, and a
+/// name given twice let be.
+fn reading(a: std.mem.Allocator, options: EditOptions) core.Context {
+    var c: core.Context = .init(a, options.limits, .borrowed);
+    c.acceptance.duplicates = .last;
+    return c;
+}
+/// What reading on `c` failed with: the limit, where that is why memory ran out.
+fn limited(c: *const core.Context, err: Error) Error {
+    return if (err == error.OutOfMemory and c.allocation_limited) error.AllocationLimit else err;
+}
+
 /// Where the value at `start` ends.
-fn valueEnd(text: []const u8, start: usize, options: EditOptions) Error!usize {
+fn valueEnd(a: std.mem.Allocator, text: []const u8, start: usize, options: EditOptions) Error!usize {
     work.editRead();
-    var c: core.Context = .init(.failing, options.limits, .borrowed);
+    var c = reading(a, options);
     var d: Wire = undefined;
     d.init(&c, text);
+    defer d.deinit();
     d.checking = true;
     d.at = start;
-    if (!try d.pass(&c)) return error.SyntaxError;
+    if (!(d.pass(&c) catch |err| return limited(&c, err))) return error.SyntaxError;
     return d.last_end;
 }
 
 /// The object or array at `start`, or null where the value is neither.
 fn readContainer(a: std.mem.Allocator, text: []const u8, start: usize, options: EditOptions) Error!?Container {
     if (start >= text.len or (text[start] != '{' and text[start] != '[')) return null;
-    const object = text[start] == '{';
     work.editRead();
-    var c: core.Context = .init(.failing, options.limits, .borrowed);
+    var c = reading(a, options);
+    return containerAt(&c, a, text, start) catch |err| return limited(&c, err);
+}
+/// The object or array whose bracket is at `start`, its members on `a`.
+fn containerAt(c: *core.Context, a: std.mem.Allocator, text: []const u8, start: usize) Error!Container {
+    const object = text[start] == '{';
     var d: Wire = undefined;
-    d.init(&c, text);
+    d.init(c, text);
+    defer d.deinit();
     d.checking = true;
     d.at = start;
-    _ = (try d.open(&c, .{ .expected = if (object) .record else .sequence })) orelse return error.SyntaxError;
+    _ = (try d.open(c, .{ .expected = if (object) .record else .sequence })) orelse return error.SyntaxError;
     try c.enter();
     var children: std.ArrayList(Child) = .empty;
     var count: usize = 0;
     if (object) {
-        while (try d.passMember(&c, &count)) |m| try children.append(a, .{
+        while (try d.passMember(c, &count)) |m| try children.append(a, .{
             .name = m.name,
             .escaped = m.escaped,
             .start = @intFromPtr(m.name.ptr) - @intFromPtr(text.ptr) - 1,
@@ -351,7 +368,7 @@ fn readContainer(a: std.mem.Allocator, text: []const u8, start: usize, options: 
             .value_end = m.value_end,
         });
     } else {
-        while (try d.passElementSpan(&c, &count)) |e| try children.append(a, .{ .start = e.value_start, .value_start = e.value_start, .value_end = e.value_end });
+        while (try d.passElementSpan(c, &count)) |e| try children.append(a, .{ .start = e.value_start, .value_start = e.value_start, .value_end = e.value_end });
     }
     const end = d.last_end;
     // `start` is the container's bracket and its first child starts after it, positions the read found in `text`

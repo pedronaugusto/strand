@@ -633,3 +633,40 @@ test "YAML: a pair in a flow sequence is no mapping in braces, whatever its valu
     try braces.remove("/0/c");
     try std.testing.expectEqualStrings("[{{a: 1}: {b: 2}, d: 4}]\n", braces.bytes());
 }
+
+test "JSONC: a value of any size is written, and a document of any depth edited, on the edit's own memory" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // More names than a writer or a reader holds without an allocator.
+    const members = try a.alloc(@typeInfo(@FieldType(json.Value, "object")).pointer.child, 200);
+    for (members, 0..) |*m, i| m.* = .{ .key = try a.print("name{d}", .{i}), .value = .{ .number = "1" } };
+    const big: json.Value = .{ .object = members };
+    var e = try json.jsonc.Edit.init(gpa, "{}", .{});
+    defer e.deinit();
+    try e.set("/big", big);
+    const read = try json.jsonc.parseLeaky(struct { big: json.Value }, a, e.bytes(), .{});
+    try std.testing.expectEqualDeep(big, read.big);
+    var spelled: std.Io.Writer.Allocating = .init(a);
+    try json.write(&spelled.writer, big, .{ .gpa = a });
+    try e.set("/big", try json.parseLeaky(json.Raw, a, spelled.written(), .{}));
+    try std.testing.expectEqualDeep(big, (try json.jsonc.parseLeaky(struct { big: json.Value }, a, e.bytes(), .{})).big);
+
+    // Deeper than a reader holds without one.
+    const brackets: [200]u8 = @splat('[');
+    const closing: [200]u8 = @splat(']');
+    var deep = try json.jsonc.Edit.init(gpa, "{\"a\": " ++ brackets ++ closing ++ ", \"b\": 1}", .{ .limits = .{ .depth = 1000 } });
+    defer deep.deinit();
+    try deep.set("/b", @as(u8, 2));
+    try std.testing.expectEqualStrings("{\"a\": " ++ brackets ++ closing ++ ", \"b\": 2}", deep.bytes());
+    try deep.remove("/b");
+    try std.testing.expectEqualStrings("{\"a\": " ++ brackets ++ closing ++ "}", deep.bytes());
+
+    // A name given twice, which a document edited may hold, is no error in a
+    // value on the way either.
+    var twice = try json.jsonc.Edit.init(gpa, "{\"a\": {\"k\": 1, \"k\": 2}, \"b\": 1}", .{});
+    defer twice.deinit();
+    try twice.set("/b", @as(u8, 2));
+    try twice.set("/a/k", @as(u8, 3));
+    try std.testing.expectEqualStrings("{\"a\": {\"k\": 1, \"k\": 3}, \"b\": 2}", twice.bytes());
+}

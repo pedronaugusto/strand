@@ -92,6 +92,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `urlencoded` passes over a field the type does not have, under `.ignore_unknown_fields`, whatever its pairs are: `items[][name]=x`, and one name given both `x[]=` and `x[a]=`, were `error.UnexpectedType`.
 - `urlencoded.parse` reads a union at the root (`square=4`), which `urlencoded.write` wrote and it refused with `error.UnexpectedType`.
 - `yaml.Edit` adds a key to a pair in a flow sequence, and takes its only key out, where the value ends in a brace: in `[a: {x: 1}]` a key set in the pair became an entry after it, and the pair's key removed took the entry with it.
+- `json.jsonc.Edit` writes a value of any size and edits a document of any depth its limits allow. A map or a `json.Value` of more than 128 names, and an edit past a value nested deeper than 128, were `error.OutOfMemory` whatever memory there was; a name given twice inside a value on the way, which the document was taken with, is no longer `error.DuplicateField`.
 
 ## [0.17.1] - 2026-12-22
 

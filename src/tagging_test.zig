@@ -387,6 +387,11 @@ test "a slice in an arm is allocated once, as it is in a plain record" {
     };
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
+    try out.writer.writeAll("{\"items\":[0");
+    for (1..n) |i| try out.writer.print(",{d}", .{i});
+    try out.writer.writeAll("]}");
+    var plain = try json.parse(Items, testing.allocator, out.written(), .{});
+    defer plain.deinit();
     inline for (.{ true, false }) |tag_first| {
         out.clearRetainingCapacity();
         try out.writer.writeAll(if (tag_first) "{\"type\":\"list\",\"items\":[0" else "{\"items\":[0");
@@ -395,7 +400,7 @@ test "a slice in an arm is allocated once, as it is in a plain record" {
         var parsed = try json.parse(Tagged, testing.allocator, out.written(), .{});
         defer parsed.deinit();
         try testing.expectEqual(n, parsed.value.list.items.len);
-        try testing.expectEqual(n * @sizeOf(u32), parsed.retained_bytes);
+        try testing.expectEqual(plain.retained_bytes, parsed.retained_bytes);
     }
     // A map's entries too: the members its record holds but the tag.
     out.clearRetainingCapacity();

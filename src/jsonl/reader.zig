@@ -40,7 +40,8 @@ const shared = struct {
             /// See `Format`. A `.pretty` reader also reads minified lines,
             /// since a minified record simply parses on its first line; the
             /// cost of the tolerance is that a truncated line joins with the
-            /// one after it instead of failing on the spot.
+            /// one after it instead of failing on the spot, as far as a blank
+            /// line, or under `record_separator` the next separator.
             format: Format = .minified,
             /// See `LineReader.Options.record_separator`.
             record_separator: bool = false,
@@ -212,9 +213,10 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
 
         /// The value on a line `nextRaw` handed back, on this reader's own
         /// arena. `null` when the line is not a `T` and `on_malformed` is
-        /// `.skip`, or when an unfinished pretty record reaches the end
+        /// `.skip`, when a separator ends a pretty record that is not
+        /// finished, or when such a record reaches the end of the stream
         /// under `require_terminator`. The framing layer keeps its rewind
-        /// point in that case, so the caller can read the record again.
+        /// point in that last case, so the caller can read the record again.
         ///
         /// Ownership: exactly `next`'s — the value borrows the line, the line
         /// borrows the stream, and the next read takes both back.
@@ -296,8 +298,8 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
                 const before = record.len;
                 switch (try self.lines.join(raw.number, record)) {
                     .grown => |grown| record = grown,
-                    // The record is damaged rather than unfinished, and the
-                    // line reader has already said where and counted it.
+                    // The record is damaged or torn rather than unfinished,
+                    // and the line reader has already said where and counted it.
                     .damaged => return null,
                     .ended => |kept| {
                         if (self.options.require_terminator) return null;

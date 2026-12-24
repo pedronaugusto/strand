@@ -1778,6 +1778,95 @@ test "a torn record longer than the bound does not refuse the record after it" {
     }
 }
 
+test "a separator ends a pretty record that is not finished, and begins the next" {
+    const cases = [_]struct { input: []const u8, number: u64 }{
+        // Torn at the end of a line, and in the middle of one.
+        .{ .input = "\x1e{\n  \"kind\": \"a\",\n\x1e{\n  \"kind\": \"b\"\n}\n", .number = 3 },
+        .{ .input = "\x1e{\n  \"ki\x1e{\n  \"kind\": \"b\"\n}\n", .number = 2 },
+    };
+    for (cases) |case| for ([_]@FieldType(jsonl.LineReader.Options, "on_malformed"){ .skip, .fail }) |policy| {
+        for ([_]bool{ false, true }) |streamed| {
+            var buffer: [5]u8 = undefined;
+            var chunked: fixtures.Chunked = .init(case.input, &buffer, 2);
+            var fixed: std.Io.Reader = .fixed(case.input);
+            var reader: jsonl.Reader(Event) = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+                .format = .pretty,
+                .record_separator = true,
+                .on_malformed = policy,
+            });
+            defer reader.deinit();
+            const b = (try reader.next()).?;
+            try testing.expectEqualStrings("b", b.value.kind);
+            try testing.expectEqualStrings("{\n  \"kind\": \"b\"\n}", b.line);
+            try testing.expectEqual(case.number, b.number);
+            try testing.expectEqual(@as(u64, std.mem.findScalarLast(u8, case.input, jsonl.separator).?), b.offset);
+            try testing.expectEqual(@as(u64, 1), reader.lines.skipped);
+            try testing.expectEqual(@as(u64, 1), reader.lines.fault.line);
+            try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+            try testing.expectEqual(@as(u64, 1), reader.lines.skipped);
+        }
+    };
+}
+
+test "a separator ends a pretty record refused as too long" {
+    const input = "\x1e{\n  \"kind\": \"" ++ @as([100]u8, @splat('x')) ++ "\x1e{\"kind\":\"b\"}\r\n";
+    for ([_]bool{ false, true }) |streamed| {
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+            .format = .pretty,
+            .record_separator = true,
+            .max_line_bytes = .fromRaw(16),
+        });
+        defer reader.deinit();
+        try testing.expectError(error.LineTooLong, reader.next());
+        try testing.expectEqual(@as(u64, 0), reader.lines.offset);
+        try testing.expectEqual(@as(u64, 1), reader.lines.fault.line);
+        const b = (try reader.next()).?;
+        try testing.expectEqualStrings("b", b.value.kind);
+        try testing.expectEqual(@as(u64, 2), b.number);
+        try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+    }
+}
+
+test "a pretty separated record is the same lines however they arrive" {
+    const input = "\x1e{\r\n\"kind\":\"a\"\r\n}\r\n";
+    for ([_]bool{ false, true }) |streamed| {
+        var buffer: [5]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 2);
+        var fixed: std.Io.Reader = .fixed(input);
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+            .format = .pretty,
+            .record_separator = true,
+        });
+        defer reader.deinit();
+        try testing.expectEqualStrings("{\n\"kind\":\"a\"\n}", (try reader.next()).?.line);
+        try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+    }
+}
+
+test "a pretty separated record is held to its bound, its last carriage return aside" {
+    const record = "{\n\"kind\":\"a\"\n}";
+    for ([_][]const u8{ "\n", "\r\n", "" }) |end| for ([_]usize{ record.len, record.len - 1 }) |bound| {
+        const input = try std.mem.concat(testing.allocator, u8, &.{ "\x1e", record, end });
+        defer testing.allocator.free(input);
+        var source: std.Io.Reader = .fixed(input);
+        var reader: jsonl.Reader(Event) = .init(testing.allocator, &source, .{
+            .format = .pretty,
+            .record_separator = true,
+            .max_line_bytes = .fromRaw(bound),
+        });
+        defer reader.deinit();
+        if (bound == record.len) {
+            const line = (try reader.next()).?;
+            try testing.expectEqualStrings(record, line.line);
+            try testing.expectEqual(@as(u64, 3), reader.lines.number);
+        } else try testing.expectError(error.LineTooLong, reader.next());
+        try testing.expectEqual(@as(?jsonl.Line(Event), null), try reader.next());
+    };
+}
+
 test "a line refused as too long says how many of a named byte it held" {
     const long = "x\"" ++ @as([40]u8, @splat('y')) ++ "\"z\"";
     for ([_]bool{ false, true }) |streamed| for ([_]bool{ false, true }) |separated| {

@@ -355,22 +355,24 @@ pub const LineReader = struct {
 
     /// Notes the oversized member and count of a refused record whose bytes,
     /// so far as they are kept, are `kept`, discarding the rest of the line
-    /// from `input` when `rest` says to. Returns the bytes discarded, as
-    /// `discardLine` counts them.
-    fn refuseOversized(self: *LineReader, comptime rest: enum { whole, discard }, kept: []const u8) error{ReadFailed}!u64 {
+    /// from `input` when `rest` says to.
+    fn refuseOversized(self: *LineReader, comptime rest: Rest, kept: []const u8) error{ReadFailed}!void {
         self.oversized_counted = self.countIn(kept);
         const name = self.options.oversized_member orelse {
             self.oversized_len = null;
-            return if (rest == .discard) self.discardLine(null) else 0;
+            if (rest == .discard) try self.discardLine(null);
+            return;
         };
         var scan: MemberScan = .init(name);
         scan.feed(kept);
-        const discarded: u64 = if (rest == .discard) try self.discardLine(&scan) else 0;
+        if (rest == .discard) try self.discardLine(&scan);
         // A line the stream ended inside is scanned as far as it goes: the
         // error is reported now, and what arrives later is only discarded.
         self.noteOversized(&scan);
-        return discarded;
     }
+
+    /// Whether a refused line is already taken from `input` whole.
+    const Rest = enum { whole, discard };
 
     /// Keeps what `scan` found of `oversized_member` in a refused line.
     fn noteOversized(self: *LineReader, scan: ?*MemberScan) void {
@@ -543,8 +545,10 @@ pub const LineReader = struct {
         /// the next line may have moved the buffer, so the slice that was
         /// passed in is not to be used again.
         ended: []const u8,
-        /// The line joined on holds a raw control byte and the reader was
-        /// told to skip such a record. `fault` names it already.
+        /// The record is lost, counted in `skipped` and named in `fault`
+        /// already: the line joined on holds a raw control byte and the
+        /// reader was told to skip such a record, or in separated mode a
+        /// separator came before the record's end, which `next` goes on at.
         damaged,
     };
 
@@ -559,6 +563,9 @@ pub const LineReader = struct {
     /// held to `max_line_bytes`, the separator excluded, and the line
     /// joined on is checked for control bytes like any other; one found
     /// under `on_malformed = .skip` is `.damaged`, and counted in `skipped`.
+    /// In separated mode a separator begins the next record wherever it is,
+    /// so the record it is met in is torn: `.damaged`, whatever `on_malformed`
+    /// says, and the next `next` returns the record the separator begins.
     ///
     /// Ownership: `.grown` is a slice of this reader's line buffer, gone at
     /// the next `next`, `join` or `deinit`.
@@ -570,24 +577,104 @@ pub const LineReader = struct {
             self.line_buf.writer.end = 0;
             self.line_buf.writer.writeAll(record) catch return error.OutOfMemory;
             self.borrowed = false;
+        } else {
+            // A line copied out in separated mode has its `\r` behind it.
+            self.line_buf.writer.end = record.len;
         }
         const before = self.line_buf.writer.end;
         // The newline belongs to the payload only if another physical line
         // exists. Let physical framing decide that and count what it reads,
         // even when the record so far is exactly at the bound.
         self.line_buf.writer.writeByte('\n') catch return error.OutOfMemory;
-        const joined = (self.readPhysical() catch |err| {
+        const read = if (self.options.record_separator) self.joinSeparated() else self.joinPhysical();
+        const joined = switch (read catch |err| {
             if (err == error.LineTooLong) self.fault.framing(number);
             return err;
-        }) orelse {
-            self.line_buf.writer.end = before;
-            return .{ .ended = self.line_buf.writer.buffered() };
+        }) {
+            .line => |line| line,
+            .torn => {
+                self.skipped += 1;
+                self.fault.framing(number);
+                return .damaged;
+            },
+            .ended => {
+                self.line_buf.writer.end = before;
+                return .{ .ended = self.line_buf.writer.buffered() };
+            },
         };
         if (try self.checkControl(joined, before + 1, number)) {
             self.skipped += 1;
             return .damaged;
         }
         return .{ .grown = joined };
+    }
+
+    /// What the line after a record's last one is to it.
+    const NextPhysical = union(enum) {
+        /// Its next line: the record so far with it, in the line buffer.
+        line: []const u8,
+        /// The record after it began first.
+        torn,
+        /// There is none.
+        ended,
+    };
+
+    fn joinPhysical(self: *LineReader) NextError!NextPhysical {
+        return if (try self.readPhysical()) |line| .{ .line = line } else .ended;
+    }
+
+    /// `joinPhysical` in separated mode: reads the next physical line onto
+    /// the record in the line buffer, as far as a separator. The separator is
+    /// left in `input`, where `readSeparatedPhysical` begins the record after
+    /// this one, and the line it is on is counted then.
+    fn joinSeparated(self: *LineReader) NextError!NextPhysical {
+        self.borrowed = false;
+        self.cleared = false;
+        const max = self.options.max_line_bytes;
+        // A record of exactly the bound may still carry the `\r` half of
+        // its terminator.
+        const room = limit.withOne(max);
+        const prior = self.line_buf.writer.end;
+        while (true) {
+            const contents = self.input.peekGreedy(1) catch |err| switch (err) {
+                error.ReadFailed => return error.ReadFailed,
+                error.EndOfStream => {
+                    if (self.line_buf.writer.end != prior and !self.options.require_terminator) break;
+                    self.unfinished = true;
+                    self.line_buf.writer.end = prior;
+                    return .ended;
+                },
+            };
+            const line_end = std.mem.findScalar(u8, contents, '\n') orelse contents.len;
+            const at = std.mem.findScalar(u8, contents[0..line_end], separator) orelse line_end;
+            if (self.line_buf.writer.end + at > room) return self.joinedTooLong(.discard);
+            self.line_buf.writer.writeAll(contents[0..at]) catch return error.OutOfMemory;
+            const stop: ?u8 = if (at == contents.len) null else contents[at];
+            self.input.toss(at);
+            self.consumed += at;
+            if (stop == null) continue;
+            if (stop == separator) return .torn;
+            self.input.toss(1);
+            self.consumed += 1;
+            break;
+        }
+        // What was there before ends in the `\n` that `join` put, so a `\r`
+        // at the end is this line's.
+        if (self.options.crlf) self.line_buf.writer.end = trimCr(self.line_buf.written()).len;
+        if (limit.exceeds(self.line_buf.writer.end, max)) return self.joinedTooLong(.whole);
+        self.number += 1;
+        return .{ .line = self.line_buf.written() };
+    }
+
+    /// Refuses the record in the line buffer for its length, with the
+    /// physical line it was being joined to, which is discarded from `input`
+    /// when `rest` says to.
+    fn joinedTooLong(self: *LineReader, comptime rest: Rest) NextError!NextPhysical {
+        self.number += 1;
+        self.offset = self.record_offset;
+        try self.refuseOversized(rest, self.line_buf.written());
+        self.unfinished = self.discarding;
+        return error.LineTooLong;
     }
 
     const SeparatedPhysical = union(enum) {
@@ -878,7 +965,7 @@ pub const LineReader = struct {
                 self.offset = self.record_offset;
                 // `before` was the writer's end before this read, which only appended to it
                 self.consumed += self.line_buf.writer.end - before;
-                self.consumed += try self.refuseOversized(.discard, self.line_buf.written());
+                try self.refuseOversized(.discard, self.line_buf.written());
                 self.unfinished = self.discarding;
                 return error.LineTooLong;
             },
@@ -920,7 +1007,7 @@ pub const LineReader = struct {
             self.fault.framing(self.number);
             self.offset = self.record_offset;
             // `record_len` is the writer's end, or one less, so at most what it has written
-            _ = try self.refuseOversized(.whole, self.line_buf.written()[0..record_len]);
+            try self.refuseOversized(.whole, self.line_buf.written()[0..record_len]);
             return error.LineTooLong;
         }
 
@@ -993,7 +1080,7 @@ pub const LineReader = struct {
         if (record.len > room) {
             self.fault.framing(self.number);
             self.offset = self.record_offset;
-            _ = try self.refuseOversized(.whole, record);
+            try self.refuseOversized(.whole, record);
             return error.LineTooLong;
         }
         self.borrowed = true;
@@ -1057,69 +1144,43 @@ pub const LineReader = struct {
 
     /// Discards the remainder of an over-long line, terminator included,
     /// feeding it to `scan` when there is one and counting `oversized_count`
-    /// in it, and says how many bytes that was. A stream that ends first
-    /// leaves `discarding` set, so the rest of the line is discarded when it
-    /// arrives rather than read as a line.
-    fn discardLine(self: *LineReader, scan: ?*MemberScan) error{ReadFailed}!u64 {
-        var n: u64 = 0;
+    /// in it. A stream that ends first leaves `discarding` set, so the rest of
+    /// the line is discarded when it arrives rather than read as a line.
+    ///
+    /// In separated mode a separator ends the refused record as well as a
+    /// `\n` does, since it starts the next one: the record was torn, and
+    /// the line it was counted on goes on with the record after it.
+    fn discardLine(self: *LineReader, scan: ?*MemberScan) error{ReadFailed}!void {
         while (true) {
             const available = self.input.peekGreedy(1) catch |err| switch (err) {
                 error.ReadFailed => return error.ReadFailed,
                 error.EndOfStream => {
                     self.discarding = true;
-                    return n;
+                    return;
                 },
             };
             const part = framing.part(available, available.len);
-            if (part.terminated) {
-                const at = part.consumed - 1;
-                if (scan) |member| member.feed(available[0..at]);
-                self.oversized_counted += self.countIn(available[0..at]);
-                self.input.toss(at + 1);
+            const line = available[0 .. part.consumed - @intFromBool(part.terminated)];
+            const next_at = if (self.options.record_separator) std.mem.findScalar(u8, line, separator) else null;
+            const refused = line[0 .. next_at orelse line.len];
+            if (scan) |member| member.feed(refused);
+            self.oversized_counted += self.countIn(refused);
+            const taken = next_at orelse part.consumed;
+            self.input.toss(taken);
+            self.consumed += taken;
+            if (next_at != null) self.number -= 1;
+            if (next_at != null or part.terminated) {
                 self.discarding = false;
-                return n + at + 1;
+                return;
             }
-            if (scan) |member| member.feed(available);
-            self.oversized_counted += self.countIn(available);
-            self.input.toss(available.len);
-            n += available.len;
         }
     }
 
     /// Discards what is left of a refused line the stream ended inside.
     /// False when the stream ends again first; the reader then stands where
     /// the discard stopped, which is what `recordStart` says.
-    ///
-    /// In separated mode a separator ends the refused record as well as a
-    /// `\n` does, since it starts the next one: the record was torn, and
-    /// the line it was counted on goes on with the record after it.
     fn finishDiscard(self: *LineReader) error{ReadFailed}!bool {
-        if (!self.options.record_separator) {
-            self.consumed += try self.discardLine(null);
-        } else while (true) {
-            const available = self.input.peekGreedy(1) catch |err| switch (err) {
-                error.ReadFailed => return error.ReadFailed,
-                error.EndOfStream => break,
-            };
-            const newline_at = std.mem.findScalar(u8, available, '\n');
-            const line_end = newline_at orelse available.len;
-            if (std.mem.findScalar(u8, available[0..line_end], separator)) |at| {
-                self.oversized_counted += self.countIn(available[0..at]);
-                self.input.toss(at);
-                self.consumed += at;
-                self.number -= 1;
-                self.discarding = false;
-                break;
-            }
-            const taken = if (newline_at) |at| at + 1 else available.len;
-            self.oversized_counted += self.countIn(available[0..line_end]);
-            self.input.toss(taken);
-            self.consumed += taken;
-            if (newline_at != null) {
-                self.discarding = false;
-                break;
-            }
-        }
+        try self.discardLine(null);
         if (!self.discarding) return true;
         self.record_offset = self.consumed;
         self.record_number = self.number;

@@ -76,6 +76,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A union with a tag and a content passes over other members beside them where unknown fields are ignored, as any record does, and names the one it refuses in the diagnostics. It refused them whatever the options said.
 - `cbor.Bignum` reads an integer that has no tag, and writes one that a CBOR integer holds as that integer: 5 is `05`, where it was `c24105`. Preferred serialization, and so the deterministic profiles, have one encoding for a number (RFC 8949 3.4.3).
 - A JSON Lines stream that begins with an empty line reads it as one where the stream, or its reader's buffer, is shorter than a byte-order mark: `jsonl.Reader` and `jsonl.Follower` said `error.ControlByte` of a file that holds only `\n`, and with a buffer of one or two bytes lost the first record.
+- A separator ends a `.pretty` record that a writer did not finish, as it does a minified one: `jsonl.Reader` with `.format = .pretty` and `.record_separator = true` joined the line the next record begins on to the unfinished one, and lost that whole record too. `jsonl.LineReader.join` returns `.damaged` for the unfinished one, in either `on_malformed`.
 
 ## [0.17.1] - 2026-12-22
 

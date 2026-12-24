@@ -205,9 +205,9 @@ const Gen = struct {
             if (g.options.direction == .encode and f.skip_encode) continue;
             if (contains(except, f.name)) continue;
             const declared = descriptor.fieldOptions(T, name);
-            // One passed over when it is read may be anything. A codec's spelling and a constant are
-            // narrower than a range of the field's own type.
-            var s: []const u8 = if (g.options.direction == .decode and f.skip_decode)
+            // One passed over when it is read may be anything, but a constant, which is always
+            // compared. A codec's spelling and a constant are narrower than a range of the field's own type.
+            var s: []const u8 = if (g.options.direction == .decode and f.skip_decode and !attrs.@"comptime")
                 "true"
             else if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))

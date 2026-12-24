@@ -84,9 +84,29 @@ test "what a form cannot mean is refused" {
     // A sequence holds values, not records.
     try std.testing.expectError(error.UnexpectedType, form.parse(Account, gpa, "id=1&user[name]=a&user[address][city]=b&tags[][x]=1", .{}));
     // Unknown fields, nested and repeated, are skipped when asked.
-    var parsed = try form.parse(Signup, gpa, "x[a][b]=1&name=a&x[a][c]=2&age=1&y=1&y=2&z[]=3", .{ .ignore_unknown_fields = true });
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings("a", parsed.value.name);
+    // Whatever their pairs make together: a sequence of records, one name a
+    // sequence and a record, a value and a record.
+    for ([_][]const u8{
+        "x[a][b]=1&name=a&x[a][c]=2&age=1&y=1&y=2&z[]=3",
+        "name=a&age=1&items[][name]=x&items[][qty]=2&m[]=1&m[k]=2",
+        "items[][name]=x&name=a&x[]=1&x[a]=2&age=1&items[][name]=y",
+        "x[a]=1&name=a&x[]=2&x=3&age=1&x[a][b][]=4",
+        "x=1&x[a]=2&name=a&x[]=3&x=4&age=1",
+    }) |input| {
+        var parsed = try form.parse(Signup, gpa, input, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings("a", parsed.value.name);
+        try std.testing.expectEqual(1, parsed.value.age);
+    }
+    // Inside a record too, whose own members are read around them.
+    var account = try form.parse(Account, gpa, "id=1&user[x][][y]=1&user[name]=a&user[x][z]=2&user[address][city]=b&user[x]=3&tags=t", .{ .ignore_unknown_fields = true });
+    defer account.deinit();
+    try std.testing.expectEqualStrings("a", account.value.user.name);
+    try std.testing.expectEqualStrings("b", account.value.user.address.city);
+    try std.testing.expectEqual(1, account.value.tags.len);
+    // What is passed over is still text, and no deeper than the limit.
+    try std.testing.expectError(error.InvalidUtf8, form.parse(Signup, gpa, "name=a&age=1&x[][a]=1&x[][b]=%FF", .{ .ignore_unknown_fields = true }));
+    try std.testing.expectError(error.DepthLimit, form.parse(Signup, gpa, "name=a&age=1&x[a][b][c]=1", .{ .ignore_unknown_fields = true, .limits = .{ .depth = 3 } }));
 }
 
 const Shape = union(enum) { circle: struct { radius: f32 }, square: u8, empty };

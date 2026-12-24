@@ -315,6 +315,34 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
     }
 }
 
+/// Passes over the member whose key was read last: every pair under its path,
+/// whatever shapes they give it together, each value checked as text. A type
+/// that reads a value of any kind asks `next`, which needs them to be one.
+pub fn pass(self: *Self, c: *core.Context) Error!bool {
+    if (self.frames.items.len == 0) return false;
+    const f = self.frame();
+    const i = f.member orelse return false;
+    const pairs = self.pairs.?;
+    const under: Frame = .{ .kind = .record, .depth = f.depth + 1, .cursor = i };
+    f.member = null;
+    f.cursor = self.after(f.*, i);
+    // A name repeated is a member again, and its key with it.
+    if (pairs[i].depth == under.depth) {
+        _ = try self.value(c, i, .{});
+        return true;
+    }
+    _ = try self.linked(c);
+    var k = i;
+    while (k < pairs.len) : (k = self.after(under, k)) {
+        if (pairs[k].taken) continue;
+        self.current = pairs[k].at;
+        // As deep as the records it would be read as.
+        if (pairs[k].depth > c.limits.depth) return error.DepthLimit;
+        _ = try self.value(c, k, .{});
+    }
+    return true;
+}
+
 /// The value of a record's member whose key was pair `i`'s next segment.
 fn memberValue(self: *Self, c: *core.Context, i: usize, request: core.Request) Error!core.Event {
     const pairs = self.pairs.?;
@@ -329,7 +357,7 @@ fn memberValue(self: *Self, c: *core.Context, i: usize, request: core.Request) E
             try self.push(c, .{ .kind = .record, .depth = depth, .cursor = i });
             return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record } };
         },
-        // An ignored member is whatever its pairs make it.
+        // A value of any kind is whatever its first pair makes it.
         .unknown => if (pairs[i].depth > depth) {
             const elements = text.segment(pairs[i].name, depth).len == 0;
             try self.push(c, .{ .kind = if (elements) .sequence else .record, .depth = depth, .cursor = i });

@@ -661,7 +661,8 @@ their hashes and charged as work, and a frame goes along the links of its own pa
 the pair that opened it, taking each once: a form costs what its names and values
 measure, however many groups it has and however their pairs interleave. A name
 repeated where one value belongs is a second key in its record, which the core's
-duplicate policy refuses by default. Values are text, validated as UTF-8, unless the
+duplicate policy refuses by default. A member passed over is every pair under its path,
+which together may be no one shape (`items[][name]=a`). Values are text, validated as UTF-8, unless the
 type asks for bytes, a number (a lexeme in JSON's grammar, converted by JSON's exact
 kernels), a boolean (`true` or `false`) or a unit (an empty value). A union tagged
 inside its record would need a value read twice, which flat pairs cannot be: such a

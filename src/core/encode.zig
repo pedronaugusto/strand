@@ -92,9 +92,9 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
                     try c.chargeWork(1);
                     if (a.address == @intFromPtr(value)) return error.CycleDetected;
                 }
+                // No depth, as in a parse: what it points to has a level of its
+                // own wherever it holds more, and a cycle has just been refused.
                 const frame: Active = .{ .address = @intFromPtr(value), .previous = active };
-                try c.enter();
-                defer c.leave();
                 c.items -= 1;
                 try emit(policy, value.*, out, c, &frame);
             },
@@ -234,7 +234,7 @@ fn omit(comptime Out: type, comptime T: type, comptime name: []const u8, value: 
         .null_value => if (@typeInfo(@FieldType(T, name)) == .optional) @field(value, name) == null else @compileError("omit.null_value requires an optional"),
         .default_value => blk: {
             const expected = comptime descriptor.default(T, name) orelse @compileError("omit.default_value requires a default");
-            break :blk if (@hasField(@TypeOf(declared), "equal")) declared.equal(@field(value, name), expected) else try equal(@FieldType(T, name), @field(value, name), expected, c);
+            break :blk if (@hasField(@TypeOf(declared), "equal")) declared.equal(@field(value, name), expected) else try equal(@FieldType(T, name), @field(value, name), expected, 0, c);
         },
     };
 }
@@ -411,33 +411,34 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const t
 }
 
 /// Structural default equality never compares padding or pointer addresses.
-fn equal(comptime T: type, a: T, b: T, c: *ctx.Context) ctx.EncodeError!bool {
-    try c.enter();
-    defer c.leave();
+/// `depth` counts the pointers and lists it is under, which a cycle goes
+/// through: nothing is written here, so the depth of the output has no part in it.
+fn equal(comptime T: type, a: T, b: T, depth: usize, c: *ctx.Context) ctx.EncodeError!bool {
     try c.chargeWork(1);
+    if (@typeInfo(T) == .pointer and depth >= c.limits.depth) return error.DepthLimit;
     return switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
-            .one => try equal(i.child, a.*, b.*, c),
+            .one => try equal(i.child, a.*, b.*, depth + 1, c),
             .slice => blk: {
                 if (a.len != b.len) break :blk false;
-                for (a, b) |x, y| if (!try equal(i.child, x, y, c)) break :blk false;
+                for (a, b) |x, y| if (!try equal(i.child, x, y, depth + 1, c)) break :blk false;
                 break :blk true;
             },
             else => unreachable,
         },
-        .optional => |i| if (a) |x| if (b) |y| try equal(i.child, x, y, c) else false else b == null,
+        .optional => |i| if (a) |x| if (b) |y| try equal(i.child, x, y, depth, c) else false else b == null,
         .@"struct" => |i| blk: {
-            inline for (i.field_names, i.field_types) |name, F| if (!try equal(F, @field(a, name), @field(b, name), c)) break :blk false;
+            inline for (i.field_names, i.field_types) |name, F| if (!try equal(F, @field(a, name), @field(b, name), depth, c)) break :blk false;
             break :blk true;
         },
         .array, .vector => |i| blk: {
-            for (0..i.len) |index| if (!try equal(i.child, a[index], b[index], c)) break :blk false;
+            for (0..i.len) |index| if (!try equal(i.child, a[index], b[index], depth, c)) break :blk false;
             break :blk true;
         },
         .@"union" => blk: {
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) break :blk false;
             break :blk switch (a) {
-                inline else => |v, tag| try equal(@TypeOf(v), v, @field(b, @tagName(tag)), c),
+                inline else => |v, tag| try equal(@TypeOf(v), v, @field(b, @tagName(tag)), depth, c),
             };
         },
         .void, .null => true,

@@ -71,6 +71,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `zon` reads a whole number written with zeros after its point into any integer that holds it: `100.0` as a `u8` was `error.NumberOutOfRange`, since the zeros were counted against the type.
 - `zon` passes over a byte-order mark before the document, as `std.zon` does, where it was `error.SyntaxError`.
 - A union tagged inside its record reads the same wherever its tag stands. After a member that is a list of names in ZON, or a map in YAML whose keys look like numbers, a tag was `error.UnexpectedType`, and after a CBOR item under a tag of its own its record was misread.
+- A pointer takes no depth when it is written, as it takes none when it is read, and a field compared to its default takes none either: a chain of 65 records or more, read with the default limits, was `error.DepthLimit` to write.
 
 ## [0.17.1] - 2026-12-22
 

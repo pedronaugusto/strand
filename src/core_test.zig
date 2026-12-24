@@ -143,6 +143,34 @@ test "S1 a list kept in a fixed scratch grows where it lies, so what it needs is
     try std.testing.expect(c.allocation_budget.settled());
 }
 
+test "what a parse reads through pointers is written within the same depth" {
+    const json = @import("json.zig");
+    const Node = struct { v: u8, next: ?*const @This() = null };
+    const Kept = struct {
+        at: struct { x: u8 = 0, label: []const u8 = "none", more: []const []const u8 = &.{"a"} } = .{},
+        n: u8,
+        pub const strand = .{ .fields = .{ .at = .{ .omit = .default_value } } };
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const depth = 100;
+    var document: std.Io.Writer.Allocating = .init(arena.allocator());
+    for (0..depth) |_| try document.writer.writeAll("{\"v\":1,\"next\":");
+    try document.writer.writeAll("null");
+    for (0..depth) |_| try document.writer.writeByte('}');
+    const text = document.written();
+    const limits: core.Limits = .{ .depth = depth };
+    const chain = try json.parseLeaky(Node, arena.allocator(), text, .{ .limits = limits });
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    try json.write(&out.writer, chain, .{ .limits = limits });
+    try std.testing.expectEqualStrings(text, out.written());
+    try std.testing.expectError(error.DepthLimit, json.write(&out.writer, chain, .{ .limits = .{ .depth = depth - 1 } }));
+    // A field compared to its default is not written, so it needs no level of its own.
+    out.clearRetainingCapacity();
+    try json.write(&out.writer, Kept{ .n = 1 }, .{ .limits = .{ .depth = 1 } });
+    try std.testing.expectEqualStrings("{\"n\":1}", out.written());
+}
+
 test "S1 checked encoding rejects active cycles and invalid UTF8" {
     const Node = struct {
         const Self = @This();

@@ -1244,10 +1244,10 @@ test "a record that fails partway leaves nothing behind" {
 }
 
 test "a record torn in the destination does not take the next one with it" {
-    for ([_]bool{ false, true }) |separated| {
+    for ([_]jsonl.Format{ .minified, .pretty }) |format| for ([_]bool{ false, true }) |separated| {
         var out: std.Io.Writer.Allocating = try .initCapacity(testing.allocator, 16);
         defer out.deinit();
-        var log: jsonl.Writer(WithPartial) = .init(&out.writer, .{ .record_separator = separated });
+        var log: jsonl.Writer(WithPartial) = .init(&out.writer, .{ .format = format, .record_separator = separated });
         // Longer than the destination's buffer, so its head is handed over
         // before it fails.
         try testing.expectError(error.CustomRejected, log.write(.{ .kind = "a", .p = .{ .fail = true, .pad = 4096 } }));
@@ -1257,6 +1257,7 @@ test "a record torn in the destination does not take the next one with it" {
         var source: std.Io.Reader = .fixed(out.written());
         var reader: jsonl.Reader(struct { kind: []const u8 }) = .init(testing.allocator, &source, .{
             .parse = .{ .ignore_unknown_fields = true },
+            .format = format,
             .record_separator = separated,
             .on_malformed = .skip,
         });
@@ -1264,7 +1265,7 @@ test "a record torn in the destination does not take the next one with it" {
         try testing.expectEqualStrings("b", (try reader.next()).?.value.kind);
         try testing.expect(try reader.next() == null);
         try testing.expectEqual(@as(u64, 1), reader.lines.skipped);
-    }
+    };
 }
 
 test "write escapes every terminator that could break the framing" {

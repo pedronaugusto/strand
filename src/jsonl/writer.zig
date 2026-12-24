@@ -213,8 +213,10 @@ pub fn Writer(comptime T: type) type {
         /// destination, which only a record longer than the destination's
         /// unused buffer can do. The next record then begins with a `\n`, so
         /// the part is a line of its own that a reader refuses, rather than
-        /// the front of the next record's line. A separated stream needs no
-        /// `\n`: the next record's separator already starts a record.
+        /// the front of the next record's line; in `.pretty` with two, as a
+        /// record there goes on over lines and ends at a blank one. A
+        /// separated stream needs none: the next record's separator already
+        /// starts a record.
         torn: bool = false,
 
         const Self = @This();
@@ -331,7 +333,7 @@ pub fn Writer(comptime T: type) type {
                 if (limit.exceeds(bytes.len, scratch.max_line_bytes)) return error.LineTooLong;
                 self.stage(&staged, bytes) catch |err| return self.failed(&staged, err);
             } else {
-                if (self.torn) out.writeByte('\n') catch |err| return self.failed(&staged, err);
+                self.endTorn(out) catch |err| return self.failed(&staged, err);
                 self.writeRecord(value, out) catch |err| {
                     self.tear(&staged);
                     return err;
@@ -344,10 +346,19 @@ pub fn Writer(comptime T: type) type {
             if (self.due(self.options.flush)) try self.flushOutput();
         }
 
+        /// Ends the part of a record that is in the destination, if there is
+        /// one: see `torn`.
+        fn endTorn(self: *const Self, out: *std.Io.Writer) std.Io.Writer.Error!void {
+            if (self.torn) try out.writeAll(switch (self.options.format) {
+                .minified => "\n",
+                .pretty => "\n\n",
+            });
+        }
+
         /// Stages a bounded writer's encoded record, framed.
         fn stage(self: *const Self, staged: *Staged, bytes: []const u8) std.Io.Writer.Error!void {
             const out = &staged.interface;
-            if (self.torn) try out.writeByte('\n');
+            try self.endTorn(out);
             if (self.options.record_separator) try out.writeByte(separator);
             try out.writeAll(bytes);
             try out.writeByte('\n');

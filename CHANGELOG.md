@@ -77,6 +77,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cbor.Bignum` reads an integer that has no tag, and writes one that a CBOR integer holds as that integer: 5 is `05`, where it was `c24105`. Preferred serialization, and so the deterministic profiles, have one encoding for a number (RFC 8949 3.4.3).
 - A JSON Lines stream that begins with an empty line reads it as one where the stream, or its reader's buffer, is shorter than a byte-order mark: `jsonl.Reader` and `jsonl.Follower` said `error.ControlByte` of a file that holds only `\n`, and with a buffer of one or two bytes lost the first record.
 - A separator ends a `.pretty` record that a writer did not finish, as it does a minified one: `jsonl.Reader` with `.format = .pretty` and `.record_separator = true` joined the line the next record begins on to the unfinished one, and lost that whole record too. `jsonl.LineReader.join` returns `.damaged` for the unfinished one, in either `on_malformed`.
+- A `.pretty` record that `jsonl.Writer` fails after part of it reached the destination takes no other with it: the next record begins after an empty line, which is what ends a pretty one for a reader, where a line break alone left the part open and every record after it was read as more of it.
 
 ## [0.17.1] - 2026-12-22
 

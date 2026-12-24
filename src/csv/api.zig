@@ -319,6 +319,8 @@ pub fn Reader(comptime T: type) type {
         /// The next row, or null at the end of the stream.
         pub fn next(self: *Self) NextError!?Row {
             _ = self.arena.reset(.retain_capacity);
+            // A record refused before it is parsed has diagnostics too.
+            self.startDiagnostics();
             if (!self.header_done) {
                 const head = (self.record() catch |err| {
                     // The row after a header refused is a row, not the header.
@@ -348,13 +350,18 @@ pub fn Reader(comptime T: type) type {
             return error.MalformedRow;
         }
 
-        /// One record's context. Its diagnostics say nothing of the record before.
+        /// The caller's diagnostics as a record starts them: they say nothing
+        /// of the record before.
+        fn startDiagnostics(self: *const Self) void {
+            const d = self.options.parse.diagnostics orelse return;
+            d.* = .{};
+            d.format = "csv";
+        }
+
+        /// One record's context, its diagnostics started.
         fn context(self: *const Self, storage: std.mem.Allocator, ownership: core.Ownership) core.Context {
             const options = self.options.parse;
-            if (options.diagnostics) |d| {
-                d.* = .{};
-                d.format = "csv";
-            }
+            self.startDiagnostics();
             var c = core.Context.init(storage, options.limits, ownership);
             c.acceptance = acceptance(options);
             c.diagnostics = options.diagnostics;

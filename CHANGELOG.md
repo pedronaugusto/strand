@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `urlencoded.write` reports `error.OutOfMemory` where it has no memory for a value that needs some, and `error.AllocationLimit` only past `limits.allocation_bytes`; it was `AllocationLimit` for both.
 - `Entry` of `cbor`, `msgpack`, `toml` and `yaml` is `core.Pair` of its key and value, with the fields it had, where it was a type of its own: code that tells the two types apart, by a `switch` on the type say, sees one.
 - `cbor.write` in `.deterministic` and `.length_first`, and `msgpack.write` in `.deterministic`, refuse a `Raw` with `error.UnsupportedValue`, where its bytes went out as they were, whatever their encoding, and the document was not deterministic. Parse the `Raw` as a `cbor.Value` or a `msgpack.Value` and write that.
+- `core.edit.lineStart`, `core.edit.lineEnd` and `core.edit.indentation` are methods of `core.edit.Syntax`, which says how a format's text falls into lines and comments: `core.edit.lineStart(text, at)` is `syntax.lineStart(text, at)`.
+- `core.edit.Text.spliced` is gone: `core.edit.applied` makes the text of any number of splices.
 - `yaml.Value` has one more arm, `number`: a number neither an `i128` nor an `f64` holds, as it is spelled. A `switch` over a value that names every arm names it too; written to another format than YAML it is `error.NumberOutOfRange`.
 
 ### Added

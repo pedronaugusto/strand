@@ -8,18 +8,17 @@
 //! key added to a table goes after the last `key = value` line of its
 //! section (or inside its braces, for an inline table; under its dotted
 //! prefix, for a table dotted keys made, on a line or inside the braces it is
-//! in), and a table or an array of tables
-//! added is a new section at the end of its parent's. A table made by
-//! headers is set by removing it and adding the new one; an element of an
-//! array of tables, by writing its section again where it is. Removing a
-//! key takes its line; removing a table takes every section and dotted key
-//! it is made of. The comment lines right above a header are its section's:
-//! what goes between two sections goes above them, and a section removed
-//! ends at its last line, the comments after it left. Which comma, comments
-//! and line breaks go with an array's element or an inline table's member is
-//! `edit.List`'s to say, for every format alike. Each edit is read
-//! back before it is kept: a change that would leave text the reader
-//! refuses is an error, and the text is as it was.
+//! in), and a table or an array of tables added is a new section at the end
+//! of its parent's. A table made by headers is set by removing it and adding
+//! the new one; an element of an array of tables, by writing its section
+//! again where it is. Removing a key takes its line; removing a table takes
+//! every section and dotted key it is made of. The comment lines right above
+//! a header are its section's: what goes between two sections goes above
+//! them, and a section removed ends at its last line, the comments after it
+//! left. Which comma, comments and line breaks go with an array's element or
+//! an inline table's member is `edit.List`'s to say, for every format alike.
+//! Each edit is read back before it is kept: a change that would leave text
+//! the reader refuses is an error, and the text is as it was.
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");

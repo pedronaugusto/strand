@@ -8,20 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- `json.parse`, `parseOwned`, `parseLeaky`, `parseLeakySeeded`, `parsePrefixLeaky`, `parseStdValue` and `json.Raw.parse` lose their `accept` argument; its fields are in `json.ParseOptions`, given at run time. `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true }, .{ .limits = l })` is `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true, .limits = l })`.
+- `json.parse`, `json.parseOwned`, `json.parseLeaky`, `json.parseLeakySeeded`, `json.parsePrefixLeaky`, `json.parseStdValue` and `json.Raw.parse` lose their `accept` argument; its fields are in `json.ParseOptions`, given at run time. `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true }, .{ .limits = l })` is `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true, .limits = l })`.
 - `json.Accept` is gone: `json.ParseOptions`, and `json.Reading` for what changes the code compiled. `.duplicates = .merge` is `json.Reading(.{ .duplicates = .merge })`, `.duplicates = null` is `json.Reading(.{ .duplicates = .by_type })` and `.nulls = .keep` is `json.Reading(.{ .nulls = .keep })`.
 - `json.ParseError(T, accept)` is `json.ParseError(T)`.
-- `json.jsonc` and `json.json5` parse functions lose `accept`; both now declare what every format does.
-- `jsonl.Reader`, `Tail`, `Follower` and `Decoder` take `T` alone; another shape is `jsonl.Reading(shape).Reader(T)`.
+- `json.jsonc.parse`, `json.jsonc.parseOwned`, `json.jsonc.parseLeaky`, `json.jsonc.parseLeakySeeded`, `json.json5.parse`, `json.json5.parseOwned`, `json.json5.parseLeaky` and `json.json5.parseLeakySeeded` lose `accept` as `json`'s do; `json.jsonc` and `json.json5` now declare what every format does.
+- `jsonl.Reader`, `jsonl.Tail`, `jsonl.Follower` and `jsonl.Decoder` take `T` alone; another shape is `jsonl.Reading(shape).Reader(T)`.
 - `jsonl.Writer.initBounded` is `init` with `.bound = .{ .gpa = gpa, .max_line_bytes = n }`.
 - `jsonl.Writer.initFileBounded` is `initFile` with `.writer.bound`; `initFile` takes `FileOptions`, whose `writer` is the `Options`.
 - `jsonl.Writer.Options.sync` is `FileOptions.sync`: only a writer over a file can be asked to sync.
-- `WriteOptions.scratch: []u8` (json, json5, zon, urlencoded, ini, dotenv, `jsonl.Writer`) is `gpa: ?Allocator`. A caller with a fixed buffer passes a `std.heap.FixedBufferAllocator`'s.
-- `WriteOptions.allocator` (toml, yaml, xml) is `gpa`; toml's has no default.
-- `cbor` and `msgpack` `WriteOptions.allocator` is gone: the sorted profiles carry it, `.profile = .{ .deterministic = gpa }`.
+- `json.WriteOptions.scratch`, `zon.WriteOptions.scratch`, `urlencoded.WriteOptions.scratch`, `ini.WriteOptions.scratch`, `dotenv.WriteOptions.scratch` and `jsonl.Writer.Options.scratch`, each a `[]u8`, are `gpa: ?Allocator` of the same options. A caller with a fixed buffer passes a `std.heap.FixedBufferAllocator`'s.
+- `toml.WriteOptions.allocator`, `yaml.WriteOptions.allocator` and `xml.WriteOptions.allocator` are `gpa`; `toml`'s has no default.
+- `cbor.WriteOptions.allocator` and `msgpack.WriteOptions.allocator` are gone: the sorted profiles carry it, `.profile = .{ .deterministic = gpa }`.
 - `core.acquireLeaky` takes `AcquisitionOptions` in place of `Limits`: `.{ .limits = limits }`.
 - `urlencoded.write` reports `error.OutOfMemory` where it has no memory for a value that needs some, and `error.AllocationLimit` only past `limits.allocation_bytes`; it was `AllocationLimit` for both.
-- `Entry` of `cbor`, `msgpack`, `toml` and `yaml` is `core.Pair` of its key and value, with the fields it had, where it was a type of its own: code that tells the two types apart, by a `switch` on the type say, sees one.
+- `cbor.Entry`, `msgpack.Entry`, `toml.Entry` and `yaml.Entry` are each `core.Pair` of a key and a value, with the fields they had, where each was a type of its own: code that tells the two types apart, by a `switch` on the type say, sees one.
 - `cbor.write` in `.deterministic` and `.length_first`, and `msgpack.write` in `.deterministic`, refuse a `Raw` with `error.UnsupportedValue`, where its bytes went out as they were, whatever their encoding, and the document was not deterministic. Parse the `Raw` as a `cbor.Value` or a `msgpack.Value` and write that.
 - `core.edit.lineStart`, `core.edit.lineEnd` and `core.edit.indentation` are methods of `core.edit.Syntax`, which says how a format's text falls into lines and comments: `core.edit.lineStart(text, at)` is `syntax.lineStart(text, at)`.
 - `core.edit.Text.spliced` is gone: `core.edit.applied` makes the text of any number of splices.
@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `json.Value` is read from CBOR and MessagePack with its numbers, which were `error.UnexpectedType`: an integer as its decimal digits, a float as the shortest spelling that reads back as it. A NaN or an infinity is `error.UnsupportedValue`, and a float no `f64` holds `error.InexactNumber`.
 - A `json.Value` is written to every format that has its shapes, where only JSON's compiled: a number spelled as an integer is written as one, any other as an `f64`, and one out of the format's range is `error.NumberOutOfRange`.
 - Every format names what a parse and a write of a type can fail with, `ParseError(T)` and `WriteError(T)`; `csv.Writer(Row)` names `Error`.
+- `core.edit.List`: which comma, comments, line breaks and indentation go with an entry between brackets, given the positions a format's reader found and its `core.edit.Syntax`: the splices that add one or take some out.
 - `core.Capabilities.repeated_members`: a format says that an item of a sequence is a member of its own, its key given again.
 
 ### Changed
@@ -48,7 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - YAML scalars and comments are read by runs of text, where each character went through every check and was copied on its own once a scalar had an escape. A quoted string's length is counted without writing it, the string is written in the pieces between its escapes, and whether a record's field name is plain is decided when it is compiled.
 - XML text is written after one look at it, a run at a time whatever it holds, where a line break, a tab, an escape or a character past ASCII gave the rest of it four; a start tag's attributes are walked once after they are checked but where they declare a namespace.
 - A ZON string with an escape has its length counted without writing it, and is copied a run at a time between its escapes.
-- `jsonl.Tail` reads a line longer than a block in work its length asks for: each block it read moved all of the line held so far, and looked through it again. A failed block read leaves what was held of the line as it was.
+- `jsonl.Tail` reads a line longer than a block in work its length asks for: each block it read moved all of the line held so far, and looked through it again.
 - A TOML key is hashed and looked for once as it is read, a number that its length alone keeps in range is converted once, by what reads it, and a string written is held in its quoted length, where each took at least 131 bytes until the document was whole.
 - A JSONC edit reads each container on its pointer's way once and checks the text it makes in one pass that allocates nothing for it, where a member added read the document up to six times and then wrote its tape.
 - `json.write` writes a `std.json.Value` as it stands, with no allocator, where each number took 128 bytes of one and each array and object a copy. `json.parseStdValue` reads into one, and its arena holds nothing else, where it kept the `json.Value` it was made from. Such a write that fails, on a NaN among its numbers say, may have written its beginning.

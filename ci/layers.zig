@@ -2,7 +2,7 @@
 const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
-    .{ .name = "core bounds", .patterns = &.{ "src/core/context.zig", "src/core/limit.zig" } },
+    .{ .name = "core bounds", .patterns = &.{ "src/core/work.zig", "src/core/context.zig", "src/core/limit.zig" } },
     .{ .name = "core key index", .patterns = &.{"src/core/key_index.zig"} },
     .{ .name = "core vocabulary and schema", .patterns = &.{
         "src/core/model.zig",
@@ -19,7 +19,6 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "core public module", .patterns = &.{"src/core.zig"} },
     .{ .name = "core encoder keys", .patterns = &.{"src/core/keys.zig"} },
     .{ .name = "JSON text", .patterns = &.{
-        "src/json/work.zig",
         "src/json/text.zig",
         "src/json/control.zig",
         "src/json/member_scan.zig",

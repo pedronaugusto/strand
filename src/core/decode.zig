@@ -1285,7 +1285,11 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             // `Nulls.keep`: the field keeps what it holds, or is
                             // emptied.
                             if (comptime emptiedByNull(F)) {
+                                const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
+                                if (diagnostics) |d| d.field(field_name);
                                 @field(value, field_name) = try self.zero(F);
+                                try descriptor.validate(T, field_name, @field(value, field_name));
+                                if (diagnostics) |d| d.restore(mark);
                                 filled[index] = true;
                             }
                         } else if (lenient and filled[index] and ((again and duplicates == .merge) or (!again and !fresh))) {

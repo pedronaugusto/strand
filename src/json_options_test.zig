@@ -164,6 +164,25 @@ test "null keeps a value as it is and empties an optional, a sequence and a map"
     try testing.expectError(error.UnexpectedType, json.parseLeaky(D, a, "{\"port\":null}", .{}));
 }
 
+test "a sequence or a map that null empties is held to its field's policy" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const Order = struct {
+        items: []const u32 = &.{1},
+        fn some(items: []const u32) bool {
+            return items.len != 0;
+        }
+        pub const strand = .{ .fields = .{ .items = .{ .validate = some } } };
+    };
+    var diagnostics: core.Diagnostics = .{};
+    for ([_][]const u8{ "{\"items\":[]}", "{\"items\":null}" }) |input| {
+        diagnostics = .{};
+        try testing.expectError(error.CustomRejected, json.Reading(.{ .nulls = .keep }).parseLeaky(Order, a, input, .{ .diagnostics = &diagnostics }));
+        try testing.expectEqualStrings("items", diagnostics.path.frames()[0].name.view());
+    }
+}
+
 test "a type that holds null itself reads it; one with its own reading keeps its value" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();

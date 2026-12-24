@@ -108,6 +108,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.schema.of` writes JSON for a field with a description whose type is a `json.Raw`, a `json.Value` or an optional of one, and for one of those at the root, where it cut a letter off the word `true`; a field's description on a type that has its own no longer gives the object two.
 - The schema of a union with an `other` arm takes the values of its named arms, which matched the arm for any other tag as well and so none of `oneOf`; an adjacently tagged arm with nothing in it has the content member it is written with and read by.
 - `json.schema.of` has a struct's comptime fields, each as its one value: a record written with one was refused by the schema of its own type.
+- TOML's least integer, -2^63, is read into a float field declared `.exact`, which holds it, where it was `error.InexactNumber`.
 
 ## [0.17.1] - 2026-12-22
 

@@ -144,7 +144,8 @@ pub fn parseFloat(comptime T: type, spelling: []const u8, exact: bool, c: *core.
     if (integerValue(spelling)) |value| {
         const result: T = @floatFromInt(value);
         if (!std.math.isFinite(result)) return error.NumberOutOfRange;
-        if (exact and (@abs(result) >= 0x1p63 or @as(i64, @intFromFloat(result)) != value)) return error.InexactNumber;
+        // At 2^63 it is past an i64; at -2^63, the least it can be, it is one.
+        if (exact and (result >= 0x1p63 or @as(i64, @intFromFloat(result)) != value)) return error.InexactNumber;
         return result;
     }
     if (!isFloat(spelling)) return error.SyntaxError;
@@ -203,4 +204,14 @@ test "a spelling as an integer and as a float" {
     try std.testing.expect(std.math.isNegativeInf(try parseFloat(f64, "-inf", false, &c)));
     try std.testing.expect(std.math.signbit(try parseFloat(f64, "-nan", false, &c)));
     try std.testing.expectError(error.InexactNumber, parseFloat(f32, "16777217", true, &c));
+}
+
+test "an integer read as an exact float is refused where the float is another number, the least integer not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: core.Context = .init(arena.allocator(), .{}, .borrowed);
+    try std.testing.expectEqual(@as(f64, -0x1p63), try parseFloat(f64, "-9223372036854775808", true, &c));
+    try std.testing.expectEqual(@as(f64, 0x1p62), try parseFloat(f64, "4611686018427387904", true, &c));
+    for ([_][]const u8{ "9223372036854775807", "-9223372036854775807", "9007199254740993" }) |spelling|
+        try std.testing.expectError(error.InexactNumber, parseFloat(f64, spelling, true, &c));
 }

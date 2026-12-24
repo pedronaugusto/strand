@@ -589,3 +589,26 @@ test "a key is hashed once, and an ordinary float converted once" {
     try std.testing.expectEqual(n, counts.key_hashes);
     try std.testing.expectEqual(n, counts.float_conversions);
 }
+
+test "tables are the same in any order, and two in one order are compared in one pass" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // So many that a search from the first key for each would not end soon.
+    const n = 200_000;
+    const entries = try a.alloc(toml.Entry, n);
+    for (entries, 0..) |*e, i| e.* = .{ .key = try a.print("key{d}", .{i}), .value = .{ .integer = @intCast(i) } };
+    const one: Value = .{ .table = entries };
+    try std.testing.expect(one.eql(.{ .table = try a.dupe(toml.Entry, entries) }));
+    const turned = try std.mem.concat(a, toml.Entry, &.{ entries[n / 2 ..], entries[0 .. n / 2] });
+    try std.testing.expect(one.eql(.{ .table = turned }));
+    turned[0].value = .{ .integer = -1 };
+    try std.testing.expect(!one.eql(.{ .table = turned }));
+
+    const few = entries[0..3];
+    try std.testing.expect((Value{ .table = few }).eql(.{ .table = &.{ few[2], few[0], few[1] } }));
+    try std.testing.expect((Value{ .table = few }).eql(.{ .table = &.{ few[2], few[1], few[0] } }));
+    try std.testing.expect(!(Value{ .table = few }).eql(.{ .table = entries[0..2] }));
+    try std.testing.expect(!(Value{ .table = few }).eql(.{ .table = entries[1..4] }));
+    try std.testing.expect((Value{ .table = &.{} }).eql(.{ .table = &.{} }));
+}

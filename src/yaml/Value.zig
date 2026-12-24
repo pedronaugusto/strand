@@ -63,10 +63,7 @@ pub const Value = union(enum) {
             .sequence => |x| x.len == b.sequence.len and for (x, b.sequence) |p, q| {
                 if (!p.eql(q)) break false;
             } else true,
-            .mapping => |x| x.len == b.mapping.len and for (x) |p| {
-                const q = b.get(p.key) orelse break false;
-                if (!p.value.eql(q)) break false;
-            } else true,
+            .mapping => |x| sameEntries(x, b.mapping),
         };
     }
     /// The value of a mapping under `key`, if the value is a mapping that has one.
@@ -80,3 +77,21 @@ pub const Value = union(enum) {
         return self.get(.{ .string = key });
     }
 };
+
+/// Whether two mappings have the same keys with the same values. Each key is looked
+/// for first after the last one found, so two in one order, or one of them
+/// turned round, are compared in one pass.
+fn sameEntries(a: []const Entry, b: []const Entry) bool {
+    if (a.len != b.len) return false;
+    var next: usize = 0;
+    for (a) |p| {
+        for (0..b.len) |_| {
+            const q = b[next];
+            next = if (next + 1 == b.len) 0 else next + 1;
+            if (!q.key.eql(p.key)) continue;
+            if (!q.value.eql(p.value)) return false;
+            break;
+        } else return false;
+    }
+    return true;
+}

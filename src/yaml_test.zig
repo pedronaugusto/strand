@@ -807,3 +807,17 @@ test "whether a record's field name is plain is asked once, when it is compiled"
     try yaml.write(&out.writer, Record{}, .{ .flow = true });
     try std.testing.expectEqualStrings("{id: 1, port: 2, \"true\": 3, \"a: b\": 4, \"x,y\": 5}", out.written());
 }
+
+test "mappings are the same in any order, and two in one order are compared in one pass" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n = 200_000;
+    const entries = try a.alloc(yaml.Entry, n);
+    for (entries, 0..) |*e, i| e.* = .{ .key = .{ .integer = i }, .value = .null };
+    const one: Value = .{ .mapping = entries };
+    try std.testing.expect(one.eql(.{ .mapping = try a.dupe(yaml.Entry, entries) }));
+    const few = entries[0..3];
+    try std.testing.expect((Value{ .mapping = few }).eql(.{ .mapping = &.{ few[2], few[1], few[0] } }));
+    try std.testing.expect(!(Value{ .mapping = few }).eql(.{ .mapping = entries[1..4] }));
+}

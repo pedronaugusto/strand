@@ -76,10 +76,7 @@ pub const Value = union(enum) {
             .array => |x| x.len == b.array.len and for (x, b.array) |p, q| {
                 if (!p.eql(q)) break false;
             } else true,
-            .table => |x| x.len == b.table.len and for (x) |p| {
-                const q = b.get(p.key) orelse break false;
-                if (!p.value.eql(q)) break false;
-            } else true,
+            .table => |x| sameEntries(x, b.table),
         };
     }
     /// The entry of a table under `key`, if the value is a table that has one.
@@ -89,3 +86,21 @@ pub const Value = union(enum) {
         return null;
     }
 };
+
+/// Whether two tables have the same keys with the same values. Each key is looked
+/// for first after the last one found, so two in one order, or one of them
+/// turned round, are compared in one pass.
+fn sameEntries(a: []const Entry, b: []const Entry) bool {
+    if (a.len != b.len) return false;
+    var next: usize = 0;
+    for (a) |p| {
+        for (0..b.len) |_| {
+            const q = b[next];
+            next = if (next + 1 == b.len) 0 else next + 1;
+            if (!std.mem.eql(u8, q.key, p.key)) continue;
+            if (!q.value.eql(p.value)) return false;
+            break;
+        } else return false;
+    }
+    return true;
+}

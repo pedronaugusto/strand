@@ -57,7 +57,7 @@ fn document(gpa: std.mem.Allocator, entries: usize) ![]u8 {
 
 fn typedRow(source: []const u8, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try toml.parseLeaky(Config, c.arena.allocator(), source, .{});
         sum +%= value.entries.len +% value.title.len;
@@ -72,7 +72,7 @@ fn typedLarge(c: *Context, units: u64) WorkError!void {
 }
 fn ownedSmall(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var result = try toml.parseOwned(Config, c.gpa, c.small, .{});
         sum +%= result.value.entries.len;
         result.deinit();
@@ -81,7 +81,7 @@ fn ownedSmall(c: *Context, units: u64) WorkError!void {
 }
 fn valueLarge(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try toml.parseLeaky(toml.Value, c.arena.allocator(), c.large, .{});
         sum +%= value.table.len;
@@ -90,7 +90,7 @@ fn valueLarge(c: *Context, units: u64) WorkError!void {
 }
 fn writeLarge(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         var writer = std.Io.Writer.fixed(c.buffer);
         try toml.write(&writer, c.value, .{ .gpa = c.arena.allocator(), .nulls = .omit });

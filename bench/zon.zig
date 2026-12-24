@@ -55,7 +55,7 @@ fn document(gpa: std.mem.Allocator, entries: usize, whitespace: bool) ![:0]u8 {
 
 fn parseRow(comptime strict: bool, source: [:0]const u8, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = if (strict) try zon.parseLeaky(Config, c.arena.allocator(), source, .{}) else blk: {
             var diagnostics: std.zon.parse.Diagnostics = undefined;
@@ -79,7 +79,7 @@ fn stdLarge(c: *Context, units: u64) WorkError!void {
 }
 fn strictOwned(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var result = try zon.parseOwned(Config, c.gpa, c.small, .{});
         sum +%= result.value.entries.len;
         result.deinit();
@@ -88,7 +88,7 @@ fn strictOwned(c: *Context, units: u64) WorkError!void {
 }
 fn stdOwned(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         var diagnostics: std.zon.parse.Diagnostics = undefined;
@@ -99,7 +99,7 @@ fn stdOwned(c: *Context, units: u64) WorkError!void {
 }
 fn textRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = if (strict) try zon.parseLeaky(Text, c.arena.allocator(), text_source, .{}) else blk: {
             var diagnostics: std.zon.parse.Diagnostics = undefined;
@@ -117,7 +117,7 @@ fn stdText(c: *Context, units: u64) WorkError!void {
 }
 fn writeRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var writer = std.Io.Writer.fixed(c.buffer);
         if (strict) try zon.write(&writer, c.value, .{}) else try std.zon.stringify.serialize(c.value, .{}, &writer);
         sum +%= writer.buffered().len;

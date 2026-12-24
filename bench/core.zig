@@ -34,7 +34,7 @@ fn hand(value: Record, out: *proof.Reference.Encoder, c: *core.Context) core.Enc
 }
 fn handRow(context: *Context, units: u64) !void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var out: proof.Reference.Encoder = .{ .buffer = &context.memory };
         var c: core.Context = .init(std.heap.smp_allocator, .{}, .borrowed);
         try hand(context.value, &out, &c);
@@ -45,7 +45,7 @@ fn handRow(context: *Context, units: u64) !void {
 }
 fn coreRow(context: *Context, units: u64) !void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var out: proof.Reference.Encoder = .{ .buffer = &context.memory };
         var c: core.Context = .init(std.heap.smp_allocator, .{}, .borrowed);
         try core.serialize(context.value, &out, &c);

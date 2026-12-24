@@ -77,7 +77,7 @@ fn document(gpa: std.mem.Allocator, format: Format, bytes: usize) ![]u8 {
     const each = (hundred.fullCount() - frame) / 100;
     var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
-    try write(format, &out.writer, @max(4, (bytes -| frame) / each));
+    try write(format, &out.writer, @intCast(@max(4, (bytes -| frame) / each)));
     return out.toOwnedSlice();
 }
 
@@ -124,7 +124,7 @@ fn Rows(comptime format: Format, comptime size: usize) type {
         }
         fn open(c: *Context, units: u64) WorkError!void {
             var sum: usize = 0;
-            for (0..units) |_| {
+            for (0..@intCast(units)) |_| {
                 var e = try E.init(c.gpa, source(c), .{});
                 defer e.deinit();
                 sum +%= e.bytes().len;
@@ -133,7 +133,7 @@ fn Rows(comptime format: Format, comptime size: usize) type {
         }
         fn set(c: *Context, units: u64) WorkError!void {
             var sum: usize = 0;
-            for (0..units) |_| {
+            for (0..@intCast(units)) |_| {
                 var e = try E.init(c.gpa, source(c), .{});
                 defer e.deinit();
                 try setOne(format, &e);
@@ -143,7 +143,7 @@ fn Rows(comptime format: Format, comptime size: usize) type {
         }
         fn edits(c: *Context, units: u64) WorkError!void {
             var sum: usize = 0;
-            for (0..units) |_| {
+            for (0..@intCast(units)) |_| {
                 var e = try E.init(c.gpa, source(c), .{});
                 defer e.deinit();
                 try session(format, &e);

@@ -106,7 +106,7 @@ fn benchRead(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size: S
 
     try report(stdout, "read", elapsed, reader.lines.number, input.len);
     if (reader.lines.number != size.lines or borrowed != size.lines) return error.ReadMismatch;
-    if (checksum != size.lines * (size.lines - 1) / 2 + 7 * size.lines) return error.ChecksumMismatch;
+    if (checksum != numbered(size.lines) + 7 * @as(u64, size.lines)) return error.ChecksumMismatch;
     try metric(stdout, "read", "borrowed", borrowed, "records");
 }
 
@@ -210,7 +210,7 @@ fn benchCarried(gpa: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer, size
         const started = size.now(io);
         while (try reader.next()) |line| checksum +%= line.value.at;
         const elapsed = size.since(started, io);
-        if (reader.lines.number != size.lines or checksum != size.lines * (size.lines - 1) / 2) return error.CarriedMismatch;
+        if (reader.lines.number != size.lines or checksum != numbered(size.lines)) return error.CarriedMismatch;
         try report(stdout, name, elapsed, reader.lines.number, out.written().len);
         std.mem.doNotOptimizeAway(checksum);
     }
@@ -257,6 +257,11 @@ fn benchIdentity(io: std.Io, stdout: *std.Io.Writer, size: Size) !void {
 const Scratch = @import("bench_scratch.zig").Scratch;
 const Size = @import("size.zig").Size;
 
+/// The sum of the numbers of `lines` lines, counted from 0.
+fn numbered(lines: u64) u64 {
+    return lines * (lines - 1) / 2;
+}
+
 /// One line of output: how long, how many lines a second, how many bytes a
 /// second, and how long one line took.
 fn report(
@@ -264,7 +269,7 @@ fn report(
     what: []const u8,
     elapsed: std.Io.Duration,
     lines: u64,
-    bytes: usize,
+    bytes: u64,
 ) !void {
     const ns: u64 = @intCast(@max(elapsed.toNanoseconds(), 1));
     const per_second = lines * std.time.ns_per_s / ns;

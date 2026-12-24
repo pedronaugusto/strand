@@ -61,7 +61,7 @@ fn document(gpa: std.mem.Allocator, services: usize) ![]u8 {
 
 fn typed(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try ini.parseLeaky(Config, c.arena.allocator(), c.document, .{});
         sum +%= value.items.len;
@@ -70,7 +70,7 @@ fn typed(c: *Context, units: u64) WorkError!void {
 }
 fn anyValue(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try ini.parseLeaky(ini.Value, c.arena.allocator(), c.document, .{});
         sum +%= value.members.len;
@@ -79,7 +79,7 @@ fn anyValue(c: *Context, units: u64) WorkError!void {
 }
 fn write(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         // The writer holds the sections there, to refuse one given twice.
         _ = c.arena.reset(.retain_capacity);
         var writer = std.Io.Writer.fixed(c.buffer);

@@ -45,7 +45,7 @@ fn document(gpa: std.mem.Allocator, groups: usize) ![]u8 {
 
 fn pairs(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try dotenv.parseLeaky(Env, c.arena.allocator(), c.document, .{});
         sum +%= value.items.len;
@@ -54,7 +54,7 @@ fn pairs(c: *Context, units: u64) WorkError!void {
 }
 fn typed(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try dotenv.parseLeaky(App, c.arena.allocator(), c.document, .{ .ignore_unknown_fields = true });
         sum +%= value.APP_PORT;
@@ -63,7 +63,7 @@ fn typed(c: *Context, units: u64) WorkError!void {
 }
 fn write(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         var writer = std.Io.Writer.fixed(c.buffer);
         try dotenv.write(&writer, c.value, .{ .gpa = c.arena.allocator() });

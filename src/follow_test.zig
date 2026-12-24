@@ -27,7 +27,7 @@ fn writeLine(out: *std.Io.Writer, value: anytype) !void {
 fn produce(io: std.Io, file: std.Io.File, buffer: []u8, count: u64) !void {
     var file_writer = file.writer(io, buffer);
     var log: jsonl.Writer(Event) = .init(&file_writer.interface, .{});
-    for (0..count) |i| {
+    for (0..@intCast(count)) |i| {
         try log.write(.{ .kind = "tick", .at = i });
         // Flushing mid-record is exactly the case the follower exists for:
         // half a line is on disk and the rest has not been written yet.

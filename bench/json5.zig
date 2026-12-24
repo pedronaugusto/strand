@@ -62,7 +62,7 @@ fn document(gpa: std.mem.Allocator, services: usize) ![]u8 {
 
 fn typed(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.document, .{});
         sum +%= value.services.len;
@@ -71,7 +71,7 @@ fn typed(c: *Context, units: u64) WorkError!void {
 }
 fn anyValue(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try json.json5.parseLeaky(json.Value, c.arena.allocator(), c.document, .{});
         sum +%= value.object.len;
@@ -80,7 +80,7 @@ fn anyValue(c: *Context, units: u64) WorkError!void {
 }
 fn write(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var writer = std.Io.Writer.fixed(c.buffer);
         try json.json5.write(&writer, c.value, .{});
         sum +%= writer.buffered().len;
@@ -90,7 +90,7 @@ fn write(c: *Context, units: u64) WorkError!void {
 }
 fn plainJson(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try json.json5.parseLeaky(Config, c.arena.allocator(), c.plain, .{});
         sum +%= value.services.len;

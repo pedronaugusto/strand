@@ -23,7 +23,7 @@ const Context = struct {
 };
 fn parseRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: u64 = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const v = if (strict) try json.parseLeaky(Record, c.arena.allocator(), input, .{}) else try std.json.parseFromSliceLeaky(Record, c.arena.allocator(), input, .{});
         sum +%= v.id +% v.label.len +% v.data[0] +% v.data[1];
@@ -38,7 +38,7 @@ fn stdParse(c: *Context, units: u64) WorkError!void {
 }
 fn owned(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var v = try json.parseOwned(Record, c.gpa, input, .{});
         sum +%= v.value.label.len;
         v.deinit();
@@ -47,7 +47,7 @@ fn owned(c: *Context, units: u64) WorkError!void {
 }
 fn push(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         const result = c.decoder.push(input ++ "\n");
         switch (result.status) {
             .record => |v| sum +%= v.value.label.len,
@@ -59,7 +59,7 @@ fn push(c: *Context, units: u64) WorkError!void {
 }
 fn textRow(comptime strict: bool, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const v = if (strict) try json.parseLeaky(Text, c.arena.allocator(), text_input, .{}) else try std.json.parseFromSliceLeaky(Text, c.arena.allocator(), text_input, .{});
         sum +%= v.text.len;
@@ -112,7 +112,7 @@ fn hand(value: Record, out: *Encoder, c: *core.Context) WorkError!void {
 }
 fn writeRow(comptime common: bool, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var writer = std.Io.Writer.fixed(&c.buffer);
         var out: Encoder = undefined;
         out.init(&writer);

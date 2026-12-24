@@ -48,7 +48,7 @@ fn document(gpa: std.mem.Allocator, objects: usize) ![]u8 {
     try etags.ensureTotalCapacity(gpa, objects * 34);
     for (list, 0..) |*o, i| {
         const start = etags.items.len;
-        etags.printAssumeCapacity("\"{x:0>32}\"", .{i *% 0x9E3779B97F4A7C15});
+        etags.printAssumeCapacity("\"{x:0>32}\"", .{@as(u64, i) *% 0x9E3779B97F4A7C15});
         o.* = .{
             .Key = keys[i % keys.len],
             .LastModified = "2026-10-25T12:30:45.000Z",
@@ -67,7 +67,7 @@ fn document(gpa: std.mem.Allocator, objects: usize) ![]u8 {
 
 fn typedRow(source: []const u8, c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try xml.parseLeaky(Listing, c.arena.allocator(), source, .{});
         sum +%= value.Contents.len +% value.Name.len;
@@ -82,7 +82,7 @@ fn typedLarge(c: *Context, units: u64) WorkError!void {
 }
 fn elementLarge(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         const value = try xml.parseLeaky(xml.Element, c.arena.allocator(), c.large, .{});
         sum +%= value.content.len;
@@ -91,7 +91,7 @@ fn elementLarge(c: *Context, units: u64) WorkError!void {
 }
 fn scanLarge(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         _ = c.arena.reset(.retain_capacity);
         var scanner: xml.Scanner = undefined;
         scanner.init(c.arena.allocator(), c.large, .{});
@@ -101,7 +101,7 @@ fn scanLarge(c: *Context, units: u64) WorkError!void {
 }
 fn writeLarge(c: *Context, units: u64) WorkError!void {
     var sum: usize = 0;
-    for (0..units) |_| {
+    for (0..@intCast(units)) |_| {
         var writer = std.Io.Writer.fixed(c.buffer);
         try xml.write(&writer, c.value, .{ .root = "ListBucketResult", .whitespace = .indent_2, .namespaces = &.{.{ .uri = "http://s3.amazonaws.com/doc/2006-03-01/" }} });
         sum +%= writer.buffered().len;

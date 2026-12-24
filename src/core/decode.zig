@@ -859,6 +859,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const header = try self.start(.record);
             var entered = true;
             defer if (entered) self.context.leave();
+            const unknown: descriptor.Unknown = if (self.context.acceptance.reject_unknown_fields) .reject else if (@hasField(@TypeOf(opt), "unknown_fields")) opt.unknown_fields else .ignore;
+            var ignored: Ignored = .{};
+            defer ignored.deinit(self.context);
             var tag: ?[]const u8 = null;
             var before: usize = 0;
             var payload: ?Region = null;
@@ -894,7 +897,15 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     try self.skip();
                     payload = .{ .start = payload_start, .end = self.backend.offset() };
                 } else {
-                    if (@hasField(@TypeOf(opt), "content")) return error.UnknownField;
+                    // Beside a content nothing else is the arm's; without one
+                    // the arm's own record says what it knows.
+                    if (@hasField(@TypeOf(opt), "content")) {
+                        if (unknown == .reject) {
+                            if (self.context.diagnostics) |d| d.field(name);
+                            return error.UnknownField;
+                        }
+                        if (self.context.acceptance.duplicates == .reject) try ignored.add(self.context, name);
+                    }
                     try self.skip();
                 }
             }
@@ -921,7 +932,6 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     } else if (F == void) blk: {
                         // An arm with nothing in it has no field for another
                         // member: an unknown one, refused or passed over.
-                        const unknown: descriptor.Unknown = if (self.context.acceptance.reject_unknown_fields) .reject else if (@hasField(@TypeOf(opt), "unknown_fields")) opt.unknown_fields else .ignore;
                         if (count != 1 and unknown == .reject) return error.UnknownField;
                         break :blk {};
                     } else blk: {

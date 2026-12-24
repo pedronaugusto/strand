@@ -73,6 +73,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A union tagged inside its record reads the same wherever its tag stands. After a member that is a list of names in ZON, or a map in YAML whose keys look like numbers, a tag was `error.UnexpectedType`, and after a CBOR item under a tag of its own its record was misread.
 - A pointer takes no depth when it is written, as it takes none when it is read, and a field compared to its default takes none either: a chain of 65 records or more, read with the default limits, was `error.DepthLimit` to write.
 - A diagnostic's path goes through every element of a list, a tuple and a sequence a codec reads by its position, and through a map's value by its text key. Only an array's elements were steps of it, so a failure in a list did not say which one it was in.
+- A union with a tag and a content passes over other members beside them where unknown fields are ignored, as any record does, and names the one it refuses in the diagnostics. It refused them whatever the options said.
 
 ## [0.17.1] - 2026-12-22
 

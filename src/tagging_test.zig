@@ -278,6 +278,32 @@ test "a tag reads alike first, last and between" {
     try testing.expectEqualStrings("404", nested.status.items[0].key);
 }
 
+test "a member beside a tag and its content is unknown, as in any record" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Counted = union(enum) {
+        count: u8,
+        none,
+        pub const strand = .{ .tag = "t", .content = "c" };
+    };
+    const Strict = union(enum) {
+        count: u8,
+        pub const strand = .{ .tag = "t", .content = "c", .unknown_fields = .reject };
+    };
+    for ([_][]const u8{
+        "{\"t\":\"count\",\"c\":1,\"trace\":\"x\"}",
+        "{\"trace\":{\"t\":2},\"c\":1,\"t\":\"count\"}",
+    }) |line| {
+        try testing.expectEqual(1, (try json.parseLeaky(Counted, a, line, .{ .ignore_unknown_fields = true })).count);
+        var diagnostics: strand_module.core.Diagnostics = .{};
+        try testing.expectError(error.UnknownField, json.parseLeaky(Counted, a, line, .{ .diagnostics = &diagnostics }));
+        try testing.expectEqualStrings("trace", diagnostics.path.frames()[0].name.view());
+        try testing.expectError(error.UnknownField, json.parseLeaky(Strict, a, line, .{ .ignore_unknown_fields = true }));
+    }
+    try testing.expect(try json.parseLeaky(Counted, a, "{\"t\":\"none\",\"trace\":1}", .{ .ignore_unknown_fields = true }) == .none);
+}
+
 test "a value under a tag of its format, before the union's, is one value" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

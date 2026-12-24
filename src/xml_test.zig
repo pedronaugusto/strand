@@ -329,6 +329,38 @@ test "a union's content that is a sequence is every element of its name, as a fi
     try std.testing.expectError(error.DuplicateField, xml.parse(Message, gpa, "<r><t>word</t>\n<c>a</c>\n<c>b</c></r>", .{ .diagnostics = &d }));
     try std.testing.expectEqual(@as(usize, 3), d.line);
     try std.testing.expectError(error.MissingField, xml.parse(Message, gpa, "<r><t>word</t></r>", .{}));
+    // What a codec of its own reads says whether it is a sequence.
+    const Sum = struct {
+        total: u32,
+        pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!@This() {
+            var items = try access.begin(.sequence);
+            defer items.abort();
+            var total: u32 = 0;
+            while (try items.hasNext()) total += try items.element(u32);
+            try items.finish();
+            return .{ .total = total };
+        }
+    };
+    const One = struct {
+        value: u32,
+        pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!@This() {
+            return .{ .value = try access.read(u32) };
+        }
+    };
+    const Coded = union(enum) {
+        sum: Sum,
+        one: One,
+        pub const strand = .{ .tag = "t", .content = "c" };
+    };
+    for ([_][]const u8{ "<r><t>sum</t><c>1</c><c>2</c></r>", "<r><c>1</c><t>sum</t><c>2</c></r>" }) |input| {
+        var coded = try xml.parse(Coded, gpa, input, .{});
+        defer coded.deinit();
+        try std.testing.expectEqual(@as(u32, 3), coded.value.sum.total);
+    }
+    var alone = try xml.parse(Coded, gpa, "<r><t>one</t><c>1</c></r>", .{});
+    defer alone.deinit();
+    try std.testing.expectEqual(@as(u32, 1), alone.value.one.value);
+    try std.testing.expectError(error.DuplicateField, xml.parse(Coded, gpa, "<r><t>one</t><c>1</c><c>2</c></r>", .{}));
     // The content may be an attribute or the element's text.
     const Attribute = union(enum) {
         n: u8,

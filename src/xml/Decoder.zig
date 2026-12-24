@@ -168,6 +168,13 @@ pub fn replay(self: *const Self, into: *Self, from: usize, _: usize) void {
     into.replayed_member = from & member_value != 0;
 }
 
+/// Whether the member a replay read was read as a sequence: every element of
+/// its name, not the one alone. What elements inside it grouped is let go of
+/// where each ends.
+pub fn gathered(self: *const Self) bool {
+    return self.grouped.items.len != 0;
+}
+
 fn push(self: *Self, c: *core.Context, frame: Frame) Error!void {
     if (self.frames.items.len == self.frames.capacity) {
         if (self.frames.items.ptr == &self.frame_buffer) {

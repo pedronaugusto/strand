@@ -951,11 +951,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
                             return error.MissingField;
                         };
-                        try self.contentOnce(F, again);
                         var backend: Replayed(Backend) = undefined;
                         self.backend.replay(&backend, span.start, span.end);
                         defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                        break :blk try deserialize(F, &backend, self.context, reading);
+                        const content = try deserialize(F, &backend, self.context, reading);
+                        try self.contentWhole(&backend, again);
+                        break :blk content;
                     } else if (F == void) blk: {
                         // An arm with nothing in it has no field for another
                         // member: an unknown one, refused or passed over.
@@ -974,12 +975,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (@hasField(@TypeOf(opt), "other")) {
                 const F = @FieldType(T, opt.other);
                 if (F == void) return @unionInit(T, opt.other, {});
-                try self.contentOnce(F, again);
                 const span: Region = payload orelse .{ .start = record_start, .end = record_end };
                 var backend: Replayed(Backend) = undefined;
                 self.backend.replay(&backend, span.start, span.end);
                 defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                return @unionInit(T, opt.other, try deserialize(F, &backend, self.context, reading));
+                const content = try deserialize(F, &backend, self.context, reading);
+                try self.contentWhole(&backend, again);
+                return @unionInit(T, opt.other, content);
             }
             return error.UnknownVariant;
         }
@@ -993,16 +995,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return true;
         }
         /// Refuses a union's content that came again, at `again`, where the
-        /// payload `F` is no sequence for it to be another item of.
-        fn contentOnce(self: *Self, comptime F: type, again: ?usize) error{DuplicateField}!void {
+        /// payload read from `content` was no sequence for it to be another
+        /// item of: known once it is read, as a codec's own reading decides it.
+        fn contentWhole(self: *Self, content: *const Replayed(Backend), again: ?usize) error{DuplicateField}!void {
             const at = again orelse return;
-            switch (comptime expectedKind(F, .{})) {
-                .sequence, .tuple => {},
-                else => {
-                    if (self.context.diagnostics) |d| d.offset = at;
-                    return error.DuplicateField;
-                },
-            }
+            if (comptime Backend.capabilities.repeated_members) if (content.gathered()) return;
+            if (self.context.diagnostics) |d| d.offset = at;
+            return error.DuplicateField;
         }
         /// An array or a vector; an array read into `prior`, a `*const T` or
         /// `null` known when compiled, reads each element into the one there.

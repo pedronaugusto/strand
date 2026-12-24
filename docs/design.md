@@ -990,7 +990,8 @@ walking from its place again, the place being that of the node the next value is
 from (`valueOffset`), which in a list is not the last one read. The place of a member's
 value is marked as one, so that a union's content, or a value a codec holds, read again as a
 sequence is every element of its name, as a field is; a content whose element comes again
-and is no sequence is refused as given twice (`Capabilities.repeated_members`). An XML value is no one span of its text (its entities are
+and is read as no sequence is refused as given twice (`Capabilities.repeated_members`,
+`gathered`), a codec's own reading deciding it. An XML value is no one span of its text (its entities are
 read in place), so there is no `xml.Raw`.
 
 `xml.Element` is a name and the entries of its content in order, keyed as a record's

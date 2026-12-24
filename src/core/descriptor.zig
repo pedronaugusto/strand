@@ -23,6 +23,7 @@ pub const Capabilities = struct {
     utf8_text: bool = false,
     /// A member of a sequence is one key for each item, wherever they stand
     /// (XML's elements of one name), so a key that comes again is more of it.
+    /// Its decoder says with `gathered` whether a replay read a member so.
     repeated_members: bool = false,
 };
 pub const schema_capabilities: Capabilities = .{ .nested_optional = true, .max_integer_bits = std.math.maxInt(usize), .max_float_bits = std.math.maxInt(usize) };

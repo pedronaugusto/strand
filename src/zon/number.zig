@@ -82,55 +82,53 @@ fn digits(comptime W: type, body: []const u8, base: u8) core.DecodeError!W {
 /// A decimal literal with a fraction or an exponent, if its value is whole:
 /// digits and a power of ten, never a rounded float.
 fn integralDecimal(comptime W: type, body: []const u8) core.DecodeError!W {
-    var mantissa: W = 0;
-    var fraction: usize = 0;
-    var zeros: usize = 0;
-    var at: usize = 0;
+    const end = std.mem.findAny(u8, body, "eE") orelse body.len;
+    var count: i64 = 0;
+    var fraction: i64 = 0;
     var in_fraction = false;
-    while (at < body.len) : (at += 1) {
-        const byte = body[at];
-        switch (byte) {
-            '_' => continue,
-            '.' => in_fraction = true,
-            'e', 'E' => break,
-            else => {
-                const digit = byte - '0';
-                mantissa = (aegis.int.Checked(W).init(mantissa).mul(10) catch return error.NumberOutOfRange).raw();
-                mantissa = (aegis.int.Checked(W).init(mantissa).add(digit) catch return error.NumberOutOfRange).raw();
-                zeros = if (digit == 0) zeros + 1 else 0;
-                if (in_fraction) fraction += 1;
-            },
+    for (body[0..end]) |byte| switch (byte) {
+        '_' => {},
+        '.' => in_fraction = true,
+        else => {
+            count += 1;
+            if (in_fraction) fraction += 1;
+        },
+    };
+    // The point stands `scale` digits after the last one, or before the last
+    // `-scale`: those are a fraction, zeros in a whole number, and no part of
+    // the value, so they are not held to its width.
+    const scale = exponentOf(body[end..]) - fraction;
+    var whole = count + @min(scale, 0);
+    var value: W = 0;
+    for (body[0..end]) |byte| {
+        if (byte == '_' or byte == '.') continue;
+        const digit = byte - '0';
+        if (whole <= 0) {
+            if (digit != 0) return error.InexactNumber;
+            continue;
         }
+        whole -= 1;
+        value = (aegis.int.Checked(W).init(value).mul(10) catch return error.NumberOutOfRange).raw();
+        value = (aegis.int.Checked(W).init(value).add(digit) catch return error.NumberOutOfRange).raw();
     }
-    var exponent: i64 = 0;
-    if (at < body.len) {
-        at += 1;
-        var negative = false;
-        if (body[at] == '+' or body[at] == '-') {
-            negative = body[at] == '-';
-            at += 1;
-        }
-        var magnitude: i64 = 0;
-        for (body[at..]) |byte| {
-            if (byte == '_') continue;
-            // Past this the value is out of range or zero whatever the digits say.
-            if (magnitude < 1 << 40) magnitude = magnitude * 10 + (byte - '0');
-        }
-        exponent = if (negative) -magnitude else magnitude;
-    }
-    if (mantissa == 0) return 0;
-    var scale: i64 = exponent - @as(i64, @intCast(fraction)); // safe: a fraction is at most the literal's length.
-    if (scale < 0) {
-        // Only trailing zeros of the digits may be given back.
-        var drop = -scale;
-        if (drop > zeros) return error.InexactNumber;
-        while (drop > 0) : (drop -= 1) mantissa /= 10;
-        scale = 0;
-    }
+    if (value == 0) return 0;
     // Each factor of ten is a digit: past the width of W there is no value.
     if (scale > @typeInfo(W).int.bits) return error.NumberOutOfRange;
-    while (scale > 0) : (scale -= 1) mantissa = (aegis.int.Checked(W).init(mantissa).mul(10) catch return error.NumberOutOfRange).raw();
-    return mantissa;
+    var factors = scale;
+    while (factors > 0) : (factors -= 1) value = (aegis.int.Checked(W).init(value).mul(10) catch return error.NumberOutOfRange).raw();
+    return value;
+}
+/// A literal's exponent, its `e` first; none is zero.
+fn exponentOf(spelled: []const u8) i64 {
+    if (spelled.len == 0) return 0;
+    const signed_at_one = spelled[1] == '+' or spelled[1] == '-'; // an exponent has a digit, so a byte after its `e`
+    var magnitude: i64 = 0;
+    for (spelled[if (signed_at_one) 2 else 1..]) |byte| {
+        if (byte == '_') continue;
+        // Past this the value is out of range or zero whatever the digits say.
+        if (magnitude < 1 << 40) magnitude = magnitude * 10 + (byte - '0');
+    }
+    return if (spelled[1] == '-') -magnitude else magnitude;
 }
 
 fn integralHex(comptime W: type, body: []const u8) core.DecodeError!W {

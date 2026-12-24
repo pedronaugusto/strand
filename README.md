@@ -508,8 +508,9 @@ one joined. Text and byte strings stay apart, integers run from -2^64 to 2^64 - 
 a length past the input is refused before anything is counted for it. A typed value
 takes what it asked for: a tag it did not ask for, `undefined` and a simple value are
 refused. `cbor.Value` holds any item with its distinctions (tags, simple values,
-`undefined`, keys of any kind); `cbor.Tagged(T, n)`, `cbor.Bignum` (tags 2 and 3),
-`cbor.DateTime` (tag 0) and `cbor.Epoch` (tag 1) ask for their tags by name.
+`undefined`, keys of any kind); `cbor.Tagged(T, n)`, `cbor.DateTime` (tag 0) and
+`cbor.Epoch` (tag 1) ask for their tags by name, and `cbor.Bignum` is an integer of any
+width, under tag 2 or 3 past 64 bits.
 `.profile = .{ .deterministic = gpa }` writes RFC 8949's core deterministic encoding (map keys
 sorted by their encodings) and `.{ .length_first = gpa }` its length-first ordering, each
 holding a map on the allocator it carries until the map closes, and refusing a key given twice

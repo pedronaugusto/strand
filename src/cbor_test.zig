@@ -341,6 +341,38 @@ test "tags by name: a value under its own, bignums, date-times and epoch seconds
     try std.testing.expectError(error.UnsupportedValue, cbor.parse(cbor.DateTime, gpa, &bytesOf("c06474657374"), .{}));
 }
 
+test "a Bignum is a CBOR integer where one holds it" {
+    // The item, whether it is negative, its magnitude, and the item read where it is not that one.
+    inline for ([_]struct { []const u8, bool, []const u8, ?[]const u8 }{
+        .{ "00", false, "", "c240" },
+        .{ "05", false, "05", "c2420005" },
+        .{ "20", true, "", "c340" },
+        .{ "3903e7", true, "03e7", "c34203e7" },
+        .{ "1bffffffffffffffff", false, "ffffffffffffffff", "c248ffffffffffffffff" },
+        .{ "3bffffffffffffffff", true, "ffffffffffffffff", "c348ffffffffffffffff" },
+        .{ "c249010000000000000000", false, "010000000000000000", "c24a00010000000000000000" },
+        .{ "c349010000000000000000", true, "010000000000000000", null },
+    }) |case| {
+        const spelled, const negative, const magnitude, const other = case;
+        const bytes = try written(cbor.Bignum{ .negative = negative, .magnitude = &bytesOf(magnitude) }, .{});
+        defer gpa.free(bytes);
+        try std.testing.expectEqualSlices(u8, &bytesOf(spelled), bytes);
+        var parsed = try cbor.parse(cbor.Bignum, gpa, &bytesOf(spelled), .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(negative, parsed.value.negative);
+        try std.testing.expectEqualSlices(u8, &bytesOf(magnitude), parsed.value.magnitude);
+        if (other) |spelling| {
+            var read = try cbor.parse(cbor.Bignum, gpa, &bytesOf(spelling), .{});
+            defer read.deinit();
+            const again = try written(read.value, .{});
+            defer gpa.free(again);
+            try std.testing.expectEqualSlices(u8, &bytesOf(spelled), again);
+        }
+    }
+    try std.testing.expectError(error.UnexpectedType, cbor.parse(cbor.Bignum, gpa, &bytesOf("c105"), .{}));
+    try std.testing.expectError(error.UnexpectedType, cbor.parse(cbor.Bignum, gpa, &bytesOf("6135"), .{}));
+}
+
 test "a length past the input is refused before anything is counted for it" {
     try std.testing.expectError(error.SyntaxError, cbor.parse([]const u8, gpa, &bytesOf("5bffffffffffffffff"), .{}));
     try std.testing.expectError(error.SyntaxError, cbor.parse([]const u64, gpa, &bytesOf("9bffffffffffffffff00"), .{}));

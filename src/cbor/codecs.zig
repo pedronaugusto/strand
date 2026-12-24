@@ -1,5 +1,5 @@
 //! The tags a type asks for by name: a value of `T` under a tag of its own,
-//! integers wider than 64 bits (tags 2 and 3), and the two date forms (tags 0
+//! integers of any width (tags 2 and 3 past 64 bits), and the two date forms (tags 0
 //! and 1). A tag nobody asked for is refused where a typed value is read.
 const std = @import("std");
 const almanac = @import("almanac");
@@ -20,22 +20,41 @@ pub fn Tagged(comptime T: type, comptime number: u64) type {
     };
 }
 
-/// An integer of any width (tags 2 and 3, RFC 8949 3.4.3): its magnitude as
-/// big-endian bytes, and for a negative one `-1 - magnitude`. Its bytes are
-/// the shortest that hold it, as preferred serialization writes them; reading
-/// takes leading zeros too.
+/// An integer of any width: its magnitude as big-endian bytes, and for a
+/// negative one `-1 - magnitude`. One that a CBOR integer holds is written as
+/// one, and a wider one under tag 2 or 3 in the shortest bytes that hold it, as
+/// preferred serialization has it (RFC 8949 3.4.3); reading takes both, and
+/// leading zeros under a tag too.
 pub const Bignum = struct {
     negative: bool,
     magnitude: []const u8,
 
     pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Bignum {
-        const number = try access.tag();
-        if (number != 2 and number != 3) return error.UnexpectedType;
-        return .{ .negative = number == 3, .magnitude = try access.bytes(.prefer) };
+        switch (try access.peek()) {
+            .integer => {
+                const value = try access.read(i65);
+                var spelled: [8]u8 = undefined;
+                // safe: from -2^64 to 2^64 - 1, so what is stored is 0 to 2^64 - 1.
+                std.mem.writeInt(u64, &spelled, @intCast(if (value < 0) -1 - value else value), .big);
+                const digits = std.mem.trimStart(u8, &spelled, &.{0});
+                const magnitude = try access.alloc(u8, digits.len);
+                @memcpy(magnitude, digits);
+                return .{ .negative = value < 0, .magnitude = magnitude };
+            },
+            .tag => {
+                const number = try access.tag();
+                if (number != 2 and number != 3) return error.UnexpectedType;
+                return .{ .negative = number == 3, .magnitude = try access.bytes(.prefer) };
+            },
+            else => return error.UnexpectedType,
+        }
     }
     pub fn strandSerialize(self: Bignum, access: anytype) @TypeOf(access.*).Error!void {
-        var magnitude = self.magnitude;
-        while (magnitude.len > 0 and magnitude[0] == 0) magnitude = magnitude[1..];
+        const magnitude = std.mem.trimStart(u8, self.magnitude, &.{0});
+        if (magnitude.len <= 8) {
+            const stored = std.mem.readVarInt(u64, magnitude, .big);
+            return if (self.negative) access.write(-1 - @as(i65, stored)) else access.write(stored);
+        }
         try access.tag(if (self.negative) 3 else 2);
         try access.bytes(magnitude);
     }

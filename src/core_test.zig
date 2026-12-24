@@ -439,7 +439,10 @@ test "S1 skip decode and duplicate first last policies remain bounded" {
     const input = [_]u8{ 6, 2, 3, 5, 'v', 'a', 'l', 'u', 'e', 2, 1, 3, 5, 'v', 'a', 'l', 'u', 'e', 2, 2, 0 };
     try std.testing.expectEqual(@as(u8, 1), (try decoded(First, &c, &input)).value);
     try std.testing.expectEqual(@as(u8, 2), (try decoded(Last, &c, &input)).value);
-    try std.testing.expectEqual(@as(u8, 7), (try decoded(Skip, &c, &input)).value);
+    // A field passed over is still one key, which its record has once.
+    try std.testing.expectError(error.DuplicateField, decoded(Skip, &c, &input));
+    const once = [_]u8{ 6, 1, 3, 5, 'v', 'a', 'l', 'u', 'e', 2, 1, 0 };
+    try std.testing.expectEqual(@as(u8, 7), (try decoded(Skip, &c, &once)).value);
 }
 
 pub const Rejected = struct {

@@ -136,6 +136,14 @@ test "unknown members of an arm follow ignore_unknown_fields, and the tag is not
     try testing.expectEqual(.unknown, std.meta.activeTag(try json.parseLeaky(Open, a, "{\"type\":\"new\",\"extra\":1}", .{})));
     // A payload's own duplicate is refused.
     try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, "{\"type\":\"assistant\",\"text\":\"a\",\"text\":\"b\"}", .{}));
+    // So is one among the members an arm with nothing in it passes over.
+    const passing: json.ParseOptions = .{ .ignore_unknown_fields = true };
+    for ([_][]const u8{
+        "{\"type\":\"ping\",\"z\":1,\"z\":2}",
+        "{\"z\":1,\"type\":\"ping\",\"z\":2}",
+        "{\"z\":1,\"z\":2,\"type\":\"ping\"}",
+    }) |line| try testing.expectError(error.DuplicateField, json.parseLeaky(Closed, a, line, passing));
+    try testing.expect(try json.parseLeaky(Closed, a, "{\"y\":1,\"type\":\"ping\",\"z\":2}", passing) == .ping);
 }
 
 /// An expression, each operator's operand another: what nests tagged unions.

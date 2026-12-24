@@ -272,6 +272,9 @@ fn indexed(comptime V: type, names: *key_index.Names(V), c: *ctx.Context, name: 
     };
 }
 
+/// A record that knows none of its members.
+const NoFields = struct {};
+
 /// Where a value lies in the input, to be replayed.
 const Region = struct { start: usize, end: usize };
 
@@ -960,7 +963,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     } else if (F == void) blk: {
                         // An arm with nothing in it has no field for another
                         // member: an unknown one, refused or passed over.
-                        if (count != 1 and unknown == .reject) return error.UnknownField;
+                        if (count == 1) break :blk {};
+                        if (unknown == .reject) return error.UnknownField;
+                        try self.besideTag(record_start, record_end, opt.tag, before);
                         break :blk {};
                     } else blk: {
                         var backend: Replayed(Backend) = undefined;
@@ -984,6 +989,16 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 return @unionInit(T, opt.other, content);
             }
             return error.UnknownVariant;
+        }
+        /// The members beside the tag of an arm that has no field: passed over
+        /// by the reading of a record with none, so that a name given twice is
+        /// refused among them as in any record.
+        fn besideTag(self: *Self, start_at: usize, end_at: usize, tag: []const u8, before: usize) Error!void {
+            var backend: Replayed(Backend) = undefined;
+            self.backend.replay(&backend, start_at, end_at);
+            defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+            var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = tag, .before = before };
+            _ = try deserialize(NoFields, &filtered, self.context, reading);
         }
         /// Passes over the member whose key was just read, one no name of the
         /// type is, where the format says it is only how the text is laid out
@@ -1291,7 +1306,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             if (diagnostics) |d| d.restore(mark);
                             if (lenient) filled[index] = true;
                         }
-                        given[index] = !f.skip_decode;
+                        given[index] = true;
                     },
                     else => unreachable,
                 } else {
@@ -1308,7 +1323,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (lenient and !fresh) return;
             inline for (i.field_names, i.field_attrs, 0..) |name, attrs, index| {
                 if (attrs.@"comptime") continue;
-                if (!(if (lenient) filled[index] else given[index])) {
+                // A field that is never read takes its default, given or not.
+                const skipped = comptime descriptor.field(T, name).skip_decode;
+                if (skipped or !(if (lenient) filled[index] else given[index])) {
                     const mark: ctx.Diagnostics.Checkpoint = if (self.context.diagnostics) |d| d.checkpoint() else .none;
                     if (self.context.diagnostics) |d| {
                         d.offset = self.backend.offset();

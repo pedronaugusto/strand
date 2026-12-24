@@ -255,12 +255,32 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         else => rejected(path, "type has no automatic data meaning"),
     };
 }
+/// What a type's `strand` declaration may hold.
+const type_options: []const []const u8 = &.{ "fields", "unknown_fields", "duplicates", "rename_all", "variants", "tag", "content", "other", "description" };
+/// What an entry of its `fields` may hold.
+const field_options: []const []const u8 = all: {
+    var names: []const []const u8 = &.{};
+    for (@typeInfo(Field).@"struct".field_names) |name| names = names ++ &[_][]const u8{name};
+    break :all names ++ &[_][]const u8{ "default", "codec", "validate", "range", "omit_if", "equal", "description" };
+};
+
+fn listed(comptime names: []const []const u8, comptime name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+/// Says of `option`, found in the declaration of `whose`, that there is none
+/// of that name, and what there is.
+fn unknownOption(comptime option: []const u8, comptime whose: []const u8, comptime names: []const []const u8) []const u8 {
+    var text: []const u8 = "`" ++ option ++ "` is no option of " ++ whose ++ ", which are ";
+    for (names, 0..) |n, i| text = text ++ (if (i == 0) "" else if (i + 1 == names.len) " and " else ", ") ++ n;
+    return text;
+}
 fn policyProblem(comptime T: type, comptime path: []const u8) ?Description {
     if (has(T, "strand")) {
         const opt = options(T);
         if (@typeInfo(@TypeOf(opt)) != .@"struct") return rejected(path, "strand policy must be a struct value");
         for (@typeInfo(@TypeOf(opt)).@"struct".field_names) |option| {
-            if (!std.mem.eql(u8, option, "fields") and !std.mem.eql(u8, option, "unknown_fields") and !std.mem.eql(u8, option, "duplicates") and !std.mem.eql(u8, option, "rename_all") and !std.mem.eql(u8, option, "variants") and !std.mem.eql(u8, option, "tag") and !std.mem.eql(u8, option, "content") and !std.mem.eql(u8, option, "other") and !std.mem.eql(u8, option, "description")) return rejected(path, "container option is not implemented by this S1 candidate");
+            if (!listed(type_options, option)) return rejected(path, unknownOption(option, "a type", type_options));
         }
         if (@hasField(@TypeOf(opt), "description") and !isText(@TypeOf(opt.description))) return rejected(path, "description must be text");
         if (@hasField(@TypeOf(opt), "fields")) {
@@ -273,7 +293,7 @@ fn policyProblem(comptime T: type, comptime path: []const u8) ?Description {
                 if (fieldIssue(@FieldType(T, name), f)) |why| return rejected(path ++ "." ++ name, why);
                 if (@hasField(@TypeOf(f), "description") and !isText(@TypeOf(f.description))) return rejected(path ++ "." ++ name, "description must be text");
                 for (@typeInfo(@TypeOf(f)).@"struct".field_names) |option| {
-                    if (!@hasField(Field, option) and !std.mem.eql(u8, option, "default") and !std.mem.eql(u8, option, "codec") and !std.mem.eql(u8, option, "validate") and !std.mem.eql(u8, option, "range") and !std.mem.eql(u8, option, "omit_if") and !std.mem.eql(u8, option, "equal") and !std.mem.eql(u8, option, "description")) return rejected(path ++ "." ++ name, "field option is not implemented by this S1 candidate");
+                    if (!listed(field_options, option)) return rejected(path ++ "." ++ name, unknownOption(option, "a field", field_options));
                 }
             }
         }

@@ -56,6 +56,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A form's records and sequences are each read from their own pairs, where each looked through every pair after its first: a form of many groups (`user[1][name]=`, `user[2][name]=`) cost the square of their number.
 - A union tagged inside its record is read in one pass where the tag is the first member, as every writer here writes it: nested ones were each scanned again by every one around them. What is wrong in such a record is reported in input order, a tag given again included. A slice or a map in an arm is allocated once at its size from JSON.
 - A tape's strings and positions are read where they are written, not copied into one image, and charged once: `Parsed.requested_peak` of a JSON parse is smaller by them.
+- The compile error for a name a `strand` declaration has no option of says the name, whose option it would be, and the options there are.
 
 ### Fixed
 

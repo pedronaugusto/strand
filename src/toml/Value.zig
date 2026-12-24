@@ -62,6 +62,11 @@ pub const Value = union(enum) {
     /// Whether two values are the same: a float by its bits, so a NaN is the
     /// NaN; a table by its keys and their values, in any order, as TOML
     /// gives a table's keys no order.
+    ///
+    /// Allocates nothing. Two tables whose keys come in one order are compared
+    /// in one pass; two in unrelated orders cost up to the square of their
+    /// keys, which nothing here limits: a caller that compares large tables
+    /// out of order sorts their entries first, or indexes one of them.
     pub fn eql(a: Value, b: Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         return switch (a) {
@@ -88,8 +93,8 @@ pub const Value = union(enum) {
 };
 
 /// Whether two tables have the same keys with the same values. Each key is looked
-/// for first after the last one found, so two in one order, or one of them
-/// turned round, are compared in one pass.
+/// for first after the last one found, and from there round to it again, so two in
+/// one order, wherever in it each begins, are compared in one pass.
 fn sameEntries(a: []const Entry, b: []const Entry) bool {
     if (a.len != b.len) return false;
     var next: usize = 0;

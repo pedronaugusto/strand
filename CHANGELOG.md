@@ -116,6 +116,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Value` reads a document with a number past 128 bits or past a binary64's range (`commit: 1234567e890`), which was refused whole with `error.NumberOutOfRange`, and `yaml.write` writes it back as it was spelled.
 - A name given twice is refused wherever a record passes over it: in a field with `skip_decode`, and beside the tag of a union (`strand.tag`) whose arm has nothing in it. Both were read, though any other record refuses one.
 - A `null` that empties a sequence or a map under `.nulls = .keep` is held to the field's `validate`, as an empty one written out is: a field that refuses an empty list took `null` for one.
+- `jsonl.Tail.prev` that failed to read a block, or had no memory for one, goes on with the line it was at when it is called again. The front of a line past `max_line_bytes` was returned as a whole line, and with `.record_separator` what had been read of any line was lost.
 
 ## [0.17.1] - 2026-12-22
 

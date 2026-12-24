@@ -594,3 +594,79 @@ test "a cancellation inside a block read is reported as itself" {
     defer tail.deinit();
     try testing.expectError(error.Canceled, tail.prev());
 }
+
+test "a block read that failed is taken up where it stopped" {
+    const Record = struct {};
+    const Seen = struct {
+        lines: [8][]const u8 = undefined,
+        offsets: [8]u64 = undefined,
+        len: usize = 0,
+
+        /// Every line `tail` returns, one it refuses for its length as
+        /// `refused`, asking again after a read that failed.
+        fn all(arena: std.mem.Allocator, tail: *Tail(Record), failed: *usize) !@This() {
+            var seen: @This() = .{};
+            while (true) {
+                const line = tail.prevRaw() catch |err| switch (err) {
+                    error.ReadFailed, error.Canceled => {
+                        failed.* += 1;
+                        continue;
+                    },
+                    error.LineTooLong => {
+                        seen.add("refused", tail.offset);
+                        continue;
+                    },
+                    else => |e| return e,
+                } orelse return seen;
+                seen.add(try arena.dupe(u8, line.line), line.offset);
+            }
+        }
+        fn add(seen: *@This(), line: []const u8, offset: u64) void {
+            seen.lines[seen.len] = line;
+            seen.offsets[seen.len] = offset;
+            seen.len += 1;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { separated: bool, input: []const u8 }{
+        .{ .separated = false, .input = "{\"a\":1}\n{\"a\":123456789012345}\n{\"a\":2}\n" },
+        .{ .separated = true, .input = "\x1e{\"a\":1}\n\x1e{\"a\":123456789012345}\nto\x1e{\"a\":2}\r\n" },
+    }) |case| {
+        var fixture = try Fixture.init(case.input, 64);
+        defer fixture.deinit();
+        const options: Tail(Record).Options = .{
+            .record_separator = case.separated,
+            .max_line_bytes = .fromRaw(9),
+            .block_bytes = .fromRaw(4),
+        };
+        var whole_source = fixture.file.reader(testing.io, &.{});
+        var whole: Tail(Record) = try .init(testing.allocator, &whole_source, options);
+        defer whole.deinit();
+        var none: usize = 0;
+        const want = try Seen.all(arena.allocator(), &whole, &none);
+        try testing.expectEqual(3, want.len);
+        try testing.expectEqualStrings("refused", want.lines[1]);
+        // Each read of a block in its turn, until there is none so far in.
+        var n: u32 = 1;
+        while (true) : (n += 1) {
+            const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{
+                .at = .{ .nth = .{ .call = .fileReadPositional, .n = n } },
+                .fault = .{ .fail = error.InputOutput },
+            }} });
+            defer fio.deinit();
+            var source = fixture.file.reader(fio.io(), &.{});
+            var tail: Tail(Record) = try .init(testing.allocator, &source, options);
+            defer tail.deinit();
+            var failed: usize = 0;
+            const got = try Seen.all(arena.allocator(), &tail, &failed);
+            if (failed == 0) break;
+            try testing.expectEqual(want.len, got.len);
+            for (want.lines[0..want.len], got.lines[0..got.len]) |line, again| try testing.expectEqualStrings(line, again);
+            try testing.expectEqualSlices(u64, want.offsets[0..want.len], got.offsets[0..got.len]);
+            try testing.expectEqual(whole.skipped, tail.skipped);
+            try testing.expectEqual(whole.number, tail.number);
+        }
+        try testing.expect(n > case.input.len / 4);
+    }
+}

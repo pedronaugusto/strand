@@ -124,10 +124,11 @@ const shared = struct {
 
     /// What `prev` can report.
     ///
-    /// The first three are about a line, and none of them loses the
+    /// The first four are about a line, and none of them loses the
     /// reader its place: the offending line has been passed over whole
     /// and `prev` can be called again for the one before it. The rest are
-    /// about the file or the allocator.
+    /// about the file or the allocator, and the next `prev` goes on from
+    /// where such a failure stopped, with what was read of the line.
     ///
     /// | Error | Meaning |
     /// |---|---|
@@ -196,6 +197,63 @@ const Window = struct {
     }
 };
 
+/// A line of a separated stream as it is put together from its last chunk to its
+/// first: where its record is, and what else is on it.
+const Separated = struct {
+    /// How many of its bytes have been looked at.
+    suffix_bytes: u64 = 0,
+    /// The record's length, once the separator that starts it is found.
+    payload_bytes: ?u64 = null,
+    separator_offset: u64 = 0,
+    blank: bool = true,
+    /// Bytes of a byte-order mark at the start of the file.
+    marked_bytes: u2 = 0,
+    trailing_cr: bool = false,
+    /// Every separator starts a record, so each one before the last on the
+    /// line starts a torn record, and so does anything but whitespace in front
+    /// of the first (`prefix_torn`).
+    torn: u64 = 0,
+    prefix_torn: bool = false,
+
+    /// Looks at the bytes before those looked at, which start at `offset` in
+    /// the file.
+    fn add(line: *Separated, chunk: []const u8, offset: u64, options: anytype) void {
+        if (line.suffix_bytes == 0 and chunk.len != 0)
+            line.trailing_cr = options.crlf and chunk[chunk.len - 1] == '\r';
+
+        if (line.payload_bytes == null) {
+            if (std.mem.findScalarLast(u8, chunk, strand.separator)) |at| {
+                line.payload_bytes = line.suffix_bytes + chunk.len - at - 1 - @intFromBool(line.trailing_cr);
+                line.separator_offset = offset + at;
+                line.torn += std.mem.countScalar(u8, chunk[0..at], strand.separator);
+                const first = std.mem.findScalar(u8, chunk, strand.separator).?;
+                line.prefix_torn = hasContent(chunk[0..first]);
+            }
+        } else if (std.mem.findScalar(u8, chunk, strand.separator)) |first| {
+            line.torn += std.mem.countScalar(u8, chunk, strand.separator);
+            line.prefix_torn = hasContent(chunk[0..first]);
+        } else line.prefix_torn = line.prefix_torn or hasContent(chunk);
+        if (line.blank) for (chunk, 0..) |byte, at| {
+            const position = offset + at;
+            if (byte == ' ' or byte == '\t') continue;
+            if (line.suffix_bytes == 0 and at + 1 == chunk.len and line.trailing_cr) continue;
+            if (options.skip_bom and position < line_mod.bom.len and
+                byte == line_mod.bom[@intCast(position)])
+            {
+                line.marked_bytes += 1;
+                continue;
+            }
+            line.blank = false;
+            break;
+        };
+        line.suffix_bytes += chunk.len;
+    }
+    /// Whether it holds nothing but white space and a whole mark.
+    fn isBlank(line: *const Separated) bool {
+        return line.blank and (line.marked_bytes == 0 or line.marked_bytes == line_mod.bom.len);
+    }
+};
+
 /// A stream of `T` read from the end of a seekable file towards its start.
 ///
 /// The reverse of `Reader`, and its mirror image in every way that matters:
@@ -240,6 +298,12 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         record: Window = .{},
         /// Private: See `buf`.
         lo: u64 = 0,
+        /// Private: The line in `buf` ran past the bound: its end is dropped
+        /// and its start not yet found.
+        over: bool = false,
+        /// Private: What is known of a separated line whose start is not yet
+        /// found.
+        separated: ?Separated = null,
         /// Private: Set when the line beginning at offset 0 has been
         /// returned: there is nothing before it.
         exhausted: bool = false,
@@ -437,18 +501,11 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// prefix with no separator cannot.
         fn prevSeparated(self: *Self) NextError!?[]const u8 {
             while (!self.exhausted) {
-                self.record.clear();
-                var suffix_bytes: u64 = 0;
-                var payload_bytes: ?u64 = null;
-                var separator_offset: u64 = 0;
-                var blank = true;
-                var marked_bytes: u2 = 0;
-                var trailing_cr = false;
-                // Every separator starts a record, so each one before the
-                // last on the line starts a torn record, and so does anything
-                // but whitespace in front of the first.
-                var torn: u64 = 0;
-                var prefix_torn = false;
+                if (self.separated == null) {
+                    self.record.clear();
+                    self.separated = .{};
+                }
+                const line = &self.separated.?;
                 while (true) {
                     if (self.buf.held().len == 0 and self.lo > 0) try self.fillBefore();
                     const window = self.buf.held();
@@ -456,60 +513,35 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     const start = if (newline) |at| at + 1 else 0;
                     const chunk = window[start..];
                     const chunk_offset = self.lo + start;
-                    if (suffix_bytes == 0 and chunk.len != 0)
-                        trailing_cr = self.options.crlf and chunk[chunk.len - 1] == '\r';
-
-                    if (payload_bytes == null) {
-                        if (std.mem.findScalarLast(u8, chunk, strand.separator)) |at| {
-                            payload_bytes = suffix_bytes + chunk.len - at - 1 - @intFromBool(trailing_cr);
-                            separator_offset = chunk_offset + at;
-                            torn += std.mem.countScalar(u8, chunk[0..at], strand.separator);
-                            const first = std.mem.findScalar(u8, chunk, strand.separator).?;
-                            prefix_torn = hasContent(chunk[0..first]);
-                        }
-                    } else if (std.mem.findScalar(u8, chunk, strand.separator)) |first| {
-                        torn += std.mem.countScalar(u8, chunk, strand.separator);
-                        prefix_torn = hasContent(chunk[0..first]);
-                    } else prefix_torn = prefix_torn or hasContent(chunk);
-                    if (blank) for (chunk, 0..) |byte, at| {
-                        const position = chunk_offset + at;
-                        if (byte == ' ' or byte == '\t') continue;
-                        if (suffix_bytes == 0 and at + 1 == chunk.len and trailing_cr) continue;
-                        if (self.options.skip_bom and position < line_mod.bom.len and
-                            byte == line_mod.bom[@intCast(position)])
-                        {
-                            marked_bytes += 1;
-                            continue;
-                        }
-                        blank = false;
-                        break;
-                    };
 
                     // At most the bound plus the possible CR is retained.
                     // Once that suffix is full, all earlier bytes are only
                     // scanned; they cannot be part of an accepted payload.
+                    // Kept before anything is counted, so that a chunk there
+                    // was no memory for is looked at once.
                     const most = limit.withOne(self.options.max_line_bytes);
                     const take = @min(most - self.record.held().len, chunk.len);
                     if (take != 0) {
                         @memcpy(try self.record.before(self.gpa, take, most), chunk[chunk.len - take ..]);
                         self.record.grow(take);
                     }
-                    suffix_bytes += chunk.len;
+                    line.add(chunk, chunk_offset, self.options);
                     self.buf.end = self.buf.start + (newline orelse 0);
                     if (newline != null or self.lo == 0) {
                         self.exhausted = newline == null;
                         self.number += 1;
-                        self.offset = if (payload_bytes != null) separator_offset else chunk_offset;
+                        self.offset = if (line.payload_bytes != null) line.separator_offset else chunk_offset;
                         break;
                     }
                 }
-                const length = payload_bytes orelse {
-                    if (marked_bytes != 0 and marked_bytes != line_mod.bom.len) blank = false;
-                    if (blank and self.options.skip_blank) continue;
+                const whole = line.*;
+                self.separated = null;
+                const length = whole.payload_bytes orelse {
+                    if (whole.isBlank() and self.options.skip_blank) continue;
                     self.fault.framing(self.number);
                     return error.MissingSeparator;
                 };
-                torn += @intFromBool(prefix_torn);
+                const torn = whole.torn + @intFromBool(whole.prefix_torn);
                 if (torn != 0) {
                     self.skipped += torn;
                     self.fault.framing(self.number);
@@ -518,7 +550,7 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     self.fault.framing(self.number);
                     return error.LineTooLong;
                 }
-                const physical: usize = @intCast(length + @intFromBool(trailing_cr));
+                const physical: usize = @intCast(length + @intFromBool(whole.trailing_cr));
                 const record = self.record.held();
                 return record[record.len - physical ..];
             }
@@ -529,7 +561,6 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// excluded, or `null` at the start of the file. Counts the line.
         fn prevPhysical(self: *Self) NextError!?[]const u8 {
             if (self.exhausted) return null;
-            var over = false;
             // How many of the last bytes held are known to have no newline.
             var searched: usize = 0;
             while (true) {
@@ -540,7 +571,7 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     // The newline at `i` terminates the line before this one.
                     self.buf.end = self.buf.start + i;
                     self.number += 1;
-                    return self.emit(line, over);
+                    return self.emit(line);
                 }
                 if (self.lo == 0) {
                     const line = window;
@@ -548,24 +579,26 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     self.buf.end = self.buf.start;
                     self.exhausted = true;
                     self.number += 1;
-                    return self.emit(line, over);
+                    return self.emit(line);
                 }
-                if (!over and window.len > limit.withOne(self.options.max_line_bytes) +| line_mod.bom.len) {
+                if (!self.over and window.len > limit.withOne(self.options.max_line_bytes) +| line_mod.bom.len) {
                     // Longer than the bound allows to be held: drop what has
                     // been read of it and keep scanning back for where it
                     // began, so that the line before it is still reachable.
-                    over = true;
+                    self.over = true;
                 }
-                if (over) self.buf.clear();
+                if (self.over) self.buf.clear();
                 searched = self.buf.held().len;
                 try self.fillBefore();
             }
         }
 
-        /// Hands over a line, or refuses it for its length. `over` is set when
-        /// the line was already too long to hold, in which case its bytes
-        /// have been dropped and only its extent is known.
-        fn emit(self: *Self, line: []const u8, over: bool) NextError!?[]const u8 {
+        /// Hands over a line, or refuses it for its length. Where the line was
+        /// already too long to hold (`over`), its bytes have been dropped and
+        /// only its extent is known.
+        fn emit(self: *Self, line: []const u8) NextError!?[]const u8 {
+            const over = self.over;
+            self.over = false;
             if (!over) {
                 var record = if (self.options.crlf) line_mod.trimCr(line) else line;
                 if (self.options.skip_bom and self.offset == 0 and

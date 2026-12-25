@@ -105,7 +105,7 @@ test "a member of an error given twice is refused, however it is spelled" {
         "\"code\":1,\"message\":\"a\",\"c\\u006fde\":2",
     }) |members| {
         var buffer: [128]u8 = undefined;
-        const bytes = try std.fmt.bufPrint(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{{{s}}}}}", .{members});
+        const bytes = try std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{{{s}}}}}", .{members});
         var why: jsonrpc.Diagnostics = .{};
         try testing.expectError(error.Invalid, jsonrpc.decode(testing.failing_allocator, bytes, .{ .diagnostics = &why }));
         try testing.expectEqual(jsonrpc.Code.invalid_request, why.code);
@@ -124,7 +124,7 @@ test "an optional version still refuses 1.0" {
     try expectRefused(bare, .invalid_request, .{ .integer = 1 }, .{});
     for ([_][]const u8{ "\"1.0\"", "\"2\"", "2.0", "null" }) |version| {
         var buffer: [64]u8 = undefined;
-        const bytes = try std.fmt.bufPrint(&buffer, "{{\"jsonrpc\":{s},\"id\":1,\"method\":\"a\"}}", .{version});
+        const bytes = try std.mem.print(&buffer, "{{\"jsonrpc\":{s},\"id\":1,\"method\":\"a\"}}", .{version});
         try expectRefused(bytes, .invalid_request, .{ .integer = 1 }, .{ .version = .optional });
     }
 }

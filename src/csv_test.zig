@@ -156,7 +156,7 @@ test "a byte-order mark before a document is no part of it, whole and streamed" 
         .{ Cells, "\u{feff}\"a\",1", bare },
     }) |case| {
         const T, const input, const options = case;
-        const name = comptime std.meta.fieldNames(T)[0];
+        const name = comptime @typeInfo(T).@"struct".field_names[0];
         var parsed = try csv.parse([]const T, gpa, input, options);
         defer parsed.deinit();
         try std.testing.expectEqual(1, parsed.value.len);

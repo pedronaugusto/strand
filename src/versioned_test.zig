@@ -365,8 +365,8 @@ test "a versioned log followed as it grows is migrated the same way" {
     try testing.expectEqual(@as(u64, 4), late.number);
 }
 
-/// 48 bytes of vector: the size Zig 0.17.0 on aarch64 miscompiles inside an
-/// optional, which an envelope must not turn into a missing payload.
+/// 48 bytes of vector in an optional, which Zig 0.17.0 miscompiled on aarch64:
+/// an envelope must not turn it into a missing payload.
 const Wide48 = struct {
     item: struct { note: ?@Vector(3, u128) },
 

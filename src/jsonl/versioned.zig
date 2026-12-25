@@ -110,12 +110,7 @@ pub fn Versioned(comptime T: type) type {
             var record = try access.begin(.record);
             defer record.abort();
             var from: ?u32 = null;
-            // The payload is held as a value and a flag, not a `?T`: Zig
-            // 0.17.0 on aarch64 miscompiles an optional whose payload holds a
-            // 48-byte vector such as `@Vector(3, u128)`, and this function
-            // would hand the caller `null` where the line said otherwise.
-            var parsed: T = undefined;
-            var have_parsed = false;
+            var parsed: ?T = null;
             var held: ?@TypeOf(record).Held = null;
             while (try record.hasNext()) {
                 const key = try record.key([]const u8);
@@ -123,17 +118,16 @@ pub fn Versioned(comptime T: type) type {
                     if (from != null) return error.DuplicateField;
                     from = try record.element(u32);
                 } else if (std.mem.eql(u8, key, data_key)) {
-                    if (have_parsed or held != null) return error.DuplicateField;
+                    if (parsed != null or held != null) return error.DuplicateField;
                     if (from == current) {
                         parsed = try record.element(T);
-                        have_parsed = true;
                     } else held = try record.hold();
                 } else return error.UnknownField;
             }
             const version = from orelse unstamped;
-            if (have_parsed) {
+            if (parsed) |value| {
                 try record.finish();
-                return .{ .value = parsed, .from = version };
+                return .{ .value = value, .from = version };
             }
             const data = held orelse return error.MissingField;
             const value = if (version == current) try record.readHeld(T, data) else migrated: {

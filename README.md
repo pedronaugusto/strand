@@ -998,13 +998,6 @@ under KVM, ReleaseSafe on `windows-11-arm` and on riscv64 Linux under QEMU, `bay
 (the properties under Zig's fuzzer), `bay hardened-tsan` (the suite under ThreadSanitizer),
 coverage and the fuzz job.
 
-Zig 0.17.0 on aarch64 macOS miscompiles a vector whose size is not a power of two,
-such as `@Vector(3, u128)` (48 bytes), held in an optional or in an aggregate inside
-one: in ReleaseSafe and ReleaseFast the payload can read back as `null`, Debug is
-right. It shows without strand in a dozen lines. `Versioned` keeps its payload as a
-value and a flag so that a record with such a field survives it, and the tests compare
-these vectors as arrays. Types you hold in an optional yourself are yours to check.
-
 `bay bench` times [bench/bench.zig](bench/bench.zig), JSON Lines' benchmark, in ReleaseFast. The other
 drivers in [bench/](bench/) are built by a step each (`bay toml-bench-build`) and run by hand.
 `bay test` compiles them all and runs each format's once with `--smoke`, over tiny inputs and without

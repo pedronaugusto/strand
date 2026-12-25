@@ -121,13 +121,10 @@ test "a vector of any element round trips through every path a record takes" {
             tuple: struct { V, bool },
             arm: union(enum) { vector: V, empty },
         };
-        // Built from a runtime copy: Zig 0.17.0 miscompiles a comptime-known
-        // struct whose `?@Vector(n, u64)` member (32 bytes or more) comes
-        // before a pointer, and the pointer reads back as part of the vector.
-        var runtime_vector = vector;
-        _ = &runtime_vector;
+        // Known at compile time, vector before pointer: Zig 0.17.0 read the
+        // pointer back as part of a vector of 32 bytes or more.
         try expectRoundTrip(Containers{
-            .optional = runtime_vector,
+            .optional = vector,
             .pointer = &vector,
             .array = .{ vector, vector },
             .slice = &.{ vector, vector },

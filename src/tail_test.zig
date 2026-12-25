@@ -607,7 +607,7 @@ test "a block read that failed is taken up where it stopped" {
         fn all(arena: std.mem.Allocator, tail: *Tail(Record), failed: *usize) !@This() {
             var seen: @This() = .{};
             while (true) {
-                const line = tail.prevRaw() catch |err| switch (err) {
+                const line = (tail.prevRaw() catch |err| switch (err) {
                     error.ReadFailed, error.Canceled => {
                         failed.* += 1;
                         continue;
@@ -617,7 +617,7 @@ test "a block read that failed is taken up where it stopped" {
                         continue;
                     },
                     else => |e| return e,
-                } orelse return seen;
+                }) orelse return seen;
                 seen.add(try arena.dupe(u8, line.line), line.offset);
             }
         }

@@ -202,7 +202,7 @@ fn bitsAsFloat(comptime T: type, spelled: []const u8, comptime width: u3) core.D
         if (byte == '_') continue;
         const digit = std.fmt.charToDigit(byte, 1 << @as(u8, width)) catch return error.SyntaxError;
         if (kept >> 120 == 0) {
-            kept = kept << width | digit;
+            kept = (kept << width) | digit;
         } else {
             if (digit != 0) kept |= 1;
             dropped +|= width;

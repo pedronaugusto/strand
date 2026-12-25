@@ -125,7 +125,7 @@ fn escaped(token: []const u8, at: *usize, buffer: *[4]u8) error{SyntaxError}![]c
 }
 /// Where the next backslash of a literal's body is, or where the body ends.
 fn nextEscape(token: []const u8, from: usize) usize {
-    return std.mem.findScalarPos(u8, token, from, '\\') orelse token.len - 1;
+    return std.mem.findScalarPos(u8, token, from, '\\') orelse (token.len - 1);
 }
 
 /// How many bytes a string literal means, `token` being the literal with its

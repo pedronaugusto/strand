@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-25
+
 ### Breaking
 
 - `json.parse`, `json.parseOwned`, `json.parseLeaky`, `json.parseLeakySeeded`, `json.parsePrefixLeaky`, `json.parseStdValue` and `json.Raw.parse` lose their `accept` argument; its fields are in `json.ParseOptions`, given at run time. `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true }, .{ .limits = l })` is `parse(T, gpa, bytes, .{ .ignore_unknown_fields = true, .limits = l })`.
@@ -42,6 +44,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins airlock 0.9.0, aegis 0.6.0, xenoglyph 0.7.0 and almanac 0.2.0.
 - A parse's options no longer select code: a program that reads one type under two sets of options compiles one parse of it.
 - `core.acquireLeaky` reads under the acceptance it is given and fills its diagnostics, as `core.acquire` does.
 - A write that needs memory past its own storage gives all of it back before it returns.

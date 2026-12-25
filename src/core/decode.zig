@@ -954,12 +954,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
                             return error.MissingField;
                         };
-                        var backend: Replayed(Backend) = undefined;
-                        self.backend.replay(&backend, span.start, span.end);
-                        defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                        const content = try deserialize(F, &backend, self.context, reading);
-                        try self.contentWhole(&backend, again);
-                        break :blk content;
+                        break :blk try self.replayed(F, span, again);
                     } else if (F == void) blk: {
                         // An arm with nothing in it has no field for another
                         // member: an unknown one, refused or passed over.
@@ -986,12 +981,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     return @unionInit(T, opt.other, {});
                 }
                 const span: Region = payload orelse .{ .start = record_start, .end = record_end };
-                var backend: Replayed(Backend) = undefined;
-                self.backend.replay(&backend, span.start, span.end);
-                defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                const content = try deserialize(F, &backend, self.context, reading);
-                try self.contentWhole(&backend, again);
-                return @unionInit(T, opt.other, content);
+                return @unionInit(T, opt.other, try self.replayed(F, span, again));
             }
             return error.UnknownVariant;
         }
@@ -1025,6 +1015,16 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (!self.backend.formatting()) return false;
             try self.skip();
             return true;
+        }
+        /// A union's payload, read where it lies once the tag has named its arm;
+        /// `again` is where a content came again (`contentWhole`).
+        fn replayed(self: *Self, comptime F: type, payload: Region, again: ?usize) Errors(F, Replayed(Backend), reading)!F {
+            var backend: Replayed(Backend) = undefined;
+            self.backend.replay(&backend, payload.start, payload.end);
+            defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+            const content = try deserialize(F, &backend, self.context, reading);
+            try self.contentWhole(&backend, again);
+            return content;
         }
         /// Refuses a union's content that came again, at `again`, where the
         /// payload read from `content` was no sequence for it to be another

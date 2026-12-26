@@ -35,7 +35,7 @@ One API: nothing kept for an older one.
 | Durability | airlock's. `jsonl.Writer` decides when to flush and sync; airlock decides what was reached. Journal checksums, sequence, segments and crash semantics are chronicle's. |
 | Transport | `std.Io.Reader` and `Writer` and borrowed bytes. strand opens no configuration files, guesses no network protocol and stores no Io; HTTP is uplink's, compression warp's, scheduling reactor's. |
 | Owns | Type mapping, every format's wire codec, JSONL framing, tail and follow. Not transport, compression, scheduling, durability semantics, file watching or journal semantics. |
-| Not admitted | BSON and Avro (narrow ecosystems whose users carry their own libraries); schema-first tooling (`.proto` and `.fbs` compilation, evolution checks, gRPC), a schema registry, RPC, object identity, automatic resource serialization, code execution. A Protobuf or FlatBuffers-compatible wire format is a strand format on the core when a consumer needs one, the schema's source deciding as in kotlinx.serialization. |
+| Not admitted | BSON and Avro (narrow ecosystems whose users carry their own libraries); schema-first tooling (`.proto` and `.fbs` compilation, evolution checks, gRPC), a schema registry, RPC, object identity, automatic resource serialization, code execution. A Protobuf or FlatBuffers-compatible wire format is not there yet: it is a strand format on the core, the schema's source deciding as in kotlinx.serialization. |
 
 Core decisions:
 

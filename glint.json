@@ -1,4 +1,9 @@
 {
+  "profile": "strict",
+  "rules": [
+    {"id": "A004", "level": "gate"},
+    {"id": "P003", "level": "gate"}
+  ],
   "disallowed": [
     {
       "source": "std",
@@ -86,5 +91,12 @@
       ],
       "reason": "the follower's reads of the file it follows: a log another program is writing, read as it grows, each line then parsed by the JSONL reader under its line limit"
     }
+  ],
+  "function_exceptions": [
+    {"path": "src/jsonl/follow.zig", "function": "Follower", "lines": 461, "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."},
+    {"path": "src/jsonl/reader.zig", "function": "Reader", "lines": 396, "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."},
+    {"path": "src/jsonl/tail.zig", "function": "Tail", "lines": 489, "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."},
+    {"path": "src/jsonl/versioned.zig", "function": "Versioned", "lines": 130, "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."},
+    {"path": "src/jsonl/writer.zig", "function": "Writer", "lines": 390, "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."}
   ]
 }

@@ -351,6 +351,13 @@ pub fn dev(b: *std.Build, tools: type) void {
     // CI wiring
     //=====================================================================
 
+    // A project that depends on strand by path, with nothing but what strand's manifest names
+    // to fetch: the build a consumer gets.
+    preflight.addConsumerCheck(b, p, .{
+        .package = "strand",
+        .modules = &.{"strand"},
+        .program = p.path("ci/consumer.zig"),
+    });
     preflight.addCi(b, p, .{
         .tests = test_step,
         // The release tier fuzzes the properties and runs the suite under
@@ -364,13 +371,6 @@ pub fn dev(b: *std.Build, tools: type) void {
             .target = target,
             .optimize = optimize,
         },
-    });
-    // A project that depends on strand by path, with nothing but what strand's manifest names
-    // to fetch: the build a consumer gets.
-    preflight.addConsumerCheck(b, p, .{
-        .package = "strand",
-        .modules = &.{"strand"},
-        .program = p.path("ci/consumer.zig"),
     });
 }
 

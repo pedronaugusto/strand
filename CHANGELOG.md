@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.
+
 ## [0.18.0] - 2026-12-25
 
 ### Breaking

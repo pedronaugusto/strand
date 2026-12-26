@@ -4,15 +4,6 @@
   "binary": [
     "testdata/corpus/**"
   ],
-  "sources": [
-    "src"
-  ],
-  "test_roots": [
-    "src/tests.zig"
-  ],
-  "test_support": [
-    "src/testing/**"
-  ],
   "test_dependencies": [
     "shakedown",
     "airlock.testing",
@@ -20,28 +11,6 @@
     "xmlconf_documents",
     "test_part"
   ],
-  "function_exceptions": {
-    "src/jsonl/follow.zig:Follower": {
-      "lines": 461,
-      "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."
-    },
-    "src/jsonl/reader.zig:Reader": {
-      "lines": 396,
-      "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."
-    },
-    "src/jsonl/tail.zig:Tail": {
-      "lines": 489,
-      "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."
-    },
-    "src/jsonl/versioned.zig:Versioned": {
-      "lines": 130,
-      "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."
-    },
-    "src/jsonl/writer.zig:Writer": {
-      "lines": 390,
-      "reason": "Existing implementation at adoption; this exact bound cannot grow and shrinks when the function is split."
-    }
-  },
   "layout_exceptions": {},
   "docs": {
     "zig build docs -- usage": {
@@ -121,72 +90,5 @@
         "strand"
       ]
     }
-  },
-  "extra_checks": [
-    [
-      "zig",
-      "build",
-      "check-consumer"
-    ]
-  ],
-  "glint": {
-    "rules": [
-      {
-        "id": "P003",
-        "level": "gate"
-      },
-      {
-        "id": "A001",
-        "level": "gate"
-      },
-      {
-        "id": "A004",
-        "level": "gate"
-      },
-      {
-        "id": "A007",
-        "level": "gate"
-      },
-      {
-        "id": "A008",
-        "level": "gate"
-      },
-      {
-        "id": "A009",
-        "level": "gate"
-      },
-      {
-        "id": "A011",
-        "level": "gate"
-      },
-      {
-        "id": "A013",
-        "level": "gate"
-      },
-      {
-        "id": "P009",
-        "level": "gate"
-      },
-      {
-        "id": "A015",
-        "level": "gate"
-      },
-      {
-        "id": "P008",
-        "level": "gate"
-      },
-      {
-        "id": "P007",
-        "level": "gate"
-      },
-      {
-        "id": "A021",
-        "level": "gate"
-      },
-      {
-        "id": "Z026",
-        "level": "gate"
-      }
-    ]
   }
 }

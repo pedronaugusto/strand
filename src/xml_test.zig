@@ -282,7 +282,7 @@ test "unknown members, a second child of one name, and refusals placed in the te
 
 test "each union of a list tagged inside its element is read from its own element, wherever the tag is" {
     const Tagged = struct {
-        fn by(comptime tag_name: []const u8, comptime member: []const u8) type {
+        fn By(comptime tag_name: []const u8, comptime member: []const u8) type {
             const X = if (std.mem.eql(u8, member, "@b")) struct { @"@b": u32 = 0 } else struct { b: u32 = 0 };
             return union(enum) {
                 x: X,
@@ -291,8 +291,8 @@ test "each union of a list tagged inside its element is read from its own elemen
             };
         }
     };
-    const Attributes = Tagged.by("@kind", "@b");
-    const Children = Tagged.by("kind", "b");
+    const Attributes = Tagged.By("@kind", "@b");
+    const Children = Tagged.By("kind", "b");
     var parsed = try xml.parse(struct { i: []const Attributes }, gpa, "<r><i b=\"1\" kind=\"x\"/><i b=\"2\" kind=\"y\"/><j/><i b=\"3\" kind=\"x\"/></r>", .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     try std.testing.expectEqualDeep(&[_]Attributes{ .{ .x = .{ .@"@b" = 1 } }, .{ .y = .{ .@"@b" = 2 } }, .{ .x = .{ .@"@b" = 3 } } }, parsed.value.i);

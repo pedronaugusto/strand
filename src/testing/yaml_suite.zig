@@ -157,8 +157,8 @@ fn matches(value: yaml.Value, expected: json.Value) bool {
 
 /// The valid cases with JSON that hold a tag the core schema lacks: local
 /// tags (`!foo`, `!e!foo`, `!<...>`) and YAML 1.1's `!!binary`, `!!set`,
-/// `!!omap`. strand reads no application type from a tag (designs/strand.md
-/// §9, S6c), so each is refused, as `UnsupportedValue`, rather than read with
+/// `!!omap`. strand reads no application type from a tag (docs/design.md,
+/// "YAML"), so each is refused, as `UnsupportedValue`, rather than read with
 /// its tag dropped; their events are read above like every other case's.
 const tagged = [_][]const u8{ "2XXW", "565N", "5TYM", "6CK3", "6WLZ", "7FWL", "9WXW", "C4HZ", "CC74", "CUP7", "J7PZ", "M5C3", "P76L", "UGM3", "Z67P", "Z9M4" };
 

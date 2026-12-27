@@ -74,7 +74,7 @@ test kindOf {
 /// written: a key spelled with a `\` escape is not decoded, as `kindOf`
 /// does not decode one. When the name is there more than once, the first
 /// is the answer, and nothing after it is read: a parse refuses the line
-/// anyway, or keeps the one its `duplicate_fields` says. `null` means: not
+/// anyway, or keeps the one `ParseOptions.duplicates` says. `null` means: not
 /// an object, no such member, or a member whose value is an object or an
 /// array, which is not something to route on. Only the value is checked,
 /// so an answer is not a claim that the line is valid JSON.

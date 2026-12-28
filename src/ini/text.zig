@@ -50,8 +50,9 @@ pub const Dialect = struct {
     interpolation: Interpolation = .none,
     /// The section whose keys every other section has where it gives none of
     /// its own, `"DEFAULT"` in configparser. It is no member of the document
-    /// itself, and none is written by its name. With `null` a section of any
-    /// name is a section.
+    /// itself, and none is written by its name. Given twice it is refused, as
+    /// any other section is, where configparser joins the two. With `null` a
+    /// section of any name is a section.
     default_section: ?[]const u8 = null,
 
     /// A dialect a document can be read in: some delimiter, each an ASCII

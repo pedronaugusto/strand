@@ -343,7 +343,8 @@ const jobs = value.get("jobs").?.array;
 ```
 
 `json.Value.eql` compares two values: numbers by what they are worth (`1` is `1.0`), objects in
-any order. The values of TOML, YAML, CBOR and MessagePack have the same `get`, `pointer` and `eql`.
+any order. The values of TOML, YAML, CBOR and MessagePack have `get`, `pointer` and `eql` too; a key
+of the last three may be any value, and is one to their `get`.
 
 ## JSON5
 

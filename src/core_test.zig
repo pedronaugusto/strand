@@ -630,7 +630,8 @@ test "S1 ordered generic maps and unicode scalar preserve meaning and ownership"
     const result = try decoded(Map, &c, memory[0..out.used]);
     try std.testing.expectEqual(@as(usize, 2), result.items.len);
     try std.testing.expectEqualStrings("again", result.items[1].value);
-    try std.testing.expectEqual(core.Support.unsupported, core.describe(Map, .{ .map_keys = .text_only }).support);
+    try std.testing.expect(core.describe(Map, .{ .map_keys = .text_only }).support != .unsupported);
+    try std.testing.expectEqual(core.Support.unsupported, core.describe(core.Pairs([2]u8, u8), .{ .map_keys = .text_only }).support);
     out.used = 0;
     c = .init(std.testing.failing_allocator, .{}, .borrowed);
     try core.serialize(core.Scalar{ .value = 0x1f30d }, &out, &c);

@@ -2,6 +2,7 @@
 //! mapping promises in all of them.
 const std = @import("std");
 const strand = @import("../strand.zig");
+const descriptor = @import("../core/descriptor.zig");
 
 /// The formats a record of scalars goes through. CSV is not among them: its
 /// document is rows.
@@ -34,9 +35,13 @@ pub fn expectRoundTrip(comptime format: type, value: anytype) !void {
     errdefer std.debug.print("written as {s}: {s}\n", .{ @typeName(format), bytes });
     var borrowed = try format.parse(@TypeOf(value), gpa, bytes, .{});
     defer borrowed.deinit();
-    try std.testing.expectEqualDeep(value, borrowed.value);
+    try expectSame(value, borrowed.value);
     var owned = try format.parseOwned(@TypeOf(value), gpa, bytes, .{});
     defer owned.deinit();
     @memset(bytes, 'x');
-    try std.testing.expectEqualDeep(value, owned.value);
+    try expectSame(value, owned.value);
+}
+/// The same data, a hash map's by its entries.
+fn expectSame(expected: anytype, actual: @TypeOf(expected)) !void {
+    if (!descriptor.same(@TypeOf(expected), expected, actual)) return error.TestExpectedEqual;
 }

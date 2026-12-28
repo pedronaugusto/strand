@@ -3,6 +3,7 @@ const std = @import("std");
 const context = @import("context.zig");
 const scalars = @import("scalars.zig");
 const text_form = @import("text_form.zig");
+const containers = @import("containers.zig");
 pub const Support = enum { supported, conditional, unsupported };
 pub const MapKeys = enum { text_only, scalar, any };
 pub const Capabilities = struct {
@@ -135,7 +136,7 @@ fn textFormIssue(comptime T: type) ?[]const u8 {
 /// optional or a pointer holds is asked for itself, and a type with a codec of
 /// its own is handed the policy to do with as it does.
 fn spellingIssue(comptime T: type, comptime as: Representation) ?[]const u8 {
-    if (as == .normal or spelled(T, as)) return null;
+    if (as == .normal or spelled(T, as) or containers.map(T) != null) return null;
     if (scalars.kind(T)) |k| return if (k == .text and as == .text) null else "`as` does not spell an aegis scalar, which has a spelling of its own";
     if (has(T, "strandSerialize") or has(T, "strandDeserialize")) return null;
     return switch (@typeInfo(T)) {
@@ -207,6 +208,15 @@ pub fn default(comptime T: type, comptime name: []const u8) ?@FieldType(T, name)
 /// at, slices by their elements. For a value against a type's constant, which
 /// is small and fixed.
 pub fn same(comptime T: type, a: T, b: T) bool {
+    if (comptime containers.map(T)) |m| {
+        if (a.count() != b.count()) return false;
+        var entries = a.iterator();
+        while (entries.next()) |entry| {
+            const other = containers.get(T, b, entry.key_ptr.*) orelse return false;
+            if (!same(m.Value, entry.value_ptr.*, other)) return false;
+        }
+        return true;
+    }
     return switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => same(i.child, a.*, b.*),
@@ -268,10 +278,16 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
     if (has(T, "strand_bytes") and !fmt.bytes) return rejected(path, "format has no native byte codec");
     if (has(T, "strand_scalar") and !fmt.unicode_scalar) return rejected(path, "format has no Unicode scalar codec");
     if (has(T, "strand_named_shape") and !fmt.named_shapes) return rejected(path, "format has no named shape codec");
+    if (containers.managed(T)) return rejected(path, "a map that holds its allocator is an owner: declare the unmanaged one, its `Unmanaged`");
+    if (containers.map(T)) |m| {
+        if (keyIssue(m.Key, fmt)) |why| return rejected(path, why);
+        const key = inspect(m.Key, fmt, next, path, .normal);
+        const value = inspect(m.Value, fmt, next, path, as);
+        if (key.support == .unsupported) return key;
+        return if (value.support == .unsupported) value else merge(key, value);
+    }
     if (has(T, "StrandKey")) {
-        const K = T.StrandKey;
-        if (fmt.map_keys == .text_only and !(@typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice and @typeInfo(K).pointer.child == u8)) return rejected(path, "format requires text map keys");
-        if (fmt.map_keys == .scalar and !scalarKey(K)) return rejected(path, "format requires scalar map keys");
+        if (keyIssue(T.StrandKey, fmt)) |why| return rejected(path, why);
         if (as != .normal and @hasField(T, "items")) {
             const V = @FieldType(@typeInfo(@FieldType(T, "items")).pointer.child, "value");
             const values = inspect(V, fmt, next, path, as);
@@ -326,6 +342,26 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
             break :aggregate result;
         },
         else => rejected(path, "type has no automatic data meaning"),
+    };
+}
+/// Why a map's keys cannot be `K`s in a format, or null.
+fn keyIssue(comptime K: type, comptime fmt: Capabilities) ?[]const u8 {
+    return switch (fmt.map_keys) {
+        .text_only => if (textKey(K)) null else "format requires map keys that are text or have one: an enum, an integer or a type that spells itself",
+        .scalar => if (scalarKey(K)) null else "format requires scalar map keys",
+        .any => null,
+    };
+}
+/// Whether `T` is a slice of bytes, which is text where nothing says otherwise.
+pub fn isBytes(comptime T: type) bool {
+    return @typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .slice and @typeInfo(T).pointer.child == u8;
+}
+/// Whether a key has a text for a format whose keys are all text.
+fn textKey(comptime K: type) bool {
+    return isBytes(K) or spelled(K, .normal) or scalars.kind(K) != null or switch (@typeInfo(K)) {
+        .int => true,
+        .@"enum" => |i| i.mode == .exhaustive and !has(K, "strandSerialize") and !has(K, "strandDeserialize"),
+        else => false,
     };
 }
 /// What a type's `strand` declaration may hold.
@@ -408,6 +444,7 @@ fn fieldIssue(comptime F: type, comptime opt: anytype) ?[]const u8 {
 
 /// Whether a value of `T` points at memory outside itself.
 pub fn containsPointers(comptime T: type, comptime seen: []const type) bool {
+    if (containers.map(T) != null) return true;
     for (seen) |v| if (T == v) return false;
     const next = seen ++ .{T};
     return switch (@typeInfo(T)) {
@@ -436,6 +473,11 @@ pub fn checkAs(comptime T: type, comptime as: Representation, comptime fmt: Capa
 fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptime seen: []const type) void {
     for (seen) |v| if (T == v) return;
     const next = seen ++ .{T};
+    if (containers.map(T)) |m| {
+        checkOptions(m.Key, ownership, next);
+        checkOptions(m.Value, ownership, next);
+        return;
+    }
     switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| checkOptions(i.child, ownership, next),
         .@"struct" => |i| {
@@ -506,6 +548,8 @@ fn containsSecret(comptime T: type, comptime seen: []const type) bool {
     if (secret(T)) return true;
     for (seen) |v| if (T == v) return false;
     const next = seen ++ .{T};
+    // Its fields say nothing of what it holds.
+    if (containers.map(T)) |m| return containsSecret(m.Key, next) or containsSecret(m.Value, next);
     return switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| containsSecret(i.child, next),
         inline .@"struct", .@"union" => |i| blk: {
@@ -587,6 +631,7 @@ pub fn variant(comptime T: type, comptime name: []const u8) Field {
 
 fn scalarKey(comptime T: type) bool {
     if (scalars.kind(T)) |k| return k != .text;
+    if (spelled(T, .normal)) return true;
     return switch (@typeInfo(T)) {
         .bool, .int, .float, .@"enum", .null, .void => true,
         .optional => |i| scalarKey(i.child),
@@ -600,6 +645,7 @@ fn containsResource(comptime T: type, comptime seen: []const type) bool {
     if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex) return true;
     for (seen) |v| if (T == v) return false;
     const next = seen ++ .{T};
+    if (containers.map(T)) |m| return containsResource(m.Key, next) or containsResource(m.Value, next);
     return switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| containsResource(i.child, next),
         inline .@"struct", .@"union" => |i| blk: {

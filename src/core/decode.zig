@@ -8,6 +8,7 @@ const model = @import("model.zig");
 const key_index = @import("key_index.zig");
 const scalars = @import("scalars.zig");
 const text_form = @import("text_form.zig");
+const containers = @import("containers.zig");
 const xenoglyph = @import("xenoglyph");
 
 /// Backend.next(context, request) must meter wire reads/scratch through context before
@@ -155,7 +156,10 @@ fn readsNull(comptime T: type) bool {
     };
 }
 
-/// Whether `T` is a map of the core's own (`Pairs`).
+/// Whether `T` is a map: the core's own (`Pairs`) or one of std's.
+fn isMap(comptime T: type) bool {
+    return isPairs(T) or containers.map(T) != null;
+}
 fn isPairs(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and descriptor.has(T, "StrandKey") and @hasField(T, "items");
 }
@@ -164,7 +168,7 @@ fn isPairs(comptime T: type) bool {
 /// a reading of its own.
 fn isRecord(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => |i| !i.is_tuple and !descriptor.has(T, "strandDeserialize") and !descriptor.spelled(T, .normal) and scalars.kind(T) == null,
+        .@"struct" => |i| !i.is_tuple and !descriptor.has(T, "strandDeserialize") and !descriptor.spelled(T, .normal) and scalars.kind(T) == null and containers.map(T) == null,
         else => false,
     };
 }
@@ -176,7 +180,7 @@ const Routed = struct { len: ?usize, tag: []const u8 };
 /// Whether `null` empties `T` under `Nulls.keep`: a sequence or a map.
 /// Text and bytes are values, not sequences.
 fn emptiedByNull(comptime T: type) bool {
-    if (comptime isPairs(T)) return true;
+    if (comptime isMap(T)) return true;
     return switch (@typeInfo(T)) {
         .pointer => |p| p.size == .slice and p.child != u8,
         else => false,
@@ -187,7 +191,7 @@ fn emptiedByNull(comptime T: type) bool {
 /// record, an optional, a pointer, a sequence, an array or a map. Anything
 /// else, a type with a reading of its own among them, is read afresh.
 fn merges(comptime T: type, comptime policy: descriptor.Value) bool {
-    if (comptime isPairs(T)) return true;
+    if (comptime isMap(T)) return true;
     if (comptime descriptor.has(T, "strandDeserialize") or descriptor.spelled(T, policy.as) or scalars.kind(T) != null) return false;
     return switch (@typeInfo(T)) {
         .optional => true,
@@ -512,6 +516,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// its type's zero. A type with none refuses the null.
         fn zero(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             if (comptime isPairs(T)) return .{ .items = &.{} };
+            if (comptime containers.map(T) != null) return @as(T, .empty);
             switch (@typeInfo(T)) {
                 .bool => return false,
                 .int, .float => return 0,
@@ -673,6 +678,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 if (k == .text) return scalars.parse(T, try self.textValue());
                 return scalars.fromInteger(T, try self.readInteger(scalars.Representation(T)));
             }
+            if (comptime containers.map(T) != null) return self.readMap(T, policy, .empty);
             switch (@typeInfo(T)) {
                 .bool => {
                     const event = try self.take();
@@ -744,21 +750,47 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     try self.record(T, &value, true, null);
                     return value;
                 },
-                .@"enum" => |i| {
-                    const name = try self.symbolValue();
-                    // Matched against the type's names in one pass, charged
-                    // once: the names are a constant set.
-                    try self.context.chargeWork(name.len);
-                    inline for (i.field_names) |variant| {
-                        const v = comptime descriptor.variant(T, variant);
-                        if (spelled(name, v.name)) return @field(T, variant);
-                        inline for (v.aliases) |alias| if (spelled(name, alias)) return @field(T, variant);
-                    }
-                    return error.UnknownVariant;
-                },
+                .@"enum" => return self.named(T, try self.symbolValue()),
                 .@"union" => return self.readUnion(T),
                 else => @compileError("unsupported core decode type"),
             }
+        }
+        /// The value of an enum that `name` names. Matched against the type's
+        /// names in one pass, charged once: the names are a constant set.
+        fn named(self: *Self, comptime T: type, name: []const u8) error{ WorkLimit, UnknownVariant }!T {
+            try self.context.chargeWork(name.len);
+            inline for (@typeInfo(T).@"enum".field_names) |variant| {
+                const v = comptime descriptor.variant(T, variant);
+                if (spelled(name, v.name)) return @field(T, variant);
+                inline for (v.aliases) |alias| if (spelled(name, alias)) return @field(T, variant);
+            }
+            return error.UnknownVariant;
+        }
+        /// One of std's maps, its entries put into what `prior` holds.
+        fn readMap(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: T) Errors(T, Backend, reading)!T {
+            var access: PolicyAccess(Backend, reading, policy) = .{ .cursor = self };
+            return access.mapFrom(T, prior);
+        }
+        /// A map's key of a type that is no text itself, from the text it has
+        /// where every key is text.
+        fn keyOf(self: *Self, comptime K: type, span: model.Span) Errors(K, Backend, reading)!K {
+            if (comptime descriptor.spelled(K, .normal)) return self.parseSpelled(K, .{}, span);
+            if (comptime scalars.kind(K)) |k| {
+                if (k == .text) return scalars.parse(K, span.bytes);
+                return scalars.fromInteger(K, try digits(scalars.Representation(K), span.bytes));
+            }
+            if (comptime @typeInfo(K) == .@"enum") return self.named(K, span.bytes);
+            return digits(K, span.bytes);
+        }
+        /// An integer in the one spelling it is written in, so that no two
+        /// keys are one number: a digit first that is no zero but for 0's own,
+        /// and a sign where there is one to say.
+        fn digits(comptime T: type, bytes: []const u8) error{ SyntaxError, NumberOutOfRange }!T {
+            const signed = bytes.len > 1 and bytes[0] == '-';
+            const magnitude = if (signed) bytes[1..] else bytes;
+            if (magnitude.len == 0 or (magnitude[0] == '0' and (signed or magnitude.len != 1))) return error.SyntaxError;
+            for (magnitude) |b| if (!std.ascii.isDigit(b)) return error.SyntaxError;
+            return std.fmt.parseInt(T, bytes, 10) catch error.NumberOutOfRange;
         }
         /// A value read where it starts from nothing, at the root, as an
         /// element or as a map's value: a `null` that `Nulls.keep` takes for a
@@ -801,6 +833,10 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (self.context.diagnostics) |d| d.expected = self.request.expected;
             try self.context.node();
             try self.context.chargeWork(1);
+            if (comptime containers.map(T) != null) {
+                into.* = try self.readMap(T, policy, into.*);
+                return;
+            }
             if (comptime isPairs(T)) {
                 const entry = @typeInfo(@FieldType(T, "items")).pointer.child;
                 try self.context.enterHook();
@@ -1100,7 +1136,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (comptime Backend.capabilities.tagged_text) if (try self.peek() == .tag) {
                 _ = try self.take();
             };
-            const span = try self.textSpan();
+            return self.parseSpelled(T, policy, try self.textSpan());
+        }
+        fn parseSpelled(self: *Self, comptime T: type, comptime policy: descriptor.Value, span: model.Span) Error!T {
             if (span.bytes.len > comptime descriptor.textMax(T)) return error.LengthLimit;
             const text = if (comptime descriptor.containsPointers(T, &.{})) try self.context.retain(span.bytes, span.lifetime, policy.borrow) else span.bytes;
             return text_form.parse(T, text);
@@ -1671,6 +1709,37 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             try map.finish();
             return storage[0..n];
         }
+        /// One of std's maps, its entries put into what `prior` holds. A key
+        /// given twice has one place: it is refused, or keeps its first value
+        /// or takes the later one, as the reading's choice for a repeated
+        /// member says.
+        fn mapFrom(self: *Self, comptime T: type, prior: T) Errors(T, Backend, reading)!T {
+            const V = containers.map(T).?.Value;
+            const c = self.cursor.context;
+            const duplicates = c.acceptance.duplicates orelse .reject;
+            var entries = try self.begin(.map);
+            defer entries.abort();
+            var into = prior;
+            const ceiling = @min(policy.max_len, c.limits.container_items);
+            if (entries.header.len orelse self.cursor.opened()) |n| if (n != 0) try containers.reserve(T, &into, c, @min(n, ceiling));
+            while (try entries.hasNext()) {
+                if (into.count() >= policy.max_len) return error.LengthLimit;
+                if (into.count() >= c.limits.container_items) return error.ItemLimit;
+                const key = try entries.key(containers.map(T).?.Key);
+                const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
+                if (comptime @TypeOf(key) == []const u8) if (c.diagnostics) |d| d.field(key);
+                const slot = try containers.place(T, &into, c, key);
+                if (slot.found_existing and duplicates == .reject) return error.DuplicateField;
+                if (slot.found_existing and duplicates == .first) {
+                    _ = try entries.hold();
+                } else {
+                    slot.value_ptr.* = try entries.elementPolicy(V, comptime descriptor.item(policy, V));
+                }
+                self.cursor.leaveElement(mark);
+            }
+            try entries.finish();
+            return into;
+        }
         /// Where the first entry of each text key is, for the first `count` entries.
         const EntryIndex = struct { names: key_index.Names(usize) = .{}, count: usize = 0 };
         /// The entry of `entries` whose key is `key`, each comparison charged: text keys past
@@ -1744,6 +1813,7 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
 }
 fn cloneParts(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
     @setRuntimeSafety(true);
+    if (comptime containers.map(T) != null) return cloneMap(T, policy, value, c);
     switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => {
@@ -1810,6 +1880,25 @@ fn cloneParts(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
         },
     }
 }
+fn cloneMap(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
+    const m = containers.map(T).?;
+    const n = value.count();
+    try c.node();
+    if (n > policy.max_len) return error.LengthLimit;
+    try c.enter();
+    defer c.leave();
+    try c.count(n);
+    var result: T = .empty;
+    if (n != 0) try containers.reserve(T, &result, c, n);
+    var entries = value.iterator();
+    while (entries.next()) |entry| {
+        const key = try cloneField(m.Key, .{}, entry.key_ptr.*, c);
+        // Found again only where the caller's map has a key twice.
+        const slot = try containers.place(T, &result, c, key);
+        slot.value_ptr.* = try cloneField(m.Value, comptime descriptor.item(policy, m.Value), entry.value_ptr.*, c);
+    }
+    return result;
+}
 /// The policy a field's value is copied under: the field's own, but that what
 /// a codec of its own made is taken as it is, UTF-8 or not, and its length left
 /// to `descriptor.validate`, which holds it to the field's as a parse does.
@@ -1831,6 +1920,8 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Re
         if (@typeInfo(errors).error_set.error_names == null) @compileError("data codecs require a named error set");
         return errors;
     }
+    if (descriptor.spelled(T, .normal)) return error{};
+    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, reading, next) || HookErrors(m.Value, Backend, reading, next);
     return switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, reading, next),
         inline .@"struct", .@"union" => |i| blk: {
@@ -1990,6 +2081,14 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
             self.key_pending = true;
+            if (comptime Backend.capabilities.map_keys == .text_only and !descriptor.isBytes(T)) {
+                const cursor = self.access.cursor;
+                try cursor.context.node();
+                try cursor.context.chargeWork(1);
+                const span = try cursor.keySpan();
+                try cursor.context.span(span.bytes.len, true);
+                return cursor.keyOf(T, span);
+            }
             // The key is looked at as what it is read as: a format whose
             // events follow the type (YAML's plain scalars) makes it that.
             if (self.access.cursor.pending == null) self.access.cursor.request = typeRequest(T, .{});
@@ -2095,6 +2194,7 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
     // A type with a codec of its own has no shape the core can name: what
     // its codec reads says what it asks for.
     if (comptime descriptor.has(T, "strandDeserialize")) return .unknown;
+    if (comptime containers.map(T) != null) return .map;
     return switch (@typeInfo(T)) {
         .bool => .boolean,
         .int => .integer,

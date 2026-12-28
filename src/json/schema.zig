@@ -16,6 +16,7 @@
 const std = @import("std");
 const descriptor = @import("../core/descriptor.zig");
 const scalars = @import("../core/scalars.zig");
+const containers = @import("../core/containers.zig");
 
 pub const Direction = enum {
     /// What `json.parse` accepts.
@@ -116,6 +117,7 @@ const Gen = struct {
     fn body(comptime g: Gen, comptime T: type, comptime path: []const u8, comptime policy: descriptor.Value) []const u8 {
         if (descriptor.has(T, "strand_json_schema")) return T.strand_json_schema;
         if (descriptor.has(T, "StrandRawFormat")) return "true";
+        if (entriesOf(T)) |E| return g.map(E, path, policy);
         if (descriptor.has(T, "strandSerialize") or descriptor.has(T, "strandDeserialize") or descriptor.has(T, "StrandKey") or descriptor.has(T, "strand_scalar") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_named_shape"))
             @compileError(path ++ ": a type with a codec of its own declares its schema as `strand_json_schema`");
         if (descriptor.spelled(T, policy.as)) {
@@ -159,6 +161,21 @@ const Gen = struct {
             .@"union" => |i| if (i.tag_type == null) @compileError(path ++ ": an untagged union has no data meaning") else g.variants(T, path),
             else => @compileError(path ++ ": type has no JSON meaning"),
         };
+    }
+
+    /// A map as an object of any names: its values as `additionalProperties`,
+    /// and what its keys spell, where not every text is one, as `propertyNames`.
+    fn map(comptime g: Gen, comptime E: type, comptime path: []const u8, comptime policy: descriptor.Value) []const u8 {
+        const K = @FieldType(E, "key");
+        const V = @FieldType(E, "value");
+        const names_of: []const u8 = if (descriptor.isBytes(K))
+            ""
+        else if (keyInteger(K)) |I|
+            ",\"propertyNames\":{\"pattern\":" ++ string(if (@typeInfo(I).int.signedness == .signed) "^(0|-?[1-9][0-9]*)$" else "^(0|[1-9][0-9]*)$") ++ "}"
+        else
+            ",\"propertyNames\":" ++ g.schema(K, .{}, path);
+        const most = if (policy.max_len == std.math.maxInt(usize)) "" else std.fmt.comptimePrint(",\"maxProperties\":{d}", .{policy.max_len});
+        return "{\"type\":\"object\"" ++ names_of ++ ",\"additionalProperties\":" ++ g.schema(V, descriptor.item(policy, V), path ++ "{}") ++ most ++ "}";
     }
 
     fn tuple(comptime g: Gen, comptime T: type, comptime path: []const u8) []const u8 {
@@ -340,6 +357,19 @@ fn text(comptime policy: descriptor.Value, comptime path: []const u8) []const u8
     return "{\"type\":\"string\"}";
 }
 
+/// What a map's entries are of, a struct of a `key` and a `value`, or null
+/// where `T` is no map.
+fn entriesOf(comptime T: type) ?type {
+    if (containers.map(T) != null) return T.KV;
+    if (descriptor.has(T, "StrandKey") and @hasField(T, "items")) return @typeInfo(@FieldType(T, "items")).pointer.child;
+    return null;
+}
+/// The integer a key is the digits of, or null.
+fn keyInteger(comptime K: type) ?type {
+    if (scalars.kind(K)) |k| return if (k == .text) null else scalars.Representation(K);
+    return if (@typeInfo(K) == .int) K else null;
+}
+
 fn maxItems(comptime policy: descriptor.Value) []const u8 {
     if (policy.max_len == std.math.maxInt(usize)) return "";
     return std.fmt.comptimePrint(",\"maxItems\":{d}", .{policy.max_len});
@@ -419,6 +449,10 @@ fn findRecursive(comptime T: type, comptime stack: []const type, comptime found:
     if (descriptor.has(T, "strand_json_schema") or descriptor.has(T, "StrandRawFormat")) return found;
     if (scalars.kind(T) != null or descriptor.spelled(T, .normal)) return found;
     var result = found;
+    if (entriesOf(T)) |E| {
+        for (@typeInfo(E).@"struct".field_types) |F| result = findRecursive(F, stack ++ .{T}, result);
+        return result;
+    }
     switch (@typeInfo(T)) {
         inline .optional, .array, .vector => |i| result = findRecursive(i.child, stack, result),
         .pointer => |i| result = findRecursive(i.child, stack, result),

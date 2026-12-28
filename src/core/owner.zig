@@ -3,6 +3,7 @@ const std = @import("std");
 const limit = @import("limit.zig");
 const aegis = @import("aegis");
 const context = @import("context.zig");
+const containers = @import("containers.zig");
 const descriptor = @import("descriptor.zig");
 const mapping = @import("decode.zig");
 
@@ -125,6 +126,11 @@ fn cloneCheck(comptime T: type, comptime seen: []const type) void {
     @setEvalBranchQuota(1_000_000);
     for (seen) |prior| if (T == prior) return;
     const next = seen ++ .{T};
+    if (containers.map(T)) |m| {
+        cloneCheck(m.Key, next);
+        cloneCheck(m.Value, next);
+        return;
+    }
     if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex or descriptor.has(T, "deinit")) @compileError("checked clone excludes resources");
     switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| cloneCheck(i.child, next),

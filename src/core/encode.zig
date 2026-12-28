@@ -5,6 +5,7 @@ const ctx = @import("context.zig");
 const model = @import("model.zig");
 const scalars = @import("scalars.zig");
 const text_form = @import("text_form.zig");
+const containers = @import("containers.zig");
 
 pub fn serialize(value: anytype, serializer: anytype, c: *ctx.Context) Errors(@TypeOf(value), @TypeOf(serializer.*))!void {
     comptime descriptor.check(@TypeOf(value), @TypeOf(serializer.*).capabilities, false, .borrowed);
@@ -27,10 +28,11 @@ fn emitScalar(comptime policy: descriptor.Value, value: anytype, out: anytype, c
 }
 /// A type that spells itself, as the text its own `format` writes. Never part
 /// of `emit`'s frame, which one value inside another repeats.
-noinline fn emitSpelled(value: anytype, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
+noinline fn emitSpelled(value: anytype, out: anytype, c: *ctx.Context, comptime key: bool) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
     var made: text_form.Made = .{};
     defer made.deinit(c);
     const text = try made.print(c, value);
+    if (key) try c.span(text.len, true);
     try c.chargeWork(text.len);
     if (!checksText(@TypeOf(out.*)) and !std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
     try out.text(text, c);
@@ -54,7 +56,8 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
     const T = @TypeOf(value);
     try c.node();
     try c.chargeWork(1);
-    if (comptime descriptor.spelled(T, policy.as)) return emitSpelled(value, out, c);
+    if (comptime descriptor.spelled(T, policy.as)) return emitSpelled(value, out, c, false);
+    if (comptime containers.map(T) != null) return emitMap(policy, value, out, c, active);
     if (comptime descriptor.has(T, "strandSerialize")) {
         try c.enterHook();
         defer c.leaveHook();
@@ -212,11 +215,59 @@ fn recordContent(comptime Out: type, comptime T: type, value: T, c: *ctx.Context
 /// Whether a map's keys have a format's text, taken as so where a key is
 /// spelled by its own type and is not known before it is written.
 fn pairsContent(comptime Out: type, values: anytype) bool {
-    const K = @TypeOf(values[0].key);
-    if (comptime !(@typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice and @typeInfo(K).pointer.child == u8)) return true;
+    if (comptime !descriptor.isBytes(@TypeOf(values[0].key))) return true;
     return for (values) |v| {
         if (std.mem.eql(u8, v.key, Out.content_key)) break true;
     } else false;
+}
+/// `pairsContent` for one of std's maps.
+fn mapContent(comptime Out: type, value: anytype) bool {
+    if (comptime !descriptor.isBytes(containers.map(@TypeOf(value)).?.Key)) return true;
+    var entries = value.iterator();
+    return while (entries.next()) |entry| {
+        if (std.mem.eql(u8, entry.key_ptr.*, Out.content_key)) break true;
+    } else false;
+}
+/// One of std's maps, its entries in the order it has them.
+fn emitMap(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
+    const n: usize = value.count();
+    if (n > policy.max_len) return error.LengthLimit;
+    if (comptime separatesContent(@TypeOf(out.*))) out.holdsContent(mapContent(@TypeOf(out.*), value));
+    try begin(out, c, .map, "", n);
+    defer c.leave();
+    var entries = value.iterator();
+    while (entries.next()) |entry| {
+        try emitKey(entry.key_ptr.*, out, c, active);
+        try emit(comptime descriptor.item(policy, @TypeOf(entry.value_ptr.*)), entry.value_ptr.*, out, c, active);
+    }
+    try out.end(c);
+}
+/// A map's key: as its type has it, or, where every key is text, as the text
+/// the type has, an enum's name or an integer's digits.
+fn emitKey(key: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(key), @TypeOf(out.*))!void {
+    const K = @TypeOf(key);
+    if (comptime descriptor.isBytes(K)) try c.span(key.len, true);
+    if (comptime descriptor.has(K, "strand_bytes")) try c.span(key.value.len, true);
+    if (comptime descriptor.spelled(K, .normal)) {
+        try c.node();
+        try c.chargeWork(1);
+        return emitSpelled(key, out, c, true);
+    }
+    if (comptime @TypeOf(out.*).capabilities.map_keys != .text_only or descriptor.isBytes(K) or scalars.kind(K) == .text) return emit(.{}, key, out, c, active);
+    if (comptime scalars.kind(K) != null) return emitKey(scalars.integer(key), out, c, active);
+    if (comptime @typeInfo(K) == .@"enum") return switch (key) {
+        inline else => |tag| textKey((comptime descriptor.variant(K, @tagName(tag))).name, out, c),
+    };
+    // A decimal digit is more than three bits: its digits, one more, and a sign.
+    var buffer: [(@typeInfo(K).int.bits / 3) + 2]u8 = undefined;
+    const text = std.mem.print(&buffer, "{d}", .{key}) catch unreachable; // unreachable: the buffer holds the longest
+    return textKey(text, out, c);
+}
+fn textKey(text: []const u8, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
+    try c.node();
+    try c.span(text.len, true);
+    try c.chargeWork(text.len + 1);
+    try out.text(text, c);
 }
 fn begin(out: anytype, c: *ctx.Context, kind: model.Kind, name: []const u8, n: usize) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
     try c.enter();
@@ -366,9 +417,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             try begin(self.out, self.context, .map, "", values.len);
             defer self.context.leave();
             for (values) |v| {
-                if (@typeInfo(@TypeOf(v.key)) == .pointer and @typeInfo(@TypeOf(v.key)).pointer.size == .slice and @typeInfo(@TypeOf(v.key)).pointer.child == u8) try self.context.span(v.key.len, true);
-                if (comptime descriptor.has(@TypeOf(v.key), "strand_bytes")) try self.context.span(v.key.value.len, true);
-                try emit(.{}, v.key, self.out, self.context, self.active);
+                try emitKey(v.key, self.out, self.context, self.active);
                 try emit(comptime descriptor.item(policy, @TypeOf(v.value)), v.value, self.out, self.context, self.active);
             }
             try self.out.end(self.context);
@@ -406,6 +455,8 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const t
         if (@typeInfo(errors).error_set.error_names == null) @compileError("data codecs require a named error set");
         return errors;
     }
+    if (descriptor.spelled(T, .normal)) return error{};
+    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, next) || HookErrors(m.Value, Backend, next);
     return switch (@typeInfo(T)) {
         inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, next),
         inline .@"struct", .@"union" => |i| blk: {
@@ -430,7 +481,17 @@ const compared_depth = (ctx.Limits{}).depth;
 /// below the ordinary one does not end it.
 fn equal(comptime T: type, a: T, b: T, depth: usize, c: *ctx.Context) ctx.EncodeError!bool {
     try c.chargeWork(1);
-    if (@typeInfo(T) == .pointer and depth >= @max(c.limits.depth, compared_depth)) return error.DepthLimit;
+    if ((@typeInfo(T) == .pointer or comptime containers.map(T) != null) and depth >= @max(c.limits.depth, compared_depth)) return error.DepthLimit;
+    if (comptime containers.map(T)) |m| {
+        if (a.count() != b.count()) return false;
+        var entries = a.iterator();
+        while (entries.next()) |entry| {
+            try c.chargeWork(containers.size(entry.key_ptr.*));
+            const other = containers.get(T, b, entry.key_ptr.*) orelse return false;
+            if (!try equal(m.Value, entry.value_ptr.*, other, depth + 1, c)) return false;
+        }
+        return true;
+    }
     return switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => try equal(i.child, a.*, b.*, depth + 1, c),

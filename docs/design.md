@@ -481,7 +481,11 @@ value and context, not by a name or a shape. A map that carries an allocator is 
 every owner of a resource is. A key given twice has nowhere to go in a hash map, and is
 refused unless the reading says which is kept. Reading fills the map through std's public
 calls, with every comparison of two keys charged: std's hashes have no random seed, so input
-may choose keys that collide, and the work limit is what ends such a document. `Pairs` keeps
+may choose keys that collide, and the work limit is what ends such a document. A
+`HashMapUnmanaged` compares two keys only where seven bits of their hashes agree, so the slots
+it steps over are counted from where a key landed and charged too. An `array_hash_map` of text
+compares whole hashes first and does not say how far it stepped: there the number of entries
+the limits admit is the only bound. `Pairs` keeps
 to `core/key_index.zig`, which has no such keys, and is the one to read hostile input into.
 In a format whose keys are text a key is text, an enum's name, an integer's digits, or the
 text of a type that spells itself; one function makes the text of a key and one reads it.

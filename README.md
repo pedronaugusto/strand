@@ -168,6 +168,23 @@ const Release = struct {
 What `parse` refuses is `error.SyntaxError`. The spelling goes through an optional, a list or
 a map to what it holds.
 
+A map of any names is one of std's unmanaged hash maps, or `strand.core.Pairs(K, V)`, which
+keeps the entries as a slice in the order they came:
+
+```zig
+const Config = struct {
+    ports: std.StringHashMapUnmanaged(u16) = .empty,
+    limits: std.array_hash_map.Auto(Level, u32) = .empty, // keyed by an enum
+};
+```
+
+A key is text, an enum's name, an integer's digits or the text of a type that spells itself;
+CBOR, MessagePack and YAML take a key of any scalar as it is. The map's memory is the parsed
+value's: no `deinit` of its own. A key given twice is refused, or its first or last value kept,
+as `.duplicates` says. std's hashes have no seed, so keys can be chosen that collide: comparing
+them is charged, and `limits.work` ends such a document. Read what a stranger sends into `Pairs`,
+which such keys do not slow.
+
 `strand.json.write(output, value, options)` writes checked JSON, minified or
 indented. A null optional is written as `null`, or left off with `.nulls = .omit`
 (one field says the same for itself with `.omit = .null_value`). Output is published a stage at a time, so a failure can leave a prefix

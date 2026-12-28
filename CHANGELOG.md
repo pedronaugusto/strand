@@ -14,6 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Types by their own text, in every format: a type with `parse(text)` and `format(self, writer)` is a string where it declares `pub const text_form = .{ .max_len = n };` or its field says `.as = .text`, through optionals, lists and the values of a map. What its `parse` refuses is `error.SyntaxError`; text longer than `max_len` is `error.LengthLimit`, unread. A type with only one of the two is only read or only written. TOML's own dates are read by such a type. The JSON Schema is a string's, with `text_form.schema_format` as its `format` where that is given.
+- std's hash maps as fields and as whole documents, in every format: `std.StringHashMapUnmanaged`, `std.AutoHashMapUnmanaged`, `std.array_hash_map.String` and `.Auto`, and either kind with a context that has no state. A key given twice is `error.DuplicateField`, or its first or last value is kept, as the parse says. A map that holds its allocator is refused when it is compiled, with the name of the one to use. `core.clone`, defaults, `.omit = .default_value` and `.duplicates = .merge` take them too.
+- Map keys that are enums, integers or types that spell themselves, in the formats whose keys are all text (JSON, ZON, TOML, XML, INI, .env, urlencoded, CSV), `core.Pairs` included: a name, plain decimal digits, or the type's text.
+- `json.schema.of` takes maps, `core.Pairs` and std's: `additionalProperties`, with `propertyNames` where not every text is a key.
 - `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
 - `core.Capabilities.tagged_text`: a format's own values that have a text come as a tag and that text.
 

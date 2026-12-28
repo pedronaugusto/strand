@@ -42,6 +42,8 @@ test {
         _ = @import("json_test.zig");
         _ = @import("jsonc_test.zig");
         _ = @import("json5_test.zig");
+        _ = @import("json_stream_test.zig");
+        _ = @import("json/Reader.zig");
         _ = @import("testing/json_suite.zig");
         _ = @import("testing/json5_suite.zig");
         _ = @import("json/api.zig");

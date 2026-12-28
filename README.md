@@ -237,6 +237,34 @@ is read, written back as it came (a line break between its tokens as a space, so
 record stays a line), `Raw.null` as a default, `Raw.encode` to make one from a value
 and `raw.parse(T, arena, options)` to read one as a type.
 
+A document longer than memory, or one still arriving, is read off a `*std.Io.Reader` with
+`strand.json.Reader`, which holds one value at a time: an element or a member's value read as a
+type, or a token. This reads the rows of `{"count":2,"rows":[...]}` one by one:
+
+```zig
+var reader: strand.json.Reader = .init(gpa, &file_reader.interface, .{});
+defer reader.deinit();
+try reader.begin(.object);
+while (try reader.member()) |name| {
+    if (std.mem.eql(u8, name, "rows")) {
+        try reader.begin(.array);
+        while (try reader.element(Row, arena.allocator())) |row| {
+            defer _ = arena.reset(.retain_capacity);
+            try store(row);
+        }
+    } else try reader.skip();
+}
+```
+
+`next` hands out the tokens themselves. The limits are for each value, not the document. A
+value that is no `Row` is an error and the next `element` goes on behind it; damaged JSON ends
+the reading. An object entered by `begin` or `next` does not compare its names, which would all
+have to be held, so a name given twice comes twice.
+
+`strand.json.Writer` writes such a document: `begin`, `name`, `value` and `end`, with a comma
+or a line break where one belongs, and `finish` to be told that it is whole. A call JSON has no
+place for is `error.Misplaced` and writes nothing.
+
 `json.schema.of(T, options)` is the JSON Schema (2020-12) of what strand reads for
 `T` (`.direction = .decode`, the default) or writes (`.encode`), made at compile time
 from the same declarations the codec reads: a string constant, nothing at run time. A

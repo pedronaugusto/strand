@@ -277,6 +277,15 @@ pub fn Of(comptime grammar: decoding.Grammar, comptime shape: Shape) type {
             if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
             return Dialect(T, grammar, reading).run(&c, input);
         }
+        /// `parseLeaky` with every string copied onto `arena`, which alone must
+        /// outlive the result: what a reader of a stream hands out, its input gone
+        /// by the next value.
+        pub fn parseLeakyOwned(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: Options) Error(T)!T {
+            var c = context(arena, options);
+            c.ownership = .owned;
+            if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
+            return Dialect(T, grammar, reading).run(&c, input);
+        }
         /// What `seed` makes of `input`: a seed reads with state its type alone cannot
         /// carry (`core.deserializeSeeded`), and hands each nested value a seed of its own.
         pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: Options) Error(core.Seeded(@TypeOf(seed)))!Dialect(core.Seeded(@TypeOf(seed)), grammar, reading).Made {
@@ -507,7 +516,8 @@ fn writeDialect(comptime json5_text: bool, output: *std.Io.Writer, value: anytyp
     }
     _ = try emit(json5_text, output, value, options, false);
 }
-fn unit(whitespace: Whitespace) []const u8 {
+/// One level of indentation.
+pub fn unit(whitespace: Whitespace) []const u8 {
     return switch (whitespace) {
         .minified => "",
         .indent_1 => " ",

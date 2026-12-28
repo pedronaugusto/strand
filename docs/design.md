@@ -556,6 +556,21 @@ one predictable branch where it is checked; a string is rewritten only on the sl
 an escape already takes. `json.parsePrefixLeaky` reads one value off the front of its
 input and says where it ended, as a stream decoder leaves the rest.
 
+`json.Reader` reads one document of any length off a stream. It is a frame around the
+decoder, not a second one: it keeps which containers were entered and what may come next in
+the innermost, finds where a value ends by its quotes and brackets alone, and hands those
+bytes to the parse, so a value read off a stream has the options, limits and errors it has
+anywhere. A value lies in the input's own buffer where it fits, and is gathered where it does
+not; a container is walked, not held. A string token with nothing to unescape is its bytes.
+Limits are for a value, since a document has no length to hold it to, and names are compared
+only inside a value, since comparing a whole object's means holding them. What a value is not
+(a missing field, a number out of range) leaves the place known, and reading goes on; what
+the grammar refuses leaves it unknown, and every later call fails.
+
+`json.Writer` keeps the same list of containers and writes each value with `json.write`. A
+piece out of place is `error.Misplaced` before a byte is written; after a write that failed
+nothing more is, and `finish` says the document is not whole.
+
 `json.schema` derives a JSON Schema (2020-12) from the same descriptor at compile
 time, per direction: what `parse` accepts (`required` is the fields without a default,
 aliases are properties, a field passed over (`skip_decode`) is any value, members no name

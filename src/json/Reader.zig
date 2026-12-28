@@ -462,7 +462,7 @@ test Extent {
     for ([_][]const u8{ "17,", "true}", "\"a\\\"]\" ", "[1,{\"]\":\"\\\\\"}]]", "{} ", "-1.5e3\n" }) |text| {
         for (0..text.len) |cut| {
             var extent: Extent = .{};
-            const end = extent.follow(text[0..cut]) orelse cut + extent.follow(text[cut..]).?;
+            const end = extent.follow(text[0..cut]) orelse (cut + extent.follow(text[cut..]).?);
             try std.testing.expectEqual(text.len - 1, end);
         }
     }

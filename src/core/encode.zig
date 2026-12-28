@@ -1,5 +1,6 @@
 //! Specialized semantic emission. Backends meter wire bytes before output.
 const std = @import("std");
+const aegis = @import("aegis");
 const descriptor = @import("descriptor.zig");
 const ctx = @import("context.zig");
 const model = @import("model.zig");
@@ -330,9 +331,13 @@ fn emitKey(key: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) 
     if (comptime @typeInfo(K) == .@"enum") return switch (key) {
         inline else => |tag| textKey((comptime descriptor.variant(K, @tagName(tag))).name, out, c),
     };
+    return integerKey(@typeInfo(K).int, key, out, c);
+}
+/// An integer's decimal digits as a key.
+fn integerKey(comptime int: std.lang.Type.Int, key: @Int(int.signedness, int.bits), out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
     // A decimal digit is more than three bits: its digits, one more, and a sign.
-    var buffer: [(@typeInfo(K).int.bits / 3) + 2]u8 = undefined;
-    const text = std.mem.print(&buffer, "{d}", .{key}) catch unreachable; // unreachable: the buffer holds the longest
+    var buffer: [(int.bits / 3) + 2]u8 = undefined;
+    const text = std.mem.print(&buffer, "{d}", .{key}) catch aegis.assert.never("the buffer holds the longest of its type");
     return textKey(text, out, c);
 }
 fn textKey(text: []const u8, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {

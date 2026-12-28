@@ -1032,7 +1032,8 @@ slice. The writer is streaming: block mappings and sequences indented by two, th
 first member of a collection inside a sequence's entry on the entry's line, an empty
 collection as `{}` or `[]`, a key that is a collection in flow style after `? `, as is a
 key too long for an implicit one. A string is plain only where it reads back as the
-same string under the core schema (and in block or flow context as it stands), a literal
+same string under the core schema (and in block or flow context as it stands) and is not
+one of YAML 1.1's four booleans, which a `bool` is read from, a literal
 block where it has several lines and nothing a block cannot say, and double-quoted
 otherwise, every character that is not printable escaped. A block is not used where text
 could be changed on the way: a line that ends in a blank, which editors strip, a break

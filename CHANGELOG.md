@@ -42,6 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `yaml.write` and `yaml.writeStream` write a string of several lines as a literal block (`|`) where one holds it, and not double-quoted on one line; `.block_text = false` writes it as before. A string `<<` is quoted, which a reader of merge keys would merge.
+- `yaml.write`, `yaml.writeStream` and `yaml.Edit` quote the strings and keys `yes`, `no`, `on` and `off`, in the three cases YAML 1.1 has them in, which were written plain: they are read as a boolean where one is asked for.
 - `dotenv.write` puts a value with a `$` in single quotes, where it was unquoted or in double quotes: a reader that expands variables reads it as it is. It is in double quotes still where it has a carriage return.
 - Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.
 

@@ -221,6 +221,9 @@ pub fn plain(value: []const u8, flow: bool) bool {
     work.plainCheck();
     if (value.len == 0 or value.len > 512) return false;
     if (schema.resolve(value) != .string) return false;
+    // `yes` or `off`, which is a boolean where one is asked for, as an arm of
+    // an untagged union may, and to a reader of YAML 1.1 wherever it stands.
+    if (value.len <= 3 and schema.asked(value) != null) return false;
     switch (value[0]) {
         '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', ' ' => return false,
         else => {},

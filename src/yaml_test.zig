@@ -878,6 +878,21 @@ test "yes, no, on and off are a boolean where the type is one, and text anywhere
     try std.testing.expectEqualStrings("NO", country.value.country);
 }
 
+test "text that is a boolean where one is asked for is written quoted, and read back as text" {
+    const Setting = union(enum) {
+        on: bool,
+        text: []const u8,
+        pub const strand = .{ .untagged = true };
+    };
+    const settings = [_]Setting{ .{ .text = "yes" }, .{ .text = "NO" }, .{ .text = "Off" }, .{ .text = "y" }, .{ .text = "only" }, .{ .on = true } };
+    const out = try written(@as([]const Setting, &settings));
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings("- \"yes\"\n- \"NO\"\n- \"Off\"\n- y\n- only\n- true\n", out);
+    var back = try yaml.parse([]const Setting, gpa, out, .{});
+    defer back.deinit();
+    try std.testing.expectEqualDeep(@as([]const Setting, &settings), back.value);
+}
+
 /// `input` read with its merge keys and written again as flow YAML.
 fn merged(input: []const u8) ![]u8 {
     var value = try yaml.parse(Value, gpa, input, .{ .merge_keys = true });

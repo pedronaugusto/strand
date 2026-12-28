@@ -122,6 +122,7 @@ pub fn tagOf(comptime U: type, line: []const u8) ?std.meta.Tag(U) {
         if (info != .@"union" or info.@"union".tag_type == null) {
             @compileError("tagOf expects a tagged union, got " ++ @typeName(U));
         }
+        if (descriptor.untagged(U)) @compileError("no line names an arm of " ++ @typeName(U) ++ ", which is untagged");
     }
     const opt = comptime descriptor.options(U);
     const name = if (comptime @hasField(@TypeOf(opt), "tag")) memberStringOf(line, opt.tag) else kindOf(line);

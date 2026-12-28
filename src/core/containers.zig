@@ -42,7 +42,7 @@ pub fn managed(comptime T: type) bool {
 /// Whether `T` declares `name` beside what each of std's hash maps does.
 fn declares(comptime T: type, comptime name: []const u8) bool {
     if (@typeInfo(T) != .@"struct") return false;
-    for (.{ name, "KV", "Hash" }) |n| if (!@hasDecl(T, n)) return false;
+    for ([_][]const u8{ name, "KV", "Hash" }) |n| if (!@hasDecl(T, n)) return false;
     if (@TypeOf(T.KV) != type or @TypeOf(T.Hash) != type or @typeInfo(T.KV) != .@"struct") return false;
     return @hasField(T.KV, "key") and @hasField(T.KV, "value");
 }

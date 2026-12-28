@@ -292,13 +292,19 @@ const Gen = struct {
             (if (content) g.others(T) else "") ++ "}";
     }
 
-    /// A tagged union, as its `strand` declaration spells it: externally
+    /// A union, as its `strand` declaration spells it: tagged externally
     /// (`{"arm": payload}`), internally (`{"tag": "arm", ...}`) or
-    /// adjacently (`{"tag": "arm", "content": payload}`) tagged.
+    /// adjacently (`{"tag": "arm", "content": payload}`), or untagged.
     fn variants(comptime g: Gen, comptime T: type, comptime path: []const u8) []const u8 {
         const opt = descriptor.options(T);
         const i = @typeInfo(T).@"union";
         var arms: []const u8 = "";
+        if (descriptor.untagged(T)) {
+            // The first arm that fits is taken, so more than one may.
+            for (i.field_names, i.field_types) |name, F| arms = arms ++ (if (arms.len == 0) "" else ",") ++ g.schema(F, .{}, path ++ "." ++ name);
+            const any = "{\"anyOf\":[" ++ arms ++ "]";
+            return if (description(opt)) |d| any ++ ",\"description\":" ++ string(d) ++ "}" else any ++ "}";
+        }
         for (i.field_names, i.field_types) |name, F| {
             const v = descriptor.variant(T, name);
             const here = path ++ "." ++ name;

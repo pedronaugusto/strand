@@ -152,6 +152,9 @@ fn readsNull(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .optional, .null => true,
         .pointer => |p| p.size == .one and readsNull(p.child),
+        .@"union" => |i| descriptor.has(T, "strand_nullable") or (descriptor.untagged(T) and for (i.field_types) |F| {
+            if (readsNull(F)) break true;
+        } else false),
         else => descriptor.has(T, "StrandRawFormat") or descriptor.has(T, "strand_nullable"),
     };
 }
@@ -895,6 +898,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const i = @typeInfo(T).@"union";
             const opt = comptime descriptor.options(T);
             if (@hasField(@TypeOf(opt), "tag")) return self.tagged(T);
+            if (comptime descriptor.untagged(T)) return self.untagged(T);
             const header = try self.start(.variant);
             defer self.context.leave();
             if (header.len) |n| if (n != 1) return error.SyntaxError;
@@ -919,6 +923,57 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 return @unionInit(T, opt.other, payload);
             }
             return error.UnknownVariant;
+        }
+        /// The first arm of `T` that the next value is a value of. It is passed
+        /// over once, checked and counted, and then read again for each arm,
+        /// which is charged as work.
+        fn untagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
+            const c = self.context;
+            // The arm is read at this union's own place in the input, so one
+            // that is this union again is ended by the depth.
+            try c.enterHook();
+            defer c.leaveHook();
+            const start_at = self.valueStart();
+            // `skip` counts the value this one is.
+            if (!c.replaying) c.items -= 1;
+            try self.skip();
+            const value: Region = .{ .start = start_at, .end = self.backend.offset() };
+            const was_replaying = c.replaying;
+            c.replaying = true;
+            defer c.replaying = was_replaying;
+            inline for (@typeInfo(T).@"union".field_names) |arm| {
+                if (try self.trial(T, arm, value)) |found| return found;
+            }
+            if (c.diagnostics) |d| {
+                d.offset = value.start;
+                d.expected = .unknown;
+            }
+            return error.UnknownVariant;
+        }
+        /// `value` read as an arm of `T`, or null where it is no value of it.
+        fn trial(self: *Self, comptime T: type, comptime arm: []const u8, value: Region) Errors(T, Backend, reading)!?T {
+            const c = self.context;
+            const depth = c.depth;
+            const hooks = c.hook_depth;
+            const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
+            const code = if (c.diagnostics) |d| d.custom_code else null;
+            const read_as = self.replayed(@FieldType(T, arm), value, null) catch |err| switch (err) {
+                // What says nothing of the arm: a budget is spent, or the value
+                // is there and cannot be held as it is asked for.
+                error.WorkLimit, error.AllocationLimit, error.OutOfMemory, error.DepthLimit, error.BorrowUnavailable => |e| return e,
+                // The input was within its limits when it was passed over, so
+                // any other that speaks of one is the arm's own.
+                else => {
+                    c.depth = depth;
+                    c.hook_depth = hooks;
+                    if (c.diagnostics) |d| {
+                        d.restore(mark);
+                        d.custom_code = code;
+                    }
+                    return null;
+                },
+            };
+            return @unionInit(T, arm, read_as);
         }
         /// A record whose first member is the tag, as the writer writes one, is
         /// read in one pass, the arm's record being what is left of it. Else
@@ -2378,7 +2433,8 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
         .@"enum" => .symbol,
         // One tagged inside its record is that record, not an arm's name and
         // what is under it.
-        .@"union" => if (comptime @hasField(@TypeOf(descriptor.options(T)), "tag")) .record else .variant,
+        // An untagged one is any of its arms.
+        .@"union" => if (comptime descriptor.untagged(T)) .unknown else if (comptime @hasField(@TypeOf(descriptor.options(T)), "tag")) .record else .variant,
         else => .unknown,
     };
 }

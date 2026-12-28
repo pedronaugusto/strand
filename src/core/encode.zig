@@ -171,6 +171,10 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
             inline else => |v, tag| {
                 const opt = comptime descriptor.options(T);
                 if (@hasField(@TypeOf(opt), "tag")) return tagged(T, value, out, c, active);
+                if (comptime descriptor.untagged(T)) {
+                    c.items -= 1;
+                    return emit(.{}, v, out, c, active);
+                }
                 try begin(out, c, .variant, (comptime descriptor.variant(T, @tagName(tag))).name, 1);
                 defer c.leave();
                 try emit(.{}, v, out, c, active);

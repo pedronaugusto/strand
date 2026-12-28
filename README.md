@@ -209,6 +209,23 @@ is read. A member not given takes what the flattened field's default holds, or i
 Every format reads and writes both, but that CSV, whose columns are the row type's, only reads
 what it keeps.
 
+A union that says `.untagged = true` is written as what its arm holds and nothing else, and
+read as the first arm the value fits, so the narrower arm is declared first:
+
+```zig
+const Port = union(enum) {
+    number: u16,
+    range: struct { from: u16, to: u16 },
+    name: []const u8,
+    pub const strand = .{ .untagged = true };
+};
+// [80,{"from":8000,"to":8080},"http"]
+```
+
+A value that fits none is `error.UnknownVariant`. Each arm tried reads the value again, which
+counts as work against the limits. CSV, INI, .env and forms cannot go back and refuse such a
+union when it is compiled.
+
 `strand.json.write(output, value, options)` writes checked JSON, minified or
 indented. A null optional is written as `null`, or left off with `.nulls = .omit`
 (one field says the same for itself with `.omit = .null_value`). Output is published a stage at a time, so a failure can leave a prefix
@@ -228,7 +245,7 @@ when read and those always written required when written, with no other member u
 the parse passes over unknown fields; a field's and a type's `description` in its `strand`
 declaration is the schema's; names follow casing and aliases (read, never written);
 integers carry their width's bounds or the field's `range`; an enum is its names; an
-optional admits null; a union follows its tagging (external, internal or adjacent); an
+optional admits null; a union follows its tagging (external, internal, adjacent or none); an
 aegis duration or size is text, any other aegis scalar its integer; `Raw` and `Value`
 admit anything; a type that contains itself is written once, under `$defs`. A type with a
 codec of its own declares `strand_json_schema`, since strand cannot know what the codec
@@ -485,7 +502,7 @@ if (strand.zon.parse(Settings, gpa, bad, .{ .diagnostics = &diagnostics })) |_| 
 
 It differs from `std.zon` where strand's promises differ: a number past the width of
 its type is an error and never infinity; a byte slice is text, or arbitrary bytes with
-`.as = .bytes`, and a tuple of numbers is a list of numbers; an untagged union and a
+`.as = .bytes`, and a tuple of numbers is a list of numbers; a `union` with no tag type and a
 nested optional have no meaning in ZON and are refused when the type is compiled.
 
 ## URL-encoded forms

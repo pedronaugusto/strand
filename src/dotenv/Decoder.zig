@@ -68,10 +68,10 @@ pub fn offset(self: *const Self) usize {
     return self.current;
 }
 pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
-    @compileError("a union tagged inside its record is read twice, which a .env file's lines are not: declare a data codec");
+    @compileError("a union that is untagged, or tagged inside its record, is read twice, which a .env file's lines are not: declare a data codec");
 }
 pub fn replay(_: *const Self, _: *Self, _: usize, _: usize) void {
-    @compileError("a union tagged inside its record is read twice, which a .env file's lines are not: declare a data codec");
+    @compileError("a union that is untagged, or tagged inside its record, is read twice, which a .env file's lines are not: declare a data codec");
 }
 
 fn failure(c: *core.Context, err: anyerror) Error {

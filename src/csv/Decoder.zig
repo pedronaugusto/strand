@@ -82,10 +82,10 @@ pub fn offset(self: *const Self) usize {
     return self.row_start;
 }
 pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
-    @compileError("a union tagged inside its record is read twice, which a CSV row's fields are not laid out for: declare a data codec");
+    @compileError("a union that is untagged, or tagged inside its record, is read twice, which a CSV row's fields are not laid out for: declare a data codec");
 }
 pub fn replay(_: *const Self, _: *Self, _: usize, _: usize) void {
-    @compileError("a union tagged inside its record is read twice, which a CSV row's fields are not laid out for: declare a data codec");
+    @compileError("a union that is untagged, or tagged inside its record, is read twice, which a CSV row's fields are not laid out for: declare a data codec");
 }
 
 /// The header's names, read from the first record into the arena.

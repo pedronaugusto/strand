@@ -499,6 +499,9 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         },
         .@"union" => |i| aggregate: {
             if (i.tag_type == null) break :aggregate rejected(path, "untagged union has no active member witness");
+            if (untagged(T)) for ([_][]const u8{ "tag", "content", "other", "variants", "rename_all" }) |option| {
+                if (@hasField(@TypeOf(options(T)), option)) break :aggregate rejected(path, "`" ++ option ++ "` names an arm, and an untagged union's are not named");
+            };
             var result: Description = .{};
             for (i.field_names, i.field_types) |name, F| {
                 const child = inspect(F, fmt, next, path ++ "." ++ name, .normal);
@@ -531,7 +534,7 @@ fn textKey(comptime K: type) bool {
     };
 }
 /// What a type's `strand` declaration may hold.
-const type_options: []const []const u8 = &.{ "fields", "unknown_fields", "duplicates", "rename_all", "variants", "tag", "content", "other", "description" };
+const type_options: []const []const u8 = &.{ "fields", "unknown_fields", "duplicates", "rename_all", "variants", "tag", "content", "other", "untagged", "description" };
 /// What an entry of its `fields` may hold.
 const field_options: []const []const u8 = all: {
     var names: []const []const u8 = &.{};
@@ -558,6 +561,7 @@ fn policyProblem(comptime T: type, comptime path: []const u8) ?Description {
             if (!listed(type_options, option)) return rejected(path, unknownOption(option, "a type", type_options));
         }
         if (@hasField(@TypeOf(opt), "description") and !isText(@TypeOf(opt.description))) return rejected(path, "description must be text");
+        if (@hasField(@TypeOf(opt), "untagged") and (@TypeOf(opt.untagged) != bool or @typeInfo(T) != .@"union")) return rejected(path, "`untagged` is true or false, of a union");
         if (@hasField(@TypeOf(opt), "fields")) {
             if (@typeInfo(T) != .@"struct") return rejected(path, "fields policy requires a record or tuple");
             if (@typeInfo(@TypeOf(opt.fields)) != .@"struct") return rejected(path, "fields policy must be a struct value");
@@ -795,6 +799,13 @@ pub fn variant(comptime T: type, comptime name: []const u8) Field {
         if (@hasField(@TypeOf(v), "aliases")) result.aliases = v.aliases;
     }
     return result;
+}
+
+/// Whether a union's value is written as its arm's alone, which arm it is not
+/// said (`.untagged = true`).
+pub fn untagged(comptime T: type) bool {
+    const opt = options(T);
+    return @hasField(@TypeOf(opt), "untagged") and opt.untagged;
 }
 
 fn scalarKey(comptime T: type) bool {

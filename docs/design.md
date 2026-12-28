@@ -510,13 +510,15 @@ members, not the one flattened into it. A flattened record's own default gives t
 not there. A kept member's name is always copied. A record that keeps members is written as a
 map, since its names are not all known when it is compiled: a name kept twice is refused
 where a map's is, and one that a field has is refused in every format. An optional or a
-union cannot be flattened: whether it is there would have to be guessed from its members. CSV reads kept columns and writes none, since a row's
-columns are its type's.
+union cannot be flattened: whether it is there would have to be guessed from its members.
+CSV reads kept columns and writes none, since a row's columns are its type's.
 
 `.untagged = true` on a union reads the value over again for each arm (`Backend.replay`, as a
 tag that comes last does), so a format that cannot go back refuses it as it refuses such a
 tag. An error that says a limit was reached ends the reading; any other says only that the
 arm does not fit. The first arm that fits is taken, so the narrower one is declared first.
+In XML a list's items are elements of the record around it, not one value, so an arm that is
+a list is read from one element.
 
 A reading may also accept more than a type declares, as a reader that must take
 what a lenient writer's reader takes needs to (Go's `encoding/json` is the one held
@@ -715,7 +717,7 @@ What `std.zon` accepts and strand does not: a number whose literal does not fit 
 type is an error, never infinity (`1e999` as `f64`); a `[]const u8` is a string, so a
 tuple of numbers is not one and a string with bytes that are not UTF-8 needs
 `.as = .bytes` (or `.as = .text_or_bytes`: a string when UTF-8, else the tuple of its byte
-values, read in either form); untagged unions, nested optionals and names (`NamedUnit`, `Newtype`,
+values, read in either form); a `union` without a tag type, nested optionals and names (`NamedUnit`, `Newtype`,
 `NamedTuple`) have no representation and are refused when the type is compiled. A
 float is rounded to its width once, from its decimal digits, where `std.zon` rounds to
 `f128` first. What strand accepts and `std.zon` does not: integers of any width, and

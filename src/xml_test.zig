@@ -160,15 +160,15 @@ test "a document read as a map is what its root holds, and as xml.Element its ro
     const expected: []const core.Pair([]const u8, u8) = &.{ .{ .key = "@n", .value = 1 }, .{ .key = "a", .value = 2 }, .{ .key = "b", .value = 3 } };
     var map = try xml.parse(core.Pairs([]const u8, u8), gpa, input, .{});
     defer map.deinit();
-    try testing.expectEqualDeep(expected, @as([]const core.Pair([]const u8, u8), map.value.items));
+    try std.testing.expectEqualDeep(expected, @as([]const core.Pair([]const u8, u8), map.value.items));
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     try xml.write(&out.writer, map.value, .{ .root = "limits", .declaration = false, .gpa = gpa });
-    try testing.expectEqualStrings(input, out.written());
+    try std.testing.expectEqualStrings(input, out.written());
     var element = try xml.parse(xml.Element, gpa, input, .{});
     defer element.deinit();
-    try testing.expectEqualStrings("limits", element.value.name);
-    try testing.expectEqual(3, element.value.content.len);
+    try std.testing.expectEqualStrings("limits", element.value.name);
+    try std.testing.expectEqual(3, element.value.content.len);
 }
 test "internal entities are expanded, external ones never fetched, a billion laughs refused" {
     const Doc = struct { a: []const u8, @"@t": []const u8 };

@@ -930,7 +930,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         fn untagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const c = self.context;
             // The arm is read at this union's own place in the input, so one
-            // that is this union again is ended by the depth.
+            // whose codec reads this union again is ended by the depth.
             try c.enterHook();
             defer c.leaveHook();
             const start_at = self.valueStart();

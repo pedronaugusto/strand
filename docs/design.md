@@ -796,14 +796,29 @@ value is null would be an empty line, which every reader passes over: it has no
 spelling, and is refused. A field holds one value: a record, a sequence or a union in
 one has no spelling and is refused, so a document is a table and not a tree.
 
+Most files called CSV depart from the RFC in one of five ways, and each is a field of the
+dialect, off unless set, so that a document's grammar is in one place and a write keeps to
+what a read of it will do. A line that begins with `comment` is none; the byte is one only
+where the line's very first, so that a field after white space is not lost. `trim` takes
+off the spaces and tabs beside a field, outside its quotes, which is how a value that has
+some is written. `escape` takes the byte after it as itself wherever it stands, as Python's
+`escapechar` does, and not as a letter's control character, which some writers mean and no
+reader can tell. A doubled quote is still one then, since a file that escapes its quotes has
+no other use for two; what is written is escaped alone, for readers that know nothing else.
+`uneven` is about the header: a row that ends early has not given the rest, so a default
+stands or a field is missing as in any record, and a field past the last name is an unknown
+one, under the option that is about those. By position a row is as long as the type says, or
+any length for a slice. `quote_all` leaves a null bare: in quotes it would be empty text.
+
 `Reader(T)` frames rows on JSON Lines' `LineReader`, with its CRLF handling off so
 that a row keeps its `\r` and a quoted field its line breaks byte for byte: a row is
 a physical line joined with the next while its quotes are odd, a byte-order mark at
 the start is skipped, empty lines are passed over, and a row is held to
 `max_row_bytes`: a longer one is refused and passed over whole, its quotes counted in
-what is discarded (`oversized_count`) so that no line of its quoted field is read as a
-row. The header is the first row; each row after it is parsed on an arena kept for it
-alone. `Writer(T)` writes the header before its first row. A row goes into the
+what is discarded (`oversized_count`, but for those `oversized_escape` takes) so that no
+line of its quoted field is read as a row. A line that ends in an escape goes on as an open
+quote does, and a comment is its line, passed over at any length. The header is the first
+row; each row after it is parsed on an arena kept for it alone. `Writer(T)` writes the header before its first row. A row goes into the
 destination's free buffer and is published whole; one that is longer is checked by the
 same pass, what does not fit dropped, and written again straight out. So a row refused
 leaves nothing, with no storage of the writer's own, and only a destination that fails

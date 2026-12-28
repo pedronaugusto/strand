@@ -1,7 +1,9 @@
 //! CSV written as RFC 4180 writes it: the header's names, then a record per
 //! row, CRLF after each (or LF), a field quoted when it holds the delimiter,
 //! the quote or a line break, is empty text, or starts its row with a
-//! byte-order mark, with its quotes doubled. A
+//! byte-order mark, with its quotes doubled. The dialect may have more to be
+//! quoted, a comment's byte first in a row say, every field quoted, or a quote
+//! escaped and not doubled. A
 //! row's fields go in the header's order, each in its column whatever its type
 //! leaves out elsewhere (a default, say): an empty field is a null, not a field
 //! left out. One never written (`skip_encode`) is an empty field.
@@ -60,23 +62,25 @@ fn put(self: *Self, data: []const u8, c: *core.Context) Error!void {
 /// One field: the delimiter before it unless it is the row's first, then
 /// its bytes, quoted where they must be.
 fn putField(self: *Self, value: []const u8, quote_empty: bool, c: *core.Context) Error!void {
-    // Unquoted at the front of a document it would be taken for a byte-order mark.
-    const marked = self.column == 0 and std.mem.startsWith(u8, value, fields.mark);
-    if (self.column > 0) try self.put(&.{self.dialect.delimiter}, c);
+    const d = self.dialect;
+    // Unquoted at the front of a document it would be taken for a byte-order
+    // mark, and at the front of any row for a comment.
+    const marked = self.column == 0 and value.len != 0 and (value[0] == d.comment or std.mem.startsWith(u8, value, fields.mark));
+    if (self.column > 0) try self.put(&.{d.delimiter}, c);
     self.column += 1;
-    const quoted = if (value.len == 0) quote_empty else marked or fields.needsQuotes(value, self.dialect);
+    const quoted = if (value.len == 0) quote_empty else marked or d.quote_all or fields.needsQuotes(value, d);
     if (self.column > 1 or quoted or value.len != 0) self.blank = false;
     if (!quoted) return self.put(value, c);
     try c.chargeWork(value.len);
-    try self.put(&.{self.dialect.quote}, c);
-    var rest = value;
-    while (std.mem.findScalar(u8, rest, self.dialect.quote)) |q| {
-        try self.put(rest[0 .. q + 1], c);
-        try self.put(&.{self.dialect.quote}, c);
-        rest = rest[q + 1 ..];
+    try self.put(&.{d.quote}, c);
+    var from: usize = 0;
+    while (fields.special(value, from, d)) |at| {
+        try self.put(value[from..at], c);
+        try self.put(&.{ d.escape orelse d.quote, value[at] }, c);
+        from = at + 1;
     }
-    try self.put(rest, c);
-    try self.put(&.{self.dialect.quote}, c);
+    try self.put(value[from..], c);
+    try self.put(&.{d.quote}, c);
 }
 fn header(self: *Self, c: *core.Context) Error!void {
     if (!self.write_header) return;

@@ -116,9 +116,9 @@ pub const LineReader = struct {
     /// Private: How many bytes of `oversized` are the member, or `null`
     /// when there is none.
     oversized_len: ?u8 = null,
-    /// Private: How many of `options.oversized_count` the line last refused
-    /// as too long holds; see `oversizedCount`.
-    oversized_counted: u64 = 0,
+    /// Private: What was counted in the line last refused as too long; see
+    /// `oversizedCount`.
+    oversized_tally: Tally = .{},
 
     /// The longest `oversized_member` value kept, in bytes.
     pub const max_oversized_member_bytes = member_scan_module.max_value_bytes;
@@ -207,6 +207,10 @@ pub const LineReader = struct {
         /// is `oversizedCount`. `null`, the default, counts nothing. A
         /// `Reader` has no such option: its records are JSON.
         oversized_count: ?u8 = null,
+        /// A byte that takes the one after it with it, so that neither is
+        /// counted by `oversized_count`: a backslash before a quote. One that
+        /// the line ends with takes its line break: see `oversizedEscaped`.
+        oversized_escape: ?u8 = null,
         /// What a damaged line does: one holding a raw control byte, or in
         /// separated mode one with no record on it. `Reader` applies the
         /// same setting to a line that is not a `T`.
@@ -344,20 +348,52 @@ pub const LineReader = struct {
     /// included; of a line the stream ended inside, on as much of it as has
     /// arrived. Zero when no `oversized_count` was named.
     pub fn oversizedCount(self: *const LineReader) u64 {
-        return self.oversized_counted;
+        return self.oversized_tally.count;
     }
 
-    /// How many of `options.oversized_count` are in `bytes`.
-    fn countIn(self: *const LineReader, bytes: []const u8) u64 {
-        const byte = self.options.oversized_count orelse return 0;
-        return std.mem.countScalar(u8, bytes, byte);
+    /// Whether the last byte of that line is an `options.oversized_escape`
+    /// that nothing on the line follows, so that it goes with the line break.
+    pub fn oversizedEscaped(self: *const LineReader) bool {
+        return self.oversized_tally.escaped;
     }
+
+    /// The byte that line begins with, the lines it was joined to included,
+    /// for a format where that says what the line is; `null` before a line has
+    /// been refused as too long.
+    pub fn oversizedFirst(self: *const LineReader) ?u8 {
+        return self.oversized_tally.first;
+    }
+
+    /// What is counted in a line whose bytes are not kept, part by part.
+    const Tally = struct {
+        count: u64 = 0,
+        first: ?u8 = null,
+        escaped: bool = false,
+
+        fn feed(self: *Tally, options: *const Options, bytes: []const u8) void {
+            if (bytes.len == 0) return;
+            if (self.first == null) self.first = bytes[0];
+            const counted = options.oversized_count orelse return;
+            const escape = options.oversized_escape orelse {
+                self.count += std.mem.countScalar(u8, bytes, counted);
+                return;
+            };
+            for (bytes) |byte| {
+                if (self.escaped) {
+                    self.escaped = false;
+                } else if (byte == escape) {
+                    self.escaped = true;
+                } else if (byte == counted) self.count += 1;
+            }
+        }
+    };
 
     /// Notes the oversized member and count of a refused record whose bytes,
     /// so far as they are kept, are `kept`, discarding the rest of the line
     /// from `input` when `rest` says to.
     fn refuseOversized(self: *LineReader, comptime rest: Rest, kept: []const u8) error{ReadFailed}!void {
-        self.oversized_counted = self.countIn(kept);
+        self.oversized_tally = .{};
+        self.oversized_tally.feed(&self.options, kept);
         const name = self.options.oversized_member orelse {
             self.oversized_len = null;
             if (rest == .discard) try self.discardLine(null);
@@ -730,7 +766,7 @@ pub const LineReader = struct {
                 line.passOver(segment);
             } else {
                 if (line.scan) |*scan| scan.feed(segment);
-                line.counted += self.countIn(segment);
+                line.tally.feed(&self.options, segment);
                 if (!line.over and at == line_end and newline_at != null and
                     !from_prefix and self.line_buf.writer.end == 0 and segment.len <= room)
                 {
@@ -792,8 +828,8 @@ pub const LineReader = struct {
         over: bool = false,
         /// The look for `oversized_member` in the current record.
         scan: ?MemberScan,
-        /// How many of `oversized_count` are in the current record.
-        counted: u64 = 0,
+        /// What is counted in the current record.
+        tally: Tally = .{},
 
         /// Notes bytes before the first separator, which are not kept.
         fn passOver(self: *SeparatedLine, bytes: []const u8) void {
@@ -821,7 +857,7 @@ pub const LineReader = struct {
         fn startRecord(self: *SeparatedLine, offset: u64, member: ?[]const u8) void {
             self.record_at = offset;
             self.over = false;
-            self.counted = 0;
+            self.tally = .{};
             if (member) |name| self.scan = .init(name);
         }
     };
@@ -843,7 +879,7 @@ pub const LineReader = struct {
             self.fault.framing(self.number);
             self.offset = offset;
             self.noteOversized(if (line.scan) |*scan| scan else null);
-            self.oversized_counted = line.counted;
+            self.oversized_tally = line.tally;
             return error.LineTooLong;
         }
         return .{ .record = .{ .bytes = record, .offset = offset } };
@@ -1164,7 +1200,7 @@ pub const LineReader = struct {
             const next_at = if (self.options.record_separator) std.mem.findScalar(u8, line, separator) else null;
             const refused = line[0 .. next_at orelse line.len];
             if (scan) |member| member.feed(refused);
-            self.oversized_counted += self.countIn(refused);
+            self.oversized_tally.feed(&self.options, refused);
             const taken = next_at orelse part.consumed;
             self.input.toss(taken);
             self.consumed += taken;

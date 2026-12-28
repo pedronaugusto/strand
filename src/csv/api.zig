@@ -20,6 +20,7 @@ pub const ParseOptions = struct {
     ignore_unknown_fields: bool = false,
     diagnostics: ?*core.Diagnostics = null,
 };
+const valid_dialect = "the delimiter, the quote, the comment and the escape are different bytes, none a line break, nor all but the first white space that is trimmed";
 fn Decode(comptime T: type) type {
     return struct {
         pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
@@ -29,7 +30,7 @@ fn Decode(comptime T: type) type {
             return runSeeded(c, input, dialect, .{});
         }
         fn runSeeded(c: *core.Context, input: []const u8, dialect: Dialect, seed: core.SeedOf(T)) Error!Made {
-            aegis.assert.invariant(dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
+            aegis.assert.invariant(dialect.valid(), valid_dialect);
             try c.input(input.len);
             var decoder: WireDecoder = undefined;
             decoder.init(c, input);
@@ -69,7 +70,7 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 }
 /// The rows of a CSV document, as a slice or array of `Row`: a struct, read
 /// by the header's names, or a tuple or array, read by position. Fields are
-/// borrowed from `input` where no doubled quote is in them; `input` outlives
+/// borrowed from `input` where no doubled quote or escape is in them; `input` outlives
 /// the result, whose `deinit` releases only what it allocated.
 pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
     return parseWith(T, .borrowed, gpa, input, options);
@@ -128,7 +129,7 @@ pub fn WriteError(comptime T: type) type {
 /// A sink failure or a value refused may publish a prefix; write into a fixed or allocating
 /// writer first where nothing must reach the sink unless all of it does.
 pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) WriteError(@TypeOf(rows))!void {
-    aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
+    aegis.assert.invariant(options.dialect.valid(), valid_dialect);
     const Row = std.meta.Elem(@TypeOf(rows));
     const header = names(Row);
     var c = core.Context.init(options.gpa orelse std.mem.Allocator.failing, options.limits, .borrowed);
@@ -155,7 +156,7 @@ pub fn Writer(comptime T: type) type {
         broken: bool = false,
 
         pub fn init(output: *std.Io.Writer, options: WriteOptions) Self {
-            aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
+            aegis.assert.invariant(options.dialect.valid(), valid_dialect);
             return .{ .output = output, .options = options, .header_pending = options.dialect.header and names(T).len != 0 };
         }
         /// One row, and the header first if it has not been written.
@@ -191,8 +192,8 @@ pub fn Writer(comptime T: type) type {
 /// Rows of `T` read one at a time off a `*std.Io.Reader`, on JSON Lines' line
 /// framing: a row is a line, joined with the lines after it while a quoted
 /// field is open, and held to `max_row_bytes`. The header, when the dialect
-/// has one, is the first row and is read for the names; empty lines are
-/// passed over. A row is parsed on an arena kept for it alone, so a value
+/// has one, is the first row and is read for the names; empty lines, and the
+/// dialect's comments, are passed over. A row is parsed on an arena kept for it alone, so a value
 /// lives until the next `next` unless it is copied out.
 pub fn Reader(comptime T: type) type {
     return struct {
@@ -225,9 +226,11 @@ pub fn Reader(comptime T: type) type {
         header: std.heap.ArenaAllocator,
         names: []const core.Span = &.{},
         header_done: bool,
-        /// The last row refused as too long ended a line inside a quoted
-        /// field: the lines up to the field's end are the rest of that row.
+        /// The last row refused as too long goes on past the line refused:
+        /// the lines up to its quoted field's end are the rest of that row.
         refused_open: bool = false,
+        /// Whether the quotes of it passed so far leave that field open.
+        refused_odd: bool = false,
         rows: u64 = 0,
         /// A record there was no memory to parse, which the next call reads.
         held: ?Record = null,
@@ -236,7 +239,7 @@ pub fn Reader(comptime T: type) type {
         fault: struct { line: u64 = 0, err: ?core.DecodeError = null } = .{},
 
         pub fn init(gpa: std.mem.Allocator, input: *std.Io.Reader, options: Options) Self {
-            aegis.assert.invariant(options.parse.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
+            aegis.assert.invariant(options.parse.dialect.valid(), valid_dialect);
             return .{
                 .lines = .init(gpa, input, .{
                     .max_line_bytes = options.max_row_bytes,
@@ -248,6 +251,7 @@ pub fn Reader(comptime T: type) type {
                     .crlf = false,
                     .reject_control_bytes = false,
                     .oversized_count = options.parse.dialect.quote,
+                    .oversized_escape = options.parse.dialect.escape,
                 }),
                 .options = options,
                 .arena = .init(gpa),
@@ -272,36 +276,59 @@ pub fn Reader(comptime T: type) type {
             }
             while (true) {
                 const r = (try self.recordOrBlank()) orelse return null;
-                // An empty line is no row: its `\r` was all it held.
-                if (r.bytes.len != 0) return r;
+                // An empty line is no row, its `\r` all it held, nor is a comment.
+                if (fields.skipBlank(r.bytes, 0, self.options.parse.dialect) != r.bytes.len) return r;
             }
         }
         fn recordOrBlank(self: *Self) NextError!?Record {
             if (!try self.passRefused()) return null;
             return self.joined() catch |err| {
-                if (err == error.LineTooLong) self.refused_open = self.lines.oversizedCount() % 2 == 1;
+                if (err == error.LineTooLong) {
+                    // A comment is passed over however long it is.
+                    if (self.isComment(self.lines.oversizedFirst())) return .{ .bytes = "", .line = self.lines.number, .offset = self.lines.offset };
+                    self.refused_odd = false;
+                    self.refused_open = self.goesOn(self.lines.oversizedCount(), self.lines.oversizedEscaped());
+                }
                 return err;
             };
+        }
+        /// Whether a record that begins with `first` is a comment.
+        fn isComment(self: *const Self, first: ?u8) bool {
+            const comment = self.options.parse.dialect.comment orelse return false;
+            return first == comment;
+        }
+        /// Whether the row refused goes on past a line of it with so many
+        /// quotes, and an escape at its end or not.
+        fn goesOn(self: *Self, quotes: u64, escaping: bool) bool {
+            if (quotes % 2 == 1) self.refused_odd = !self.refused_odd;
+            return self.refused_odd or escaping;
+        }
+        fn newQuotes(self: *const Self) fields.Quotes {
+            const d = self.options.parse.dialect;
+            return .{ .quote = d.quote, .escape = d.escape };
         }
         /// Passes over what is left of a row refused as too long, a line at a
         /// time to the quote that ends its field. False when the stream ends
         /// before one does.
         fn passRefused(self: *Self) NextError!bool {
             while (self.refused_open) {
-                const quotes: u64 = if (self.lines.next()) |line|
-                    std.mem.countScalar(u8, (line orelse return false).line, self.options.parse.dialect.quote)
-                else |err| switch (err) {
-                    error.LineTooLong => self.lines.oversizedCount(),
+                self.refused_open = if (self.lines.next()) |line| on: {
+                    var quotes = self.newQuotes();
+                    _ = quotes.open((line orelse return false).line);
+                    break :on self.goesOn(@intFromBool(quotes.odd), quotes.escaping);
+                } else |err| switch (err) {
+                    error.LineTooLong => self.goesOn(self.lines.oversizedCount(), self.lines.oversizedEscaped()),
                     else => return err,
                 };
-                if (quotes % 2 == 1) self.refused_open = false;
             }
             return true;
         }
         fn joined(self: *Self) NextError!?Record {
             const first = (try self.lines.next()) orelse return null;
             var bytes = first.line;
-            var quotes: fields.Quotes = .{ .quote = self.options.parse.dialect.quote };
+            // A comment is its line, whatever quotes are in it.
+            if (bytes.len != 0 and self.isComment(bytes[0])) return .{ .bytes = "", .line = first.number, .offset = first.offset };
+            var quotes = self.newQuotes();
             while (quotes.open(bytes)) {
                 switch (try self.lines.join(first.number, bytes)) {
                     .grown => |grown| bytes = grown,
@@ -312,7 +339,7 @@ pub fn Reader(comptime T: type) type {
                     .damaged => unreachable, // unreachable: control bytes are not refused here
                 }
             }
-            if (bytes.len > 0 and bytes[bytes.len - 1] == '\r') bytes = bytes[0 .. bytes.len - 1];
+            if (bytes.len > 0 and bytes[bytes.len - 1] == '\r' and !quotes.escaped) bytes = bytes[0 .. bytes.len - 1];
             return .{ .bytes = bytes, .line = first.number, .offset = first.offset };
         }
 

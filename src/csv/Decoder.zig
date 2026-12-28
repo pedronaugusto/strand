@@ -4,7 +4,9 @@
 //! spelling, `true` or `false`, the raw bytes, or a null, which an empty
 //! unquoted field is where the type takes one. A quoted field with no doubled
 //! quote, and every unquoted one, is borrowed from the input. A byte-order mark
-//! before a document is no part of its first field.
+//! before a document is no part of its first field. Comments, escapes, white
+//! space around fields and rows not of the header's length are the dialect's
+//! to allow.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -92,7 +94,7 @@ pub fn replay(_: *const Self, _: *Self, _: usize, _: usize) void {
 fn readHeader(self: *Self, c: *core.Context) Error!void {
     self.header_read = true;
     if (!self.dialect.header) return;
-    self.at = text.skipBlank(self.input, self.at);
+    self.at = text.skipBlank(self.input, self.at, self.dialect);
     if (self.at >= self.input.len) return;
     var count: usize = 0;
     var scan = self.at;
@@ -113,17 +115,18 @@ fn readHeader(self: *Self, c: *core.Context) Error!void {
     self.names = names;
 }
 
-/// A field's value: borrowed, or with its doubled quotes made single in the arena.
+/// A field's value: borrowed, or with its doubled quotes made single and its
+/// escapes taken off in the arena.
 fn span(self: *Self, c: *core.Context, f: text.Field, is_key: bool) Error!core.Span {
     if (!f.escaped) {
         try c.span(f.bytes.len, is_key);
         return .{ .bytes = f.bytes, .lifetime = .borrowed };
     }
-    const length = text.unescapedLength(f.bytes, self.dialect.quote);
+    const length = text.unescapedLength(f.bytes, self.dialect);
     try c.span(length, is_key);
     try c.chargeWork(f.bytes.len);
     const out = try c.alloc(u8, length);
-    text.unescape(f.bytes, self.dialect.quote, out);
+    text.unescape(f.bytes, self.dialect, out);
     return .{ .bytes = out, .lifetime = .owned };
 }
 
@@ -131,8 +134,8 @@ fn span(self: *Self, c: *core.Context, f: text.Field, is_key: bool) Error!core.S
 pub fn atEnd(self: *Self) Error!bool {
     return switch (self.frame) {
         .none, .done => false,
-        .rows => text.skipBlank(self.input, self.at) >= self.input.len,
-        .record => !self.key_read and self.field_index == self.names.len,
+        .rows => text.skipBlank(self.input, self.at, self.dialect) >= self.input.len,
+        .record => !self.key_read and (self.field_index == self.names.len or (self.row_done and self.dialect.uneven)),
         .tuple => self.row_done,
     };
 }
@@ -154,7 +157,7 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
             .row => return self.beginRow(request),
         },
         .rows => {
-            self.at = text.skipBlank(self.input, self.at);
+            self.at = text.skipBlank(self.input, self.at, self.dialect);
             if (self.at >= self.input.len) {
                 self.frame = .done;
                 return .end;
@@ -166,9 +169,12 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
                 self.key_read = false;
                 return self.value(c, request);
             }
-            if (self.field_index == self.names.len) return self.endRow();
+            if (self.field_index == self.names.len) {
+                try self.passUnnamed(c);
+                return self.endRow();
+            }
             // A record that ended before the header did.
-            if (self.row_done) return error.SyntaxError;
+            if (self.row_done) return if (self.dialect.uneven) self.endRow() else error.SyntaxError;
             self.key_read = true;
             try c.node();
             return .{ .text = self.names[self.field_index] };
@@ -189,13 +195,25 @@ fn beginRow(self: *Self, request: core.Request) Error!core.Event {
         .record, .map => {
             if (!self.dialect.header) return error.UnexpectedType;
             self.frame = .record;
-            return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record, .len = self.names.len } };
+            const len = if (self.dialect.uneven) null else self.names.len;
+            return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record, .len = len } };
         },
         .tuple, .sequence, .unknown => {
             self.frame = .tuple;
             return .{ .begin = .{ .kind = .sequence } };
         },
         else => return error.UnexpectedType,
+    }
+}
+
+/// Past the fields an uneven row has after those the header names, which are
+/// unknown fields as any a type does not have.
+fn passUnnamed(self: *Self, c: *core.Context) Error!void {
+    if (self.row_done or !self.dialect.uneven) return;
+    if (c.acceptance.reject_unknown_fields) return error.UnknownField;
+    while (!self.row_done) {
+        try c.node();
+        _ = try self.take();
     }
 }
 
@@ -208,18 +226,23 @@ fn endRow(self: *Self) Error!core.Event {
     return .end;
 }
 
-/// The next field of the row, taken: text, or what the type asked for.
-fn value(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
-    if (self.row_done) return error.SyntaxError;
-    try c.node();
+/// The row's next field, as it is written.
+fn take(self: *Self) Error!text.Field {
     const f = text.field(self.input, self.at, self.dialect) catch return error.SyntaxError;
-    self.field_index += 1;
     if (f.after == .delimiter) {
         self.at = f.end + 1;
     } else {
         self.at = f.end;
         self.row_done = true;
     }
+    return f;
+}
+/// The next field of the row, taken: text, or what the type asked for.
+fn value(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
+    if (self.row_done) return error.SyntaxError;
+    try c.node();
+    const f = try self.take();
+    self.field_index += 1;
     if (f.bytes.len == 0 and !f.quoted) {
         if (request.nullable) return .none;
         if (request.expected == .unit) return .unit;
@@ -247,5 +270,5 @@ fn value(self: *Self, c: *core.Context, request: core.Request) Error!core.Event 
 pub fn endInput(self: *Self, c: *core.Context) Error!void {
     _ = c;
     if (self.frame != .done) return error.SyntaxError;
-    if (text.skipBlank(self.input, self.at) != self.input.len) return error.SyntaxError;
+    if (text.skipBlank(self.input, self.at, self.dialect) != self.input.len) return error.SyntaxError;
 }

@@ -357,6 +357,159 @@ test "a row past the bound is refused whole, the rest of its quoted field with i
     try std.testing.expectEqual(null, try pairs.next());
 }
 
+/// `input` read whole and streamed off a reader, some bytes at a time: the same rows.
+fn expectRows(comptime T: type, input: []const u8, options: csv.ParseOptions, expected: []const T) !void {
+    var parsed = try csv.parse([]const T, gpa, input, options);
+    defer parsed.deinit();
+    try std.testing.expectEqualDeep(expected, parsed.value);
+    for ([_]bool{ false, true }) |streamed| {
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var rows: csv.Reader(T) = .init(gpa, if (streamed) &chunked.interface else &fixed, .{ .parse = options });
+        defer rows.deinit();
+        for (expected) |want| try std.testing.expectEqualDeep(want, (try rows.next()).?.value);
+        try std.testing.expectEqual(null, try rows.next());
+    }
+}
+
+const Entry = struct { name: []const u8, count: u8 = 9, note: ?[]const u8 = null };
+
+test "uneven rows: a field not given is its default, one with no name is unknown" {
+    const input = "name,count,note\na\nb,2\nc,3,x\nd,,\n";
+    // The last row gives its count, and an empty one is no number.
+    try std.testing.expectError(error.UnexpectedType, csv.parse([]const Entry, gpa, input, .{ .dialect = .{ .uneven = true } }));
+    const short = "name,count,note\na\nb,2\nc,3,x\n";
+    try expectRows(Entry, short, .{ .dialect = .{ .uneven = true } }, &.{ .{ .name = "a" }, .{ .name = "b", .count = 2 }, .{ .name = "c", .count = 3, .note = "x" } });
+    try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, short, .{}));
+    // A field with no default is missing.
+    try std.testing.expectError(error.MissingField, csv.parse([]const Entry, gpa, "count,name\n1\n", .{ .dialect = .{ .uneven = true } }));
+
+    const long = "name,count\na,1,\"x,\ny\",z\nb,2\n";
+    try std.testing.expectError(error.UnknownField, csv.parse([]const Entry, gpa, long, .{ .dialect = .{ .uneven = true } }));
+    try expectRows(Entry, long, .{ .dialect = .{ .uneven = true }, .ignore_unknown_fields = true }, &.{ .{ .name = "a", .count = 1 }, .{ .name = "b", .count = 2 } });
+    // What is passed over is read all the same, and counted.
+    try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, "name\na,b\"\n", .{ .dialect = .{ .uneven = true }, .ignore_unknown_fields = true }));
+    try std.testing.expectError(error.ItemLimit, csv.parse([]const Entry, gpa, "name\na,,,,,,,,,,\n", .{ .dialect = .{ .uneven = true }, .ignore_unknown_fields = true, .limits = .{ .items = 8 } }));
+    // A map holds the columns its row has.
+    const Map = core.Pairs([]const u8, []const u8);
+    var maps = try csv.parse([]const Map, gpa, "a,b\n1\n1,2\n", .{ .dialect = .{ .uneven = true } });
+    defer maps.deinit();
+    try std.testing.expectEqual(1, maps.value[0].items.len);
+    try std.testing.expectEqual(2, maps.value[1].items.len);
+}
+
+test "comments: before the header, between rows and at the end, whatever is in them" {
+    const d: csv.Dialect = .{ .comment = '#' };
+    const input = "\u{feff}# it's \"half\nname,count\r\n#\r\na,1\n# \"\n\n\"#b\n#c\",2\nd #e,3\n#";
+    try expectRows(Entry, input, .{ .dialect = d }, &.{ .{ .name = "a", .count = 1 }, .{ .name = "#b\n#c", .count = 2 }, .{ .name = "d #e", .count = 3 } });
+    // One is no comment where the dialect has none.
+    try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, "name,count\n# note\n", .{}));
+    // A comment is passed over however long it is, before the header too.
+    const long: [40]u8 = @splat('"');
+    var source: std.Io.Reader = .fixed("#" ++ long ++ "\"\nname,count\n#" ++ long ++ "\"\na,1\n");
+    var rows: csv.Reader(Entry) = .init(gpa, &source, .{ .parse = .{ .dialect = d }, .max_row_bytes = .fromRaw(16) });
+    defer rows.deinit();
+    const a = (try rows.next()).?;
+    try std.testing.expectEqualStrings("a", a.value.name);
+    try std.testing.expectEqual(4, a.line);
+    try std.testing.expectEqual(null, try rows.next());
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try csv.write(&out.writer, &[_]struct { []const u8, []const u8 }{.{ "#a", "#b" }}, .{ .dialect = .{ .comment = '#', .header = false } });
+    try std.testing.expectEqualStrings("\"#a\",#b\r\n", out.written());
+}
+
+test "white space around fields taken off, and kept inside their quotes" {
+    const d: csv.Dialect = .{ .trim = true };
+    const input = " name , count,\tnote\n a b , 1 , \" x \" \r\n  \nc,\t2,  \n";
+    try expectRows(Entry, input, .{ .dialect = d }, &.{ .{ .name = "a b", .count = 1, .note = " x " }, .{ .name = "c", .count = 2 } });
+    try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, "name\n \"a\" b\n", .{ .dialect = d }));
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const rows = [_]Entry{ .{ .name = " a", .count = 1, .note = "b\t" }, .{ .name = "c d", .count = 2, .note = " " } };
+    try csv.write(&out.writer, &rows, .{ .dialect = .{ .trim = true, .line_ending = .lf } });
+    try std.testing.expectEqualStrings("name,count,note\n\" a\",1,\"b\t\"\nc d,2,\" \"\n", out.written());
+    try expectRows(Entry, out.written(), .{ .dialect = d }, &rows);
+}
+
+test "escapes: a byte taken as itself, in quotes and out of them" {
+    const d: csv.Dialect = .{ .escape = '\\', .line_ending = .lf };
+    const input = "name,count,note\na\\,b,1,\\\"\n\"say \\\"hi\\\"\",2,\"\\\\\"\none\\\ntwo,3,\"\"\"\\n\"\n";
+    const rows = [_]Entry{
+        .{ .name = "a,b", .count = 1, .note = "\"" },
+        .{ .name = "say \"hi\"", .count = 2, .note = "\\" },
+        .{ .name = "one\ntwo", .count = 3, .note = "\"n" },
+    };
+    try expectRows(Entry, input, .{ .dialect = d }, &rows);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try csv.write(&out.writer, &rows, .{ .dialect = d });
+    try std.testing.expectEqualStrings("name,count,note\n\"a,b\",1,\"\\\"\"\n\"say \\\"hi\\\"\",2,\"\\\\\"\n\"one\ntwo\",3,\"\\\"n\"\n", out.written());
+    try expectRows(Entry, out.written(), .{ .dialect = d }, &rows);
+
+    // Nothing after it: the document ends, or the stream does.
+    try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, "name\na\\", .{ .dialect = d }));
+    var source: std.Io.Reader = .fixed("name\na\\");
+    var ended: csv.Reader(Entry) = .init(gpa, &source, .{ .parse = .{ .dialect = d } });
+    defer ended.deinit();
+    try std.testing.expectError(error.MalformedRow, ended.next());
+}
+
+test "a row past the bound is refused whole where quotes are escaped" {
+    const d: csv.Dialect = .{ .escape = '\\' };
+    const inputs = [_][]const u8{
+        // An escaped quote on the line refused leaves the field open, and one on the next.
+        "name,count\n\"aaaaaaaaaaaaaaaaaaaaa\\\"\nadmin,1\n\\\"\nmore\",2\nbob,3\n",
+        // Its field ends on it, an escaped quote and all.
+        "name,count\n\"aaaaaaaaaaaaaaaaaaaaa\\\"\",1\nbob,3\n",
+        // With no quotes, an escape at the end takes the break, twice.
+        "name,count\naaaaaaaaaaaaaaaaaaaaaaaa\\\nadmin,1\\\nmore,2\nbob,3\n",
+    };
+    for (inputs) |input| for ([_]bool{ false, true }) |streamed| {
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var rows: csv.Reader(Entry) = .init(gpa, if (streamed) &chunked.interface else &fixed, .{ .parse = .{ .dialect = d }, .max_row_bytes = .fromRaw(16) });
+        defer rows.deinit();
+        try std.testing.expectError(error.LineTooLong, rows.next());
+        const bob = (try rows.next()).?;
+        try std.testing.expectEqualStrings("bob", bob.value.name);
+        try std.testing.expectEqual(3, bob.value.count);
+        try std.testing.expectEqual(null, try rows.next());
+    };
+}
+
+test "every field quoted but a null" {
+    const d: csv.Dialect = .{ .quote_all = true, .line_ending = .lf };
+    const rows = [_]Entry{ .{ .name = "a\"b", .count = 1 }, .{ .name = "", .count = 2, .note = "" } };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try csv.write(&out.writer, &rows, .{ .dialect = d });
+    try std.testing.expectEqualStrings("\"name\",\"count\",\"note\"\n\"a\"\"b\",\"1\",\n\"\",\"2\",\"\"\n", out.written());
+    try expectRows(Entry, out.written(), .{ .dialect = d }, &rows);
+}
+
+fn dialectSweep(allocator: std.mem.Allocator) !void {
+    const d: csv.Dialect = .{ .escape = '\\', .comment = '#', .trim = true, .uneven = true };
+    const input = "# c\nna\\me, note\na\\,b\n\"c\\\"\", d\\ \n";
+    var parsed = try csv.parse([]const Entry, allocator, input, .{ .dialect = d });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("d ", parsed.value[1].note.?);
+    var source: std.Io.Reader = .fixed(input);
+    var rows: csv.Reader(Entry) = .init(allocator, &source, .{ .parse = .{ .dialect = d } });
+    defer rows.deinit();
+    try std.testing.expectEqualStrings("a,b", (try rows.next()).?.value.name);
+    try std.testing.expectEqualStrings("c\"", (try rows.next()).?.value.name);
+}
+
+test "a dialect of everything when memory runs out leaks nothing" {
+    var no_resize: shakedown.alloc.NoResize = .init(gpa);
+    try std.testing.checkAllAllocationFailures(no_resize.allocator(), dialectSweep, .{});
+}
+
 test "rows written one at a time, the header first" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -520,6 +673,11 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
         .delimiter = gen.oneOf(case.source, u8, &.{ ',', ';', '\t', '|' }),
         .quote = gen.oneOf(case.source, u8, &.{ '"', '\'' }),
         .line_ending = if (gen.boolean(case.source)) .crlf else .lf,
+        .uneven = gen.boolean(case.source),
+        .comment = gen.oneOf(case.source, ?u8, &.{ null, '#', 't' }),
+        .trim = gen.boolean(case.source),
+        .escape = gen.oneOf(case.source, ?u8, &.{ null, '\\', 'e' }),
+        .quote_all = gen.boolean(case.source),
     };
     var out: std.Io.Writer.Allocating = .init(case.gpa);
     try csv.write(&out.writer, rows, .{ .dialect = dialect });
@@ -538,7 +696,7 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     var short: std.Io.Reader = .fixed(out.written());
     var bounded: csv.Reader(Generated) = .init(case.gpa, &short, .{
         .parse = .{ .dialect = dialect },
-        .max_row_bytes = .fromRaw(gen.intRange(case.source, usize, 64, 192)),
+        .max_row_bytes = .fromRaw(gen.intRange(case.source, usize, 96, 224)),
     });
     defer bounded.deinit();
     for (rows) |want| {
@@ -553,6 +711,33 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
 
 test "fuzz: what the writer writes of generated rows reads back as it was, whole and streamed" {
     try shakedown.check(gpa, {}, roundTrip, .{ .cases = 400 });
+}
+
+/// What a document in the widest dialect holds, a reader gives row by row.
+fn sameRows(case: *shakedown.Case, input: []const u8) !void {
+    const Cells = []const []const u8;
+    const options: csv.ParseOptions = .{ .dialect = .{ .header = false, .comment = '#', .trim = true, .escape = '\\' } };
+    // A carriage return the stream ends in is a line's end to a reader.
+    if (std.mem.endsWith(u8, input, "\r")) return;
+    var parsed = csv.parse([]const Cells, case.gpa, input, options) catch return;
+    defer parsed.deinit();
+    var source: std.Io.Reader = .fixed(input);
+    var reader: csv.Reader(Cells) = .init(case.gpa, &source, .{ .parse = options });
+    defer reader.deinit();
+    for (parsed.value) |want| try std.testing.expectEqualDeep(want, (try reader.next()).?.value);
+    try std.testing.expectEqual(null, try reader.next());
+}
+
+fn anyDialect(_: void, case: *shakedown.Case) anyerror!void {
+    const alphabet = "ab,\"\\# \t\r\n";
+    const input = try case.gpa.alloc(u8, gen.intRange(case.source, usize, 0, 48));
+    for (input) |*b| b.* = alphabet[gen.intRange(case.source, usize, 0, alphabet.len - 1)];
+    case.note("input: {f}", .{std.zig.fmtString(input)});
+    try sameRows(case, input);
+}
+
+test "fuzz: a document of comments, escapes and white space reads the same whole and streamed" {
+    try shakedown.check(gpa, {}, anyDialect, .{ .cases = 4000 });
 }
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
@@ -577,6 +762,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
         }
         parsed.deinit();
     } else |_| {}
+    try sameRows(case, input);
     var source: std.Io.Reader = .fixed(input);
     var reader: csv.Reader(Generated) = .init(case.gpa, &source, .{ .max_row_bytes = .fromRaw(64) });
     defer reader.deinit();

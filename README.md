@@ -584,7 +584,8 @@ row at a time, and the limits, ownership and field policy of the other formats. 
 document is a slice of rows: a struct, read by the header's names in whatever order
 the columns stand, or a tuple or an array, read by position where there is no header.
 A `Dialect` names the delimiter, the quote, whether there is a header and the line
-ending written; CRLF and LF both end a record read. A field holding the delimiter, the
+ending written, and what else a file has that the RFC does not, as below; CRLF and LF both
+end a record read. A field holding the delimiter, the
 quote or a line break is quoted, its quotes doubled; a quote anywhere else, a field
 count that is not the header's, and a lone carriage return are refused. Every field
 is text until the type asks for a number (in JSON's spelling), a boolean, a name or
@@ -626,6 +627,30 @@ while (try rows.next()) |row| {
 }
 ```
 <!-- END GENERATED -->
+
+Files that RFC 4180 does not describe are read by a dialect that does:
+
+```zig
+const table =
+    "# exported 2026-12-28\n" ++
+    "station , celsius , note\n" ++
+    "Lisbon  , 21.5    , \"calm, \\\"dry\\\"\"\n" ++
+    "Oslo\n";
+const Station = struct { station: []const u8, celsius: ?f64 = null, note: []const u8 = "" };
+var stations = try strand.csv.parse([]const Station, gpa, table, .{
+    .dialect = .{ .comment = '#', .trim = true, .escape = '\\', .uneven = true },
+});
+defer stations.deinit();
+// Lisbon, 21.5, `calm, "dry"`; Oslo with its defaults
+```
+
+`comment` makes a line that begins with it none, `trim` takes the spaces and tabs around a
+field off (what is in quotes is kept), and `escape` is a byte that takes the one after it as
+itself, so `\n` is an n. `uneven` lets a row end before the header does, its missing fields
+their defaults, or go on past it, which is an unknown field and so refused unless
+`ignore_unknown_fields` is set. `quote_all` quotes every field written but a null. A dialect
+is written as it is read: a field that would begin a comment or lose its white space is
+quoted, and a quote is escaped where there is an escape. `Reader` and `Writer` take them all.
 
 ## CBOR
 

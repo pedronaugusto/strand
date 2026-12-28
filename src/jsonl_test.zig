@@ -1888,6 +1888,34 @@ test "a line refused as too long says how many of a named byte it held" {
     };
 }
 
+test "a line refused as too long says what an escape took, what it began with and whether it ended in one" {
+    // Two of the four quotes are escaped, and the escape at the end is not.
+    const long = "#\"\\\"" ++ @as([40]u8, @splat('y')) ++ "\\\\\"\\\"\\";
+    for ([_]bool{ false, true }) |streamed| for ([_]bool{ false, true }) |separated| {
+        const input: []const u8 = if (separated) "\x1e" ++ long ++ "\n\x1e" ++ @as([20]u8, @splat('z')) ++ "\n" else long ++ "\n" ++ @as([20]u8, @splat('z')) ++ "\n";
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var fixed: std.Io.Reader = .fixed(input);
+        var lines: jsonl.LineReader = .init(testing.allocator, if (streamed) &chunked.interface else &fixed, .{
+            .record_separator = separated,
+            .max_line_bytes = .fromRaw(16),
+            .oversized_count = '"',
+            .oversized_escape = '\\',
+        });
+        defer lines.deinit();
+        try testing.expectEqual(@as(?u8, null), lines.oversizedFirst());
+        try testing.expectError(error.LineTooLong, lines.next());
+        try testing.expectEqual(@as(u64, 2), lines.oversizedCount());
+        try testing.expectEqual(@as(?u8, '#'), lines.oversizedFirst());
+        try testing.expect(lines.oversizedEscaped());
+        // Each line is told of on its own.
+        try testing.expectError(error.LineTooLong, lines.next());
+        try testing.expectEqual(@as(u64, 0), lines.oversizedCount());
+        try testing.expectEqual(@as(?u8, 'z'), lines.oversizedFirst());
+        try testing.expect(!lines.oversizedEscaped());
+    };
+}
+
 test "a torn prefix does not count against a separated record's bound" {
     var input: std.Io.Writer.Allocating = .init(testing.allocator);
     defer input.deinit();

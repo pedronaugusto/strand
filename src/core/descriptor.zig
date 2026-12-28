@@ -101,6 +101,9 @@ pub const Field = struct {
     skip_encode: bool = false,
     skip_decode: bool = false,
     max_len: usize = std.math.maxInt(usize),
+    /// The field has no key: a record's members stand among its parent's, and
+    /// a map keyed by `[]const u8` keeps the members no field names.
+    flatten: bool = false,
 
     /// The policy of the field's value, without its key or its record's part.
     pub fn value(comptime f: Field) Value {
@@ -201,17 +204,152 @@ pub fn field(comptime T: type, comptime name: []const u8) Field {
     }
     return f;
 }
-/// The names a struct's fields are written under, in order, leaving out a
+/// The names a struct's members are written under, in order, leaving out a
 /// field that is never written (`skip_encode`).
 pub fn wireNames(comptime T: type) []const []const u8 {
     comptime {
         var names: []const []const u8 = &.{};
-        for (@typeInfo(T).@"struct".field_names) |name| {
-            const f = field(T, name);
+        for (Members(T).list) |m| {
+            const f = m.policy();
             if (!f.skip_encode) names = names ++ .{f.name};
         }
         return names;
     }
+}
+
+/// A member of a record: a field of its own, or of a record flattened into it.
+pub const Member = struct {
+    /// The record that declares the field, and the field's name there.
+    Owner: type,
+    name: []const u8,
+    /// The flattened fields that lead to `Owner`, outermost first.
+    through: []const []const u8 = &.{},
+    /// Whether it is a comptime field.
+    constant: bool = false,
+
+    pub fn policy(comptime m: Member) Field {
+        return field(m.Owner, m.name);
+    }
+    pub fn Type(comptime m: Member) type {
+        return @FieldType(m.Owner, m.name);
+    }
+    /// The record that declares the field, inside `record`, a pointer to the
+    /// one it is a member of.
+    pub inline fn owner(comptime m: Member, record: anytype) *m.Owner {
+        return inside(m.Owner, m.through, record);
+    }
+    /// The same of a record held by value.
+    pub inline fn held(comptime m: Member, record: anytype) m.Owner {
+        return part(m.Owner, m.through, record);
+    }
+    /// The member's default in a record of `T`: what the outermost field on
+    /// the way to it that has a default holds for it, or its own.
+    pub fn literal(comptime m: Member, comptime T: type) ?m.Type() {
+        return if (m.outer(T)) |value| value else default(m.Owner, m.name);
+    }
+    /// That of a flattened field on the way alone.
+    pub fn outer(comptime m: Member, comptime T: type) ?m.Type() {
+        if (m.through.len == 0) return null;
+        if (default(T, m.through[0])) |value| return @field(part(m.Owner, m.through[1..], value), m.name);
+        const rest: Member = .{ .Owner = m.Owner, .name = m.name, .through = m.through[1..] };
+        return rest.outer(@FieldType(T, m.through[0]));
+    }
+};
+inline fn inside(comptime Owner: type, comptime through: []const []const u8, record: anytype) *Owner {
+    if (comptime through.len == 0) return record;
+    return inside(Owner, through[1..], &@field(record.*, through[0]));
+}
+inline fn part(comptime Owner: type, comptime through: []const []const u8, record: anytype) Owner {
+    if (comptime through.len == 0) return record;
+    return part(Owner, through[1..], @field(record, through[0]));
+}
+
+/// The members of a record of `T`, resolved when compiled: the fields of `T` in
+/// order, and in the place of one that is flattened the members it brings.
+pub fn Members(comptime T: type) type {
+    @setEvalBranchQuota(1_000_000);
+    const i = @typeInfo(T).@"struct";
+    var n = 0;
+    var inner = 0;
+    for (i.field_names, i.field_types) |name, F| {
+        if (!field(T, name).flatten) {
+            n += 1;
+            continue;
+        }
+        inner += 1;
+        if (keeps(F)) continue;
+        n += Members(F).list.len;
+        inner += Members(F).flattened.len;
+    }
+    var fields: [n]Member = undefined;
+    var brought: [inner]Member = undefined;
+    var k = 0;
+    var b = 0;
+    for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| {
+        const own: Member = .{ .Owner = T, .name = name, .constant = attrs.@"comptime" };
+        if (!field(T, name).flatten) {
+            fields[k] = own;
+            k += 1;
+            continue;
+        }
+        if (!keeps(F)) {
+            for (Members(F).list) |m| {
+                fields[k] = under(name, m);
+                k += 1;
+            }
+            for (Members(F).flattened) |m| {
+                brought[b] = under(name, m);
+                b += 1;
+            }
+        }
+        brought[b] = own;
+        b += 1;
+    }
+    const frozen_fields = fields;
+    const frozen_brought = brought;
+    var kept: ?Member = null;
+    for (brought) |m| if (keeps(m.Type())) {
+        kept = m;
+    };
+    const frozen_kept = kept;
+    return struct {
+        pub const list: []const Member = &frozen_fields;
+        /// The flattened fields, each after those inside it.
+        pub const flattened: []const Member = &frozen_brought;
+        /// The one of them that keeps the members no field names.
+        pub const keeper: ?Member = frozen_kept;
+    };
+}
+fn under(comptime name: []const u8, comptime m: Member) Member {
+    return .{ .Owner = m.Owner, .name = m.name, .through = &[_][]const u8{name} ++ m.through, .constant = m.constant };
+}
+/// Whether a flattened `F` keeps members: a map, the core's or one of std's,
+/// whose keys are `[]const u8`.
+fn keeps(comptime F: type) bool {
+    if (containers.map(F)) |m| return m.Key == []const u8;
+    return has(F, "StrandKey") and @hasField(F, "items") and F.StrandKey == []const u8;
+}
+/// The type of the values a flattened map keeps.
+pub fn Kept(comptime F: type) type {
+    if (containers.map(F)) |m| return m.Value;
+    return @FieldType(@typeInfo(@FieldType(F, "items")).pointer.child, "value");
+}
+/// Why a field of `T` cannot be flattened into it, or null.
+fn flattenIssue(comptime T: type, comptime name: []const u8, comptime F: type, comptime attrs: std.lang.Type.Struct.FieldAttributes) ?[]const u8 {
+    const i = @typeInfo(T).@"struct";
+    if (i.is_tuple) return "a tuple's fields have no keys to flatten";
+    if (i.layout == .@"packed" or attrs.@"align" != null) return "a flattened field is read in place, which a packed record's and an aligned one are not";
+    if (attrs.@"comptime") return "a comptime field is a constant, which is not flattened";
+    const map = keeps(F);
+    const allowed: []const []const u8 = if (map) &.{ "flatten", "description", "default", "validate", "as", "max_len" } else &.{ "flatten", "description", "default", "validate" };
+    const declared = fieldOptions(T, name);
+    for (@typeInfo(@TypeOf(declared)).@"struct".field_names) |option| {
+        if (!listed(allowed, option)) return "`" ++ option ++ "` says nothing of a flattened field, which has no key and is read a member at a time";
+    }
+    if (@hasField(@TypeOf(declared), "default") and @typeInfo(@TypeOf(declared.default)) == .@"fn") return "a flattened field's default is a literal, so that each of its members has its own";
+    if (map) return null;
+    const plain = @typeInfo(F) == .@"struct" and !@typeInfo(F).@"struct".is_tuple and !has(F, "strandSerialize") and !has(F, "strandDeserialize") and !spelled(F, .normal) and scalars.kind(F) == null and containers.map(F) == null;
+    return if (plain) null else "only a record read by its fields is flattened, or a map whose keys are `[]const u8`: whether anything else is there would be guessed";
 }
 pub fn default(comptime T: type, comptime name: []const u8) ?@FieldType(T, name) {
     const opt = options(T);
@@ -338,9 +476,10 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         .vector => |i| inspect(i.child, fmt, next, path, within(i.child, as)),
         .@"struct" => |i| aggregate: {
             var result: Description = .{};
-            for (i.field_names, i.field_types) |name, F| {
+            for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| {
                 const f = field(T, name);
                 const declared = fieldOptions(T, name);
+                if (f.flatten) if (flattenIssue(T, name, F, attrs)) |why| break :aggregate rejected(path ++ "." ++ name, why);
                 if (@hasField(@TypeOf(declared), "codec") and containsResource(F, &.{})) break :aggregate rejected(path ++ "." ++ name, "field codec result cannot retain a resource");
                 if (f.omit == .null_value and @typeInfo(F) != .optional) break :aggregate rejected(path ++ "." ++ name, "omit.null_value requires an optional");
                 if (f.omit == .default_value and default(T, name) == null) break :aggregate rejected(path ++ "." ++ name, "omit.default_value requires a literal default");
@@ -351,6 +490,11 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
                 if (f.skip_decode and !hasDefault(T, name)) break :aggregate rejected(path ++ "." ++ name, "skip_decode requires a default");
                 if ((f.skip_encode or f.omit != .never or @hasField(@TypeOf(declared), "omit_if")) and !hasDefault(T, name)) result = merge(result, .{ .support = .conditional, .path = path ++ "." ++ name, .reason = "omitted required field prevents lossless round trip" });
             }
+            var keepers = 0;
+            for (Members(T).flattened) |m| if (keeps(m.Type())) {
+                keepers += 1;
+            };
+            if (keepers > 1) break :aggregate rejected(path, "two flattened maps would each keep the members no field names");
             break :aggregate result;
         },
         .@"union" => |i| aggregate: {
@@ -510,24 +654,26 @@ fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptim
                 for (i.field_types) |F| checkOptions(F, ownership, next);
                 return;
             }
-            for (i.field_names, i.field_types) |name, F| {
-                const f = field(T, name);
+            const members = Members(T).list;
+            for (members, 0..) |m, at| {
+                const name = m.name;
+                const f = m.policy();
                 if (ownership == .owned and f.borrow == .require) @compileError("owned decoding conflicts with borrow.require at " ++ name);
                 for (f.aliases, 0..) |a, ai| {
                     if (std.mem.eql(u8, a, f.name)) @compileError("wire name collision at " ++ name);
                     for (f.aliases[0..ai]) |b| if (std.mem.eql(u8, a, b)) @compileError("repeated alias at " ++ name);
                 }
-                for (i.field_names) |other| {
-                    if (std.mem.eql(u8, name, other)) continue;
-                    const o = field(T, other);
+                for (members, 0..) |other, k| {
+                    if (k == at) continue;
+                    const o = other.policy();
                     if (std.mem.eql(u8, f.name, o.name)) @compileError("wire name collision at " ++ name);
                     for (f.aliases) |a| {
                         if (std.mem.eql(u8, a, o.name)) @compileError("wire alias collision at " ++ name);
                         for (o.aliases) |b| if (std.mem.eql(u8, a, b)) @compileError("wire alias collision at " ++ name);
                     }
                 }
-                checkOptions(F, ownership, next);
             }
+            for (i.field_types) |F| checkOptions(F, ownership, next);
         },
         inline .@"union", .@"enum" => |i| {
             const opt = options(T);
@@ -552,8 +698,8 @@ fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptim
             if (@typeInfo(T) == .@"union") for (i.field_types, i.field_names) |F, name| {
                 if (@hasField(@TypeOf(opt), "tag") and !@hasField(@TypeOf(opt), "content") and F != void) {
                     if (@typeInfo(F) != .@"struct" or @typeInfo(F).@"struct".is_tuple or spelled(F, .normal)) @compileError("internal tag requires record or void payload");
-                    for (@typeInfo(F).@"struct".field_names) |payload_name| {
-                        const f = field(F, payload_name);
+                    for (Members(F).list) |m| {
+                        const f = m.policy();
                         if (std.mem.eql(u8, f.name, opt.tag)) @compileError("tag collides with payload field");
                         for (f.aliases) |alias| if (std.mem.eql(u8, alias, opt.tag)) @compileError("tag collides with payload alias");
                     }

@@ -181,7 +181,7 @@ const Gen = struct {
     fn tuple(comptime g: Gen, comptime T: type, comptime path: []const u8) []const u8 {
         const i = @typeInfo(T).@"struct";
         var items: []const u8 = "";
-        for (i.field_types, i.field_attrs, 0..) |F, attrs, k| items = items ++ (if (k == 0) "" else ",") ++ (constant(F, attrs) orelse g.schema(F, .{}, std.fmt.comptimePrint("{s}[{d}]", .{ path, k })));
+        for (i.field_types, i.field_attrs, 0..) |F, attrs, k| items = items ++ (if (k == 0) "" else ",") ++ (constant(F, if (attrs.@"comptime") attrs.defaultValue(F) else null) orelse g.schema(F, .{}, std.fmt.comptimePrint("{s}[{d}]", .{ path, k })));
         return std.fmt.comptimePrint("{{\"type\":\"array\",\"prefixItems\":[{s}],\"items\":false,\"minItems\":{d},\"maxItems\":{d}}}", .{ items, i.field_types.len, i.field_types.len });
     }
 
@@ -194,7 +194,15 @@ const Gen = struct {
         out = out ++ ",\"properties\":{" ++ props.members ++ "}";
         if (props.required.len != 0) out = out ++ ",\"required\":[" ++ props.required ++ "]";
         if (props.any_of.len != 0) out = out ++ ",\"allOf\":[" ++ props.any_of ++ "]";
-        return out ++ g.others(T) ++ "}";
+        return out ++ g.beside(T, path) ++ "}";
+    }
+
+    /// What an object of a record `T` says of members no field names: what the
+    /// map that keeps them holds, where one does, and otherwise `others`.
+    fn beside(comptime g: Gen, comptime T: type, comptime path: []const u8) []const u8 {
+        const m = descriptor.Members(T).keeper orelse return g.others(T);
+        const V = descriptor.Kept(m.Type());
+        return ",\"additionalProperties\":" ++ g.schema(V, descriptor.item(m.policy().value(), V), path ++ "." ++ m.name ++ "{}");
     }
 
     /// What an object of `T` says of members it does not name: nothing where
@@ -219,20 +227,21 @@ const Gen = struct {
     /// internal tag's), and comptime fields unless `constants`.
     fn properties(comptime g: Gen, comptime T: type, comptime path: []const u8, comptime except: []const []const u8, comptime constants: bool) Properties {
         var p: Properties = .{};
-        const i = @typeInfo(T).@"struct";
-        for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| {
-            if (attrs.@"comptime" and !constants) continue;
-            const f = descriptor.field(T, name);
+        for (descriptor.Members(T).list) |m| {
+            if (m.constant and !constants) continue;
+            const name = m.name;
+            const F = m.Type();
+            const f = m.policy();
             if (g.options.direction == .encode and f.skip_encode) continue;
             if (contains(except, f.name)) continue;
-            const declared = descriptor.fieldOptions(T, name);
+            const declared = descriptor.fieldOptions(m.Owner, name);
             // One passed over when it is read may be anything, but a constant, which is always
             // compared. A codec's spelling and a constant are narrower than a range of the field's own type.
-            var s: []const u8 = if (g.options.direction == .decode and f.skip_decode and !attrs.@"comptime")
+            var s: []const u8 = if (g.options.direction == .decode and f.skip_decode and !m.constant)
                 "true"
             else if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))
-            else if (constant(F, attrs)) |one|
+            else if (constant(F, if (m.constant) descriptor.default(m.Owner, name) else null)) |one|
                 one
             else if (@hasField(@TypeOf(declared), "range"))
                 numberIn(F, declared.range)
@@ -241,7 +250,7 @@ const Gen = struct {
             if (@hasField(@TypeOf(declared), "description")) s = described(s, declared.description);
             const spellings: []const []const u8 = if (g.options.direction == .decode) &[_][]const u8{f.name} ++ f.aliases else &.{f.name};
             for (spellings) |n| p.members = p.members ++ (if (p.members.len == 0) "" else ",") ++ string(n) ++ ":" ++ s;
-            if (g.required(T, name, F, f)) {
+            if (g.required(T, m)) {
                 if (spellings.len == 1) {
                     p.required = p.required ++ (if (p.required.len == 0) "" else ",") ++ string(f.name);
                 } else {
@@ -256,11 +265,11 @@ const Gen = struct {
 
     /// Whether a field must be there: read, when it has no default; written,
     /// when it is written whatever its value.
-    fn required(comptime g: Gen, comptime T: type, comptime name: []const u8, comptime F: type, comptime f: descriptor.Field) bool {
-        if (g.options.direction == .decode) return !descriptor.hasDefault(T, name);
-        if (f.omit != .never or @hasField(@TypeOf(descriptor.fieldOptions(T, name)), "omit_if")) return false;
+    fn required(comptime g: Gen, comptime T: type, comptime m: descriptor.Member) bool {
+        if (g.options.direction == .decode) return m.outer(T) == null and !descriptor.hasDefault(m.Owner, m.name);
+        if (m.policy().omit != .never or @hasField(@TypeOf(descriptor.fieldOptions(m.Owner, m.name)), "omit_if")) return false;
         // `WriteOptions.nulls = .omit` leaves a null out of any record.
-        return @typeInfo(F) != .optional;
+        return @typeInfo(m.Type()) != .optional;
     }
 
     /// The arm of `T` that a tag no other arm has is read as, whatever comes
@@ -305,7 +314,7 @@ const Gen = struct {
                 const p = g.properties(F, here, &.{opt.tag}, g.options.direction == .decode);
                 var out: []const u8 = "{\"type\":\"object\",\"properties\":{" ++ string(opt.tag) ++ ":" ++ tag ++ (if (p.members.len == 0) "" else ",") ++ p.members ++ "},\"required\":[" ++ string(opt.tag) ++ (if (p.required.len == 0) "" else ",") ++ p.required ++ "]";
                 if (p.any_of.len != 0) out = out ++ ",\"allOf\":[" ++ p.any_of ++ "]";
-                break :internal out ++ g.others(F) ++ "}";
+                break :internal out ++ g.beside(F, here) ++ "}";
             } else external: {
                 var out: []const u8 = "";
                 for (spellings) |n| out = out ++ (if (out.len == 0) "" else ",") ++ "{\"type\":\"object\",\"properties\":{" ++ string(n) ++ ":" ++ g.schema(F, .{}, here) ++ "},\"required\":[" ++ string(n) ++ "],\"additionalProperties\":false}";
@@ -319,12 +328,12 @@ const Gen = struct {
     }
 };
 
-/// The schema of a comptime field, whose value is part of its type: that value
+/// The schema of a comptime field, whose value `only` is part of its type: that value
 /// alone, where it is one a word, a number or a string spells; null for the
 /// type's own schema.
-fn constant(comptime F: type, comptime attrs: std.lang.Type.Struct.FieldAttributes) ?[]const u8 {
-    if (!attrs.@"comptime" or descriptor.has(F, "strand_json_schema") or descriptor.has(F, "strandSerialize")) return null;
-    const value = attrs.defaultValue(F).?; // a comptime field has its value as its default
+fn constant(comptime F: type, comptime only: ?F) ?[]const u8 {
+    if (descriptor.has(F, "strand_json_schema") or descriptor.has(F, "strandSerialize")) return null;
+    const value = only orelse return null;
     const spelled: []const u8 = switch (@typeInfo(F)) {
         .bool => if (value) "true" else "false",
         .int, .comptime_int, .comptime_float => std.fmt.comptimePrint("{d}", .{value}),

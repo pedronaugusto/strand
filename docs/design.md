@@ -507,9 +507,10 @@ its value goes, and a record without it has the list it always had; the one read
 works on the list, so duplicates, casing, aliases, merging and defaults are what they are
 without it. The record that is read or written decides what is done with unknown and repeated
 members, not the one flattened into it. A flattened record's own default gives the members that are
-not there. A kept member's name is always copied. Writing refuses a kept name that a field
-has, or one kept twice. An optional or a union cannot be flattened: whether it is there would
-have to be guessed from its members. CSV reads kept columns and writes none, since a row's
+not there. A kept member's name is always copied. A record that keeps members is written as a
+map, since its names are not all known when it is compiled: a name kept twice is refused
+where a map's is, and one that a field has is refused in every format. An optional or a
+union cannot be flattened: whether it is there would have to be guessed from its members. CSV reads kept columns and writes none, since a row's
 columns are its type's.
 
 `.untagged = true` on a union reads the value over again for each arm (`Backend.replay`, as a

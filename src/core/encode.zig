@@ -182,29 +182,87 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
 }
 /// A struct's members, a record's keyed and a tuple's in order.
 fn emitStruct(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(T, @TypeOf(out.*))!void {
-    const i = @typeInfo(T).@"struct";
-    var count: usize = 0;
+    const Backend = @TypeOf(out.*);
     // A comptime field is part of the value as any other is: an
     // anonymous literal's constants are written as its members.
-    inline for (i.field_names) |name| {
-        if (!(try omit(@TypeOf(out.*), T, name, value, c))) count += 1;
-    }
-    if (comptime separatesContent(@TypeOf(out.*))) out.holdsContent(try recordContent(@TypeOf(out.*), T, value, c));
-    try begin(out, c, if (i.is_tuple) .tuple else .record, @typeName(T), count);
+    const count = try memberCount(Backend, T, value, true, c);
+    if (comptime separatesContent(Backend)) out.holdsContent(try recordContent(Backend, T, value, c));
+    try begin(out, c, if (@typeInfo(T).@"struct".is_tuple) .tuple else comptime recordKind(T), @typeName(T), count);
     defer c.leave();
-    inline for (i.field_names) |name| {
-        const f = comptime descriptor.field(T, name);
-        if (!(try omit(@TypeOf(out.*), T, name, value, c))) {
-            if (!i.is_tuple) {
-                try c.node();
-                try c.span(f.name.len, true);
-                try c.chargeWork(f.name.len);
-                try keyed(f.name, out, c);
-            }
-            try emitField(T, name, value, out, c, active);
+    try emitMembers(T, value, true, &.{}, out, c, active);
+    try out.end(c);
+}
+/// How a record of `T` begins: as a map where some of its names are not known
+/// when it is compiled, so that a format takes its keys as it takes a map's.
+fn recordKind(comptime T: type) model.Kind {
+    return if (descriptor.Members(T).keeper == null) .record else .map;
+}
+/// How many members of a record are written, those it keeps among them;
+/// `constants`: its comptime fields too.
+fn memberCount(comptime Out: type, comptime T: type, value: T, comptime constants: bool, c: *ctx.Context) ctx.EncodeError!usize {
+    const members = comptime descriptor.Members(T);
+    var n: usize = 0;
+    inline for (members.list) |m| {
+        if (m.constant and !constants) continue;
+        if (!try omit(Out, m.Owner, m.name, m.held(value), c)) n += 1;
+    }
+    if (comptime members.keeper) |m| {
+        if (comptime @hasDecl(Out, "columns") and Out.columns) @compileError(@typeName(T) ++ "." ++ m.name ++ ": this format's columns are the row type's fields, so what a flattened map keeps has none to be written in");
+        const kept = @field(m.held(value), m.name);
+        const len: usize = if (comptime containers.map(m.Type()) != null) kept.count() else kept.items.len;
+        if (len > (comptime m.policy()).max_len) return error.LengthLimit;
+        n += len;
+    }
+    return n;
+}
+/// A record's members, or a tuple's items: what `memberCount` counted. `taken`
+/// are names the record has beside its fields', a union's tag.
+fn emitMembers(comptime T: type, value: T, comptime constants: bool, comptime taken: []const []const u8, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(T, @TypeOf(out.*))!void {
+    const members = comptime descriptor.Members(T);
+    inline for (members.flattened) |m| try descriptor.validate(m.Owner, m.name, @field(m.held(value), m.name));
+    inline for (members.list) |m| {
+        if (m.constant and !constants) continue;
+        const owner = m.held(value);
+        if (!try omit(@TypeOf(out.*), m.Owner, m.name, owner, c)) {
+            if (!@typeInfo(T).@"struct".is_tuple) try memberName(T, (comptime m.policy()).name, out, c);
+            try emitField(m.Owner, m.name, owner, out, c, active);
         }
     }
-    try out.end(c);
+    if (comptime members.keeper == null) return;
+    const m = comptime members.keeper.?;
+    const kept = @field(m.held(value), m.name);
+    const each = comptime descriptor.item(m.policy().value(), descriptor.Kept(m.Type()));
+    if (comptime containers.map(m.Type()) != null) {
+        var entries = kept.iterator();
+        while (entries.next()) |entry| {
+            try unnamed(T, taken, entry.key_ptr.*, c);
+            try emitKey(entry.key_ptr.*, out, c, active);
+            try emit(each, entry.value_ptr.*, out, c, active);
+        }
+    } else for (kept.items) |entry| {
+        try unnamed(T, taken, entry.key, c);
+        try emitKey(entry.key, out, c, active);
+        try emit(each, entry.value, out, c, active);
+    }
+}
+/// A member's key, whose name the type knows when it is compiled.
+fn memberName(comptime T: type, comptime name: []const u8, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
+    if (comptime recordKind(T) == .map) return textKey(name, out, c);
+    try c.node();
+    try c.span(name.len, true);
+    try c.chargeWork(name.len);
+    try keyed(name, out, c);
+}
+/// Refuses a kept member whose name a field of its record has, written or not:
+/// read back it would be the field's.
+fn unnamed(comptime T: type, comptime taken: []const []const u8, name: []const u8, c: *ctx.Context) error{ WorkLimit, DuplicateField }!void {
+    try c.chargeWork(name.len + 1);
+    inline for (taken) |other| if (std.mem.eql(u8, name, other)) return error.DuplicateField;
+    inline for (comptime descriptor.Members(T).list) |m| {
+        const f = comptime m.policy();
+        if (std.mem.eql(u8, name, f.name)) return error.DuplicateField;
+        inline for (f.aliases) |alias| if (std.mem.eql(u8, name, alias)) return error.DuplicateField;
+    }
 }
 /// A field's name, which the type knows when it is compiled: a format that
 /// can spell it then takes it as a constant.
@@ -221,10 +279,14 @@ fn separatesContent(comptime Out: type) bool {
 /// Whether a record's members, as they are written, have a format's text.
 fn recordContent(comptime Out: type, comptime T: type, value: T, c: *ctx.Context) ctx.EncodeError!bool {
     if (comptime @typeInfo(T).@"struct".is_tuple) return false;
-    inline for (@typeInfo(T).@"struct".field_names) |name| {
-        if (comptime std.mem.eql(u8, descriptor.field(T, name).name, Out.content_key)) return !try omit(Out, T, name, value, c);
+    const members = comptime descriptor.Members(T);
+    inline for (members.list) |m| {
+        if (comptime std.mem.eql(u8, m.policy().name, Out.content_key)) return !try omit(Out, m.Owner, m.name, m.held(value), c);
     }
-    return false;
+    if (comptime members.keeper == null) return false;
+    const m = comptime members.keeper.?;
+    const kept = @field(m.held(value), m.name);
+    return if (comptime containers.map(m.Type()) != null) mapContent(Out, kept) else pairsContent(Out, kept.items);
 }
 /// Whether a map's keys have a format's text, taken as so where a key is
 /// spelled by its own type and is not known before it is written.
@@ -547,24 +609,21 @@ fn tagged(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*c
                 c.items -= 1;
                 return emit(.{}, v, out, c, active);
             }
-            const count = if (@hasField(@TypeOf(opt), "content")) 2 else if (F == void) 1 else blk: {
-                var n: usize = 1;
-                inline for (@typeInfo(F).@"struct".field_names, @typeInfo(F).@"struct".field_attrs) |name, attrs| if (!attrs.@"comptime" and !try omit(@TypeOf(out.*), F, name, v, c)) {
-                    n += 1;
-                };
-                break :blk n;
-            };
+            const beside = comptime !@hasField(@TypeOf(opt), "content") and F != void;
+            const count = if (beside) 1 + try memberCount(@TypeOf(out.*), F, v, false, c) else if (F == void and !@hasField(@TypeOf(opt), "content")) 1 else 2;
             if (comptime separatesContent(@TypeOf(out.*))) {
                 const key = @TypeOf(out.*).content_key;
                 const has_content = @hasField(@TypeOf(opt), "content");
                 const named = comptime std.mem.eql(u8, opt.tag, key) or (has_content and std.mem.eql(u8, opt.content, key));
-                out.holdsContent(named or (!has_content and F != void and try recordContent(@TypeOf(out.*), F, v, c)));
+                out.holdsContent(named or (beside and try recordContent(@TypeOf(out.*), F, v, c)));
             }
-            try begin(out, c, .record, @typeName(T), count);
+            try begin(out, c, if (beside) comptime recordKind(F) else .record, @typeName(T), count);
             defer c.leave();
-            try c.node();
-            try c.span(opt.tag.len, true);
-            try keyed(opt.tag, out, c);
+            if (beside) try memberName(F, opt.tag, out, c) else {
+                try c.node();
+                try c.span(opt.tag.len, true);
+                try keyed(opt.tag, out, c);
+            }
             const wire_tag = (comptime descriptor.variant(T, @tagName(tag))).name;
             try c.node();
             try c.span(wire_tag.len, false);
@@ -574,18 +633,7 @@ fn tagged(comptime T: type, value: T, out: anytype, c: *ctx.Context, active: ?*c
                 try c.span(opt.content.len, true);
                 try keyed(opt.content, out, c);
                 try emit(.{}, v, out, c, active);
-            } else if (F != void) {
-                inline for (@typeInfo(F).@"struct".field_names, @typeInfo(F).@"struct".field_attrs) |name, attrs| {
-                    if (attrs.@"comptime") continue;
-                    if (!try omit(@TypeOf(out.*), F, name, v, c)) {
-                        const policy = comptime descriptor.field(F, name);
-                        try c.node();
-                        try c.span(policy.name.len, true);
-                        try keyed(policy.name, out, c);
-                        try emitField(F, name, v, out, c, active);
-                    }
-                }
-            }
+            } else if (F != void) try emitMembers(F, v, false, &.{opt.tag}, out, c, active);
             try out.end(c);
         },
     }

@@ -189,6 +189,26 @@ as `.duplicates` says. std's hashes have no seed, so keys can be chosen that col
 them is charged, and `limits.work` ends such a document. Read what a stranger sends into `Pairs`,
 which such keys do not slow.
 
+`.flatten = true` on a field takes its key away. A record's members then stand among its
+parent's, which is how several records share a part; a map keeps every member no field names,
+instead of refusing or losing it:
+
+```zig
+const Page = struct { limit: u16 = 20, after: ?[]const u8 = null };
+const Query = struct {
+    name: []const u8,
+    page: Page = .{},
+    rest: strand.core.Pairs([]const u8, strand.json.Value),
+    pub const strand = .{ .fields = .{ .page = .{ .flatten = true }, .rest = .{ .flatten = true } } };
+};
+// {"name":"x","limit":5,"color":"red"}
+```
+
+A name that two of the records have is refused when it is compiled, a name given twice when it
+is read. A member not given takes what the flattened field's default holds, or its own default.
+Every format reads and writes both, but that CSV, whose columns are the row type's, only reads
+what it keeps.
+
 `strand.json.write(output, value, options)` writes checked JSON, minified or
 indented. A null optional is written as `null`, or left off with `.nulls = .omit`
 (one field says the same for itself with `.omit = .null_value`). Output is published a stage at a time, so a failure can leave a prefix

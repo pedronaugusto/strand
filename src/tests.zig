@@ -21,6 +21,7 @@ test {
         _ = @import("spelling_test.zig");
         _ = @import("map_test.zig");
         _ = @import("value_test.zig");
+        _ = @import("flatten_test.zig");
         _ = @import("edit_test.zig");
         _ = @import("testing/edit_props.zig");
         _ = @import("raw_test.zig");

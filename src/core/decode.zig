@@ -202,30 +202,30 @@ fn merges(comptime T: type, comptime policy: descriptor.Value) bool {
     };
 }
 
-/// The names a record's keys are matched against: every field's, in
-/// declaration order, then the aliases; which field each names; and, for each
+/// The names a record's keys are matched against: every member's, in
+/// declaration order, then the aliases; which member each names; and, for each
 /// field, the position of the name after its own, which is the one a writer
 /// that keeps declaration order puts next.
 fn MemberNames(comptime T: type) type {
     @setEvalBranchQuota(100_000);
-    const i = @typeInfo(T).@"struct";
+    const members = descriptor.Members(T).list;
     var n = 0;
-    for (i.field_names) |name| {
-        n += 1 + descriptor.field(T, name).aliases.len;
+    for (members) |m| {
+        n += 1 + m.policy().aliases.len;
     }
     var list: [n][]const u8 = undefined;
     var owners: [n]usize = undefined;
-    var after: [i.field_names.len]usize = @splat(0);
+    var after: [members.len]usize = @splat(0);
     var k = 0;
-    for (i.field_names, 0..) |name, index| {
-        list[k] = descriptor.field(T, name).name;
+    for (members, 0..) |m, index| {
+        list[k] = m.policy().name;
         owners[k] = index;
         k += 1;
     }
     const primaries = k;
     for (0..primaries) |p| after[owners[p]] = (p + 1) % primaries;
-    for (i.field_names, 0..) |name, index| {
-        for (descriptor.field(T, name).aliases) |alias| {
+    for (members, 0..) |m, index| {
+        for (m.policy().aliases) |alias| {
             list[k] = alias;
             owners[k] = index;
             k += 1;
@@ -540,18 +540,37 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 .@"struct" => |i| {
                     if (comptime descriptor.spelled(T, .normal) or descriptor.has(T, "StrandRawFormat") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_scalar")) return error.UnexpectedType;
                     var value: T = undefined;
-                    inline for (i.field_names, i.field_attrs) |name, attrs| {
-                        if (attrs.@"comptime") continue;
-                        if (i.is_tuple) {
-                            @field(value, name) = try self.zero(@FieldType(T, name));
-                        } else {
-                            @field(value, name) = try self.defaultOf(T, name);
+                    if (i.is_tuple) {
+                        inline for (i.field_names, i.field_attrs) |name, attrs| {
+                            if (!attrs.@"comptime") @field(value, name) = try self.zero(@FieldType(T, name));
                         }
+                        return value;
                     }
+                    const members = comptime descriptor.Members(T);
+                    inline for (members.list) |m| {
+                        if (!m.constant) @field(m.owner(&value), m.name) = try self.missing(T, m);
+                    }
+                    if (comptime members.keeper) |m| @field(m.owner(&value), m.name) = try self.nothingKept(T);
                     return value;
                 },
                 else => return error.UnexpectedType,
             }
+        }
+        /// What a member of `T` that was not given holds: what a flattened field
+        /// on the way to it has in its default, or its own default.
+        fn missing(self: *Self, comptime T: type, comptime m: descriptor.Member) Errors(T, Backend, reading)!m.Type() {
+            const outer = comptime m.outer(T);
+            if (outer) |value| return cloneField(m.Type(), comptime copyPolicy(m.Owner, m.name), value, self.context);
+            return self.defaultOf(m.Owner, m.name);
+        }
+        /// What the field that keeps `T`'s other members holds where there was
+        /// none: its default, or nothing.
+        fn nothingKept(self: *Self, comptime T: type) Errors(T, Backend, reading)!descriptor.Members(T).keeper.?.Type() {
+            const m = comptime descriptor.Members(T).keeper.?;
+            const F = m.Type();
+            const literal = comptime m.literal(T);
+            if (literal) |value| return cloneField(F, comptime m.policy().value(), value, self.context);
+            return if (comptime isPairs(F)) .{ .items = &.{} } else .empty;
         }
         /// A field's default, as a record fills a field no member gave: its
         /// declared default made, or its literal default copied.
@@ -1356,7 +1375,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return self.recordWith(T, value, fresh, duplicates, true, routed);
         }
         fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool, routed: anytype) Errors(T, Backend, reading)!void {
-            const i = @typeInfo(T).@"struct";
+            const members = comptime descriptor.Members(T).list;
             const opt = comptime descriptor.options(T);
             const acceptance = self.context.acceptance;
             const unknown: descriptor.Unknown = if (acceptance.reject_unknown_fields) .reject else if (@hasField(@TypeOf(opt), "unknown_fields")) opt.unknown_fields else .ignore;
@@ -1367,12 +1386,15 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             // field holds a value, which a record read fresh otherwise takes
             // from its default; it is `given` but where a lenient reading
             // keeps a null or merges into a value already there.
-            var given: [i.field_names.len]bool = @splat(false);
-            var filled: if (lenient) [i.field_names.len]bool else void = if (lenient) @splat(!fresh) else {};
+            var given: [members.len]bool = @splat(false);
+            var filled: if (lenient) [members.len]bool else void = if (lenient) @splat(!fresh) else {};
             // A record's keys are checked here, not by the format: the known
-            // ones by `given`, the ignored ones by name.
+            // ones by `given`, the ignored and the kept ones by name.
             var ignored: Ignored = .{};
             defer ignored.deinit(self.context);
+            const keeps = comptime descriptor.Members(T).keeper != null;
+            var kept: if (keeps) Keeper(T) else void = if (keeps) try .init(self.context, if (fresh) null else value) else {};
+            defer if (keeps) kept.deinit(self.context);
             var pairs: usize = if (tagged_record) 1 else 0;
             var hint: usize = 0;
             // The diagnostics an operation keeps are fixed for its length.
@@ -1385,23 +1407,25 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 pairs += 1;
                 if (tagged_record) if (try self.equals(name, routed.tag)) return error.DuplicateField;
                 if (entry.field) |found| switch (found) {
-                    inline 0...@max(i.field_names.len, 1) - 1 => |index| {
+                    inline 0...@max(members.len, 1) - 1 => |index| {
                         // Only a declared field is named.
-                        if (comptime index >= i.field_names.len) unreachable;
+                        if (comptime index >= members.len) unreachable;
                         hint = comptime MemberNames(T).next[index];
-                        const field_name = i.field_names[index];
-                        const F = i.field_types[index];
-                        const f = comptime descriptor.field(T, field_name);
+                        const m = members[index];
+                        const field_name = m.name;
+                        const F = comptime m.Type();
+                        const f = comptime m.policy();
+                        const owner = m.owner(value);
                         const again = given[index];
                         if (again and duplicates == .reject and !(f.skip_decode and passed_again)) {
                             if (diagnostics) |d| d.field(field_name);
                             return error.DuplicateField;
                         }
-                        if (comptime i.field_attrs[index].@"comptime") {
+                        if (comptime m.constant) {
                             // A constant of the type: the member, when it is
                             // there, holds that value or the record is not one.
                             const found_value = try self.read(F, comptime f.value());
-                            if (!descriptor.same(F, found_value, @field(@as(T, undefined), field_name))) {
+                            if (!descriptor.same(F, found_value, @field(@as(m.Owner, undefined), field_name))) {
                                 if (diagnostics) |d| d.field(field_name);
                                 return error.UnexpectedType;
                             }
@@ -1414,8 +1438,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             if (comptime emptiedByNull(F)) {
                                 const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
                                 if (diagnostics) |d| d.field(field_name);
-                                @field(value, field_name) = try self.zero(F);
-                                try descriptor.validate(T, field_name, @field(value, field_name));
+                                @field(owner, field_name) = try self.zero(F);
+                                try descriptor.validate(m.Owner, field_name, @field(owner, field_name));
                                 if (diagnostics) |d| d.restore(mark);
                                 filled[index] = true;
                             }
@@ -1426,14 +1450,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             // copy: a packed record's field has no address.
                             const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
                             if (diagnostics) |d| d.field(field_name);
-                            var held = @field(value, field_name);
-                            try self.readFieldInto(T, field_name, &held);
-                            @field(value, field_name) = held;
+                            var held = @field(owner, field_name);
+                            try self.readFieldInto(m.Owner, field_name, &held);
+                            @field(owner, field_name) = held;
                             if (diagnostics) |d| d.restore(mark);
                         } else {
                             const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
                             if (diagnostics) |d| d.field(field_name);
-                            @field(value, field_name) = try self.readField(T, field_name);
+                            @field(owner, field_name) = try self.readField(m.Owner, field_name);
                             if (diagnostics) |d| d.restore(mark);
                             if (lenient) filled[index] = true;
                         }
@@ -1442,6 +1466,10 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     else => unreachable,
                 } else {
                     if (try self.passFormatting()) continue;
+                    if (keeps) {
+                        try kept.take(self, name, duplicates);
+                        continue;
+                    }
                     if (unknown == .reject) {
                         if (self.context.diagnostics) |d| d.field(name);
                         return error.UnknownField;
@@ -1451,22 +1479,108 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 }
             }
             if (len) |n| if (n != pairs) return error.SyntaxError;
-            if (lenient and !fresh) return;
-            inline for (i.field_names, i.field_attrs, 0..) |name, attrs, index| {
-                if (attrs.@"comptime") continue;
+            if (!lenient or fresh) try self.fillMissing(T, value, if (lenient) &filled else &given);
+            if (keeps) {
+                const m = comptime descriptor.Members(T).keeper.?;
+                @field(m.owner(value), m.name) = if (fresh and kept.len == 0) try self.nothingKept(T) else kept.whole();
+            }
+            // Whole now, each after the ones inside it.
+            inline for (comptime descriptor.Members(T).flattened) |m| {
+                try descriptor.validate(m.Owner, m.name, @field(m.owner(value), m.name));
+            }
+        }
+        /// Gives each member of a record that has no value, by `filled`, the
+        /// one it has when it is not there.
+        fn fillMissing(self: *Self, comptime T: type, value: *T, filled: *const [descriptor.Members(T).list.len]bool) Errors(T, Backend, reading)!void {
+            inline for (comptime descriptor.Members(T).list, 0..) |m, index| {
+                if (m.constant) continue;
                 // A field that is never read takes its default, given or not.
-                const skipped = comptime descriptor.field(T, name).skip_decode;
-                if (skipped or !(if (lenient) filled[index] else given[index])) {
+                const skipped = comptime m.policy().skip_decode;
+                if (skipped or !filled[index]) {
                     const mark: ctx.Diagnostics.Checkpoint = if (self.context.diagnostics) |d| d.checkpoint() else .none;
                     if (self.context.diagnostics) |d| {
                         d.offset = self.backend.offset();
-                        d.field(name);
+                        d.field(m.name);
                     }
-                    @field(value, name) = try self.defaultOf(T, name);
-                    try descriptor.validate(T, name, @field(value, name));
+                    const owner = m.owner(value);
+                    @field(owner, m.name) = try self.missing(T, m);
+                    try descriptor.validate(m.Owner, m.name, @field(owner, m.name));
                     if (self.context.diagnostics) |d| d.restore(mark);
                 }
             }
+        }
+        /// The members of a record that no field names, as its flattened map
+        /// takes them: each name copied, since where the format keeps a key
+        /// until the next is no place to leave one.
+        fn Keeper(comptime T: type) type {
+            const m = descriptor.Members(T).keeper.?;
+            const F = m.Type();
+            const V = descriptor.Kept(F);
+            const policy = m.policy().value();
+            const each = descriptor.item(policy, V);
+            const Pairs = PolicyAccess(Backend, reading, policy);
+            const Entries = if (isPairs(F)) []model.Pair([]const u8, V) else F;
+            return struct {
+                entries: Entries,
+                /// How many `entries` holds, where it has room for more.
+                len: usize,
+                index: Pairs.EntryIndex = .{},
+
+                const Kept = @This();
+                /// Starting from what the record `prior`, if any, keeps already.
+                fn init(c: *ctx.Context, prior: ?*T) ctx.DecodeError!Kept {
+                    const record_ = prior orelse return .{ .entries = if (comptime isPairs(F)) &.{} else .empty, .len = 0 };
+                    const held = @field(m.owner(record_), m.name);
+                    if (comptime !isPairs(F)) return .{ .entries = held, .len = held.count() };
+                    const entries = try c.alloc(model.Pair([]const u8, V), held.items.len);
+                    try c.chargeWork(held.items.len);
+                    @memcpy(entries, held.items);
+                    return .{ .entries = entries, .len = entries.len };
+                }
+                fn deinit(self: *Kept, c: *ctx.Context) void {
+                    self.index.names.deinit(c.allocator());
+                }
+                /// The member whose key was just read, `name`. One kept already
+                /// is a name given twice, as a field's is.
+                fn take(self: *Kept, cursor: *Self, name: []const u8, duplicates: descriptor.Duplicates) Errors(T, Backend, reading)!void {
+                    const c = cursor.context;
+                    const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
+                    if (c.diagnostics) |d| d.field(name);
+                    const again = if (comptime isPairs(F)) try self.pair(cursor, name) else try self.slot(c, name);
+                    if (again.found and duplicates == .reject) return error.DuplicateField;
+                    if (again.found and duplicates == .first) try cursor.skip() else again.value.* = try cursor.readFresh(V, each);
+                    if (c.diagnostics) |d| d.restore(mark);
+                }
+                const Slot = struct { found: bool, value: *V };
+                fn slot(self: *Kept, c: *ctx.Context, name: []const u8) ctx.DecodeError!Slot {
+                    if (self.len >= policy.max_len) return error.LengthLimit;
+                    if (self.len >= c.limits.container_items) return error.ItemLimit;
+                    const key_ = try c.retain(name, .transient, .copy);
+                    const at = try containers.place(F, &self.entries, c, key_);
+                    self.len = self.entries.count();
+                    return .{ .found = at.found_existing, .value = at.value_ptr };
+                }
+                fn pair(self: *Kept, cursor: *Self, name: []const u8) ctx.DecodeError!Slot {
+                    const c = cursor.context;
+                    var access: Pairs = .{ .cursor = cursor };
+                    if (try access.entryOf([]const u8, V, self.entries[0..self.len], name, &self.index)) |entry| return .{ .found = true, .value = &entry.value };
+                    if (self.len >= policy.max_len) return error.LengthLimit;
+                    if (self.len >= c.limits.container_items) return error.ItemLimit;
+                    if (self.len == self.entries.len) {
+                        const grown = try c.alloc(model.Pair([]const u8, V), try capacityAfter(self.len, null, @min(policy.max_len, c.limits.container_items)));
+                        try c.chargeWork(self.len);
+                        @memcpy(grown[0..self.len], self.entries[0..self.len]);
+                        self.entries = grown;
+                    }
+                    const entry = &self.entries[self.len];
+                    entry.key = try c.retain(name, .transient, .copy);
+                    self.len += 1;
+                    return .{ .found = false, .value = &entry.value };
+                }
+                fn whole(self: *const Kept) F {
+                    return if (comptime isPairs(F)) .{ .items = self.entries[0..self.len] } else self.entries;
+                }
+            };
         }
         /// Whether the next value is a `null` that `Nulls.keep` takes for a
         /// value of `F`, which has no null of its own: taken and counted, as

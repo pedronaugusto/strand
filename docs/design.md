@@ -1116,8 +1116,9 @@ policy refuses; one passed over may come again, as nothing read it to say it was
 An element read as anything else is its text, read as the type asks (XML
 Schema's `integer`, `double`, `INF` and `NaN`, `boolean`), its attributes unknown fields.
 A union is a record of one member, the child element named for its arm; the root read as
-a union, or as a map, is one entry, its name to its content, so a document's root name is
-an arm and `xml.Element` reads its own name. A record does not take namespace
+a union, or as whatever it is (`peek`), is one entry, its name to its content, so a document's root name is
+an arm and `xml.Element` reads its own name. The root read as a map is what the root holds, as
+it is read as a record: a map written as a document is read back as it was. A record does not take namespace
 declarations; a map, which takes everything an element has (`xml.Element`, `core.Pairs`),
 does. A place in the walk is a node, so a union tagged inside its element is read by
 walking from its place again, the place being that of the node the next value is read

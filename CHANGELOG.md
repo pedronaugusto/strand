@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `as` on a field that it cannot spell, `.as = .text` on an integer or `.as = .bytes` on a record, is refused when it is compiled, and `core.describe` says why. It was passed over. Take it off the field.
 - A type that declares `text_form` is read and written as its text, where one that is no aegis scalar was read and written by its fields: almanac's `Date`, `Time`, `DateTime` and `Span` are strings now.
+- `xml.parse`, `parseOwned` and `parseLeaky` read a document as a map (`core.Pairs`, and any type whose `strandDeserialize` calls `readPairs` or `begin(.map)`) from what its root holds, which is what `xml.write` writes for it. It was one entry, the root's name to what the root holds: read a union, or an `xml.Element`, where the root's name is wanted.
 
 ### Added
 

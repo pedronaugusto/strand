@@ -35,17 +35,23 @@ pub const Element = struct {
     content: []const Entry = &.{},
 
     pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Element {
-        const pairs = try access.readPairs([]const u8, Part);
-        if (pairs.len != 1) return error.UnexpectedType;
-        return switch (pairs[0].value) {
-            .content => |entries| .{ .name = pairs[0].key, .content = entries },
+        // Its name to its content, as a union's arm is, which it is written as.
+        var arm = try access.begin(.variant);
+        defer arm.abort();
+        if (!try arm.hasNext()) return error.UnexpectedType;
+        const name = try arm.key([]const u8);
+        const content: []const Entry = switch (try arm.element(Part)) {
+            .content => |entries| entries,
             .text => |t| blk: {
-                if (t.len == 0) break :blk .{ .name = pairs[0].key };
+                if (t.len == 0) break :blk &.{};
                 const one = try access.alloc(Entry, 1);
                 one[0] = .{ .key = "$text", .value = .{ .text = t } };
-                break :blk .{ .name = pairs[0].key, .content = one };
+                break :blk one;
             },
         };
+        if (try arm.hasNext()) return error.UnexpectedType;
+        try arm.finish();
+        return .{ .name = name, .content = content };
     }
     pub fn strandSerialize(self: Element, access: anytype) @TypeOf(access.*).Error!void {
         try access.named(Part{ .content = self.content }, .variant, self.name);

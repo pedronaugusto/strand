@@ -155,6 +155,21 @@ test "a document as xml.Element: mixed content kept in order, written back" {
     try std.testing.expect(e.eql(again.value));
 }
 
+test "a document read as a map is what its root holds, and as xml.Element its root's name too" {
+    const input = "<limits n=\"1\"><a>2</a><b>3</b></limits>";
+    const expected: []const core.Pair([]const u8, u8) = &.{ .{ .key = "@n", .value = 1 }, .{ .key = "a", .value = 2 }, .{ .key = "b", .value = 3 } };
+    var map = try xml.parse(core.Pairs([]const u8, u8), gpa, input, .{});
+    defer map.deinit();
+    try testing.expectEqualDeep(expected, @as([]const core.Pair([]const u8, u8), map.value.items));
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try xml.write(&out.writer, map.value, .{ .root = "limits", .declaration = false, .gpa = gpa });
+    try testing.expectEqualStrings(input, out.written());
+    var element = try xml.parse(xml.Element, gpa, input, .{});
+    defer element.deinit();
+    try testing.expectEqualStrings("limits", element.value.name);
+    try testing.expectEqual(3, element.value.content.len);
+}
 test "internal entities are expanded, external ones never fetched, a billion laughs refused" {
     const Doc = struct { a: []const u8, @"@t": []const u8 };
     const input =

@@ -305,8 +305,8 @@ fn root(self: *Self, d: *const document.Document, c: *core.Context, request: cor
     if (self.root_name) |wanted| if (!std.mem.eql(u8, d.name(node), wanted)) return error.UnexpectedType;
     switch (request.expected) {
         // The root's name is the arm, as an element is a union's arm in a
-        // field, and a map's one key.
-        .variant, .unknown, .map => {
+        // field. A map, like a record, is what the root holds.
+        .variant, .unknown => {
             try self.push(c, .{ .arm = .{ .node = r } });
             return .{ .begin = .{ .kind = .record, .len = 1 } };
         },

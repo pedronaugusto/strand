@@ -324,7 +324,8 @@ fn emitKey(key: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) 
         try c.chargeWork(1);
         return emitSpelled(key, out, c, true);
     }
-    if (comptime @TypeOf(out.*).capabilities.map_keys != .text_only or descriptor.isBytes(K) or scalars.kind(K) == .text) return emit(.{}, key, out, c, active);
+    // A key with a serializer of its own says itself what text it is.
+    if (comptime @TypeOf(out.*).capabilities.map_keys != .text_only or descriptor.isBytes(K) or scalars.kind(K) == .text or descriptor.has(K, "strandSerialize")) return emit(.{}, key, out, c, active);
     if (comptime scalars.kind(K) != null) return emitKey(scalars.integer(key), out, c, active);
     if (comptime @typeInfo(K) == .@"enum") return switch (key) {
         inline else => |tag| textKey((comptime descriptor.variant(K, @tagName(tag))).name, out, c),

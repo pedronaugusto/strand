@@ -1024,7 +1024,7 @@ test "an option there is none of is named, with those there are" {
     };
     const of_type = comptime core.describe(Type, .{});
     try std.testing.expectEqual(core.Support.unsupported, of_type.support);
-    try std.testing.expectEqualStrings("`rename` is no option of a type: the options are fields, unknown_fields, duplicates, rename_all, variants, tag, content, other and description", of_type.reason);
+    try std.testing.expectEqualStrings("`rename` is no option of a type: the options are fields, unknown_fields, duplicates, rename_all, variants, tag, content, other, untagged and description", of_type.reason);
     const of_field = comptime core.describe(Member, .{});
     try std.testing.expectEqual(core.Support.unsupported, of_field.support);
     try std.testing.expectEqualStrings(".x", of_field.path);

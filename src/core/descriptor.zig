@@ -502,6 +502,9 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
             if (untagged(T)) for ([_][]const u8{ "tag", "content", "other", "variants", "rename_all" }) |option| {
                 if (@hasField(@TypeOf(options(T)), option)) break :aggregate rejected(path, "`" ++ option ++ "` names an arm, and an untagged union's are not named");
             };
+            if (untagged(T)) for (i.field_names, i.field_types) |name, F| {
+                if (leadsTo(F, &.{T})) break :aggregate rejected(path ++ "." ++ name, "an arm that is its untagged union again is read where the union is, without end: put it in a record or a list");
+            };
             var result: Description = .{};
             for (i.field_names, i.field_types) |name, F| {
                 const child = inspect(F, fmt, next, path ++ "." ++ name, .normal);
@@ -511,6 +514,19 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
             break :aggregate result;
         },
         else => rejected(path, "type has no automatic data meaning"),
+    };
+}
+/// Whether a `T` is read at the very place one of `unions`, untagged ones, is:
+/// it is one, or a pointer, an optional or another untagged union leads to it.
+fn leadsTo(comptime T: type, comptime unions: []const type) bool {
+    for (unions) |U| if (T == U) return true;
+    return switch (@typeInfo(T)) {
+        .optional => |i| leadsTo(i.child, unions),
+        .pointer => |i| i.size == .one and leadsTo(i.child, unions),
+        .@"union" => |i| untagged(T) and for (i.field_types) |F| {
+            if (leadsTo(F, unions ++ .{T})) break true;
+        } else false,
+        else => false,
     };
 }
 /// Why a map's keys cannot be `K`s in a format, or null.

@@ -517,6 +517,8 @@ CSV reads kept columns and writes none, since a row's columns are its type's.
 tag that comes last does), so a format that cannot go back refuses it as it refuses such a
 tag. An error that says a limit was reached ends the reading; any other says only that the
 arm does not fit. The first arm that fits is taken, so the narrower one is declared first.
+An arm may hold the union again in a record or a list, but not be it, behind a pointer or an
+optional: it would be read at the same place without end, and is refused when compiled.
 In XML a list's items are elements of the record around it, not one value, so an arm that is
 a list is read from one element.
 

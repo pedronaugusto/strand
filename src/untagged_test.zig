@@ -148,6 +148,31 @@ test "what names an arm is refused beside untagged, and untagged is a union's" {
     try testing.expect(comptime core.describe(Step, .{}).support != .unsupported);
 }
 
+const Negated = union(enum) {
+    leaf: i64,
+    not: *const Negated,
+    pub const strand = .{ .untagged = true };
+};
+const Here = union(enum) {
+    n: u8,
+    there: ?*const There,
+    pub const strand = .{ .untagged = true };
+};
+const There = union(enum) {
+    b: bool,
+    here: *const Here,
+    pub const strand = .{ .untagged = true };
+};
+
+test "an arm that is the union again is refused when it is compiled, and one that holds it is not" {
+    inline for (.{ .{ Negated, ".not" }, .{ Here, ".there" } }) |case| {
+        const found = comptime core.describe(case[0], .{});
+        try testing.expectEqual(core.Support.unsupported, found.support);
+        try testing.expectEqualStrings(case[1], found.path);
+    }
+    inline for (.{ Tree, Nest }) |T| try testing.expect(comptime core.describe(T, .{}).support != .unsupported);
+}
+
 test "the schema of an untagged union is any of its arms'" {
     const Either = union(enum) {
         on: bool,

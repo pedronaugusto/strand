@@ -46,9 +46,14 @@ Core decisions:
   to UTF-8 or guesses a time zone.
 - A round trip is semantic equality within a declared subset, not whitespace, comments,
   pointer identity, field order or NaN payloads.
-- No speculative, trial-decoded untagged enums (replay changes complexity and what an error
-  means): a caller writes a bounded codec with a declared discriminator. No dynamic flatten
-  or catch-all field: it conflicts with the proof of duplicate and unknown fields.
+- A union is tagged unless its type says otherwise, since a tag names one arm in one pass and
+  makes an error mean something. An untagged one (`.untagged = true`) is for a wire format
+  someone else fixed: its value is checked and charged once, then tried against each arm in
+  order, every trial charged as work, and what fits none is `error.UnknownVariant`.
+- A record may take its members from another's (`.flatten = true`) and may keep the ones no
+  field names, and the proof of duplicate and unknown fields stays: the members of all of
+  them are one set of names, checked for a collision when compiled, and a member kept is a
+  name given once.
 - No decoding into a caller's existing value or partial update of one; a member given again
   in one reading may merge into the earlier one (`duplicates = .merge`), and the reading still
   succeeds or fails whole.
@@ -411,7 +416,8 @@ visits preserve text versus bytes, integer magnitude and sign, Unicode scalar,
 none versus some, unit, sequence, tuple, map, record and variant. `NamedUnit`,
 `Newtype` and `NamedTuple` carry nominal shapes. `Bytes` and bounded byte access
 let custom codecs retain arbitrary bytes without a text interpretation. `Pairs(K,V)` preserves entry order
-and duplicates. The maintained unmanaged `ArrayList(T)` field codec uses the
+and duplicates. std's hash maps are maps too (below). The maintained unmanaged
+`ArrayList(T)` field codec uses the
 standard library's public owned-slice API; other resource-owning containers need
 an explicit data codec. No container capacity or hash internals are serialized.
 
@@ -438,6 +444,64 @@ explicit equality predicate, never padding or pointer identity. External tags
 are the default; internal and adjacent tags require unique discriminants and
 exact payload boundaries. Unknown capture is explicit format-branded Raw.
 Caller acceptance can tighten unknown-field and duplicate policy.
+
+How a value is spelled is one option, `as`, a part of the value's policy and not of its
+field's: it goes through an optional and a pointer to what they hold, and to a list's
+elements and a map's values. It began with bytes (as text, as bytes, as either) and holds the
+other spellings a value can have in place of its own:
+
+- `.text` on a type that has `parse(text)` and `format(self, writer)`, as a date, a version
+  or a UUID does: the text its `format` writes, read by its `parse`. The pair is the type's
+  own and already checked by it, so nothing is declared twice, and a type with one of the two
+  is written only or read only. A type says it once for itself by declaring its text form,
+  `pub const text_form = .{ .max_len = 32 };`, a plain literal, so that a package of dates
+  imports nothing for it; `max_len` is the longest text its `parse` is handed, and
+  `.schema_format` names JSON Schema's `format` where there is one that fits. A type that
+  declares none is given the spelling at the field. Never a type's by default: `format` is
+  there for logs in most types, and is not an encoding because it exists. What `parse`
+  refuses is `error.SyntaxError`. TOML's own dates are read by such a type too, from the
+  text they are written in; it writes a string. A type whose
+  value points into the text it was parsed from (a version's build label) is parsed from the
+  text as it is kept, never from a decoder's scratch.
+- `.base64`, `.base64url` and `.hex` on bytes (RFC 4648 sections 4, 5 and 8), for a format
+  with no bytes of its own. A format that has them (CBOR, MessagePack) writes them as they
+  are, which is what the text stands for, and reads the text too. base64 is written with its
+  padding and base64url without, as each is mostly met, and either is read with it or without;
+  hexadecimal is written in lower case and read in either. A length and `max_len` are of the
+  bytes, not of the text.
+
+A spelling no value of the type can have is refused when compiled, so that an `as` that does
+nothing is never passed over. Text made for one of these is written from 1 KiB on the stack
+and past that from the write's `gpa`.
+
+A map is `Pairs(K, V)`, which keeps the order, or one of std's unmanaged hash maps
+(`StringHashMapUnmanaged`, `AutoHashMapUnmanaged`, `array_hash_map.String`, `.Auto`, or either
+kind with a context of no state): recognized by being the very type std makes of its key,
+value and context, not by a name or a shape. A map that carries an allocator is refused, as
+every owner of a resource is. A key given twice has nowhere to go in a hash map, and is
+refused unless the reading says which is kept. Reading fills the map through std's public
+calls, with every comparison of two keys charged: std's hashes have no random seed, so input
+may choose keys that collide, and the work limit is what ends such a document. `Pairs` keeps
+to `core/key_index.zig`, which has no such keys, and is the one to read hostile input into.
+In a format whose keys are text a key is text, an enum's name, an integer's digits, or the
+text of a type that spells itself; one function makes the text of a key and one reads it.
+
+`.flatten = true` on a field takes the key away: a record's fields stand among its parent's
+members, at any depth of flattening, and a map keeps every member that no field names. It is
+resolved when compiled into the list of the members a record has, each with the path to where
+its value goes, and a record without it has the list it always had; the one reader of records
+works on the list, so duplicates, casing, aliases, merging and defaults are what they are
+without it. The record that is read or written decides what is done with unknown and repeated
+members, not the one flattened into it. A flattened record's own default gives the members that are
+not there. A kept member's name is always copied. Writing refuses a kept name that a field
+has, or one kept twice. An optional or a union cannot be flattened: whether it is there would
+have to be guessed from its members. CSV reads kept columns and writes none, since a row's
+columns are its type's.
+
+`.untagged = true` on a union reads the value over again for each arm (`Backend.replay`, as a
+tag that comes last does), so a format that cannot go back refuses it as it refuses such a
+tag. An error that says a limit was reached ends the reading; any other says only that the
+arm does not fit. The first arm that fits is taken, so the narrower one is declared first.
 
 A reading may also accept more than a type declares, as a reader that must take
 what a lenient writer's reader takes needs to (Go's `encoding/json` is the one held

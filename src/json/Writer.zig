@@ -3,7 +3,6 @@
 //! `json.write` writes one. Nothing is held but which containers are open,
 //! so a document may be longer than memory.
 const std = @import("std");
-const core = @import("../core.zig");
 const api = @import("api.zig");
 const indent = @import("indent.zig");
 const Container = @import("Reader.zig").Container;

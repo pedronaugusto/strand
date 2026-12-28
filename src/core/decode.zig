@@ -2068,7 +2068,7 @@ fn cloneParts(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
                 for (result, value) |*to, from| to.* = try cloneField(i.child, comptime descriptor.item(policy, i.child), from, c);
                 return result;
             },
-            else => unreachable,
+            .many, .c => @compileError("strand: " ++ @typeName(T) ++ " points at values without saying how many, so it has no copy"),
         },
         .optional => |i| {
             if (value) |v| return try cloneField(i.child, policy, v, c);
@@ -2428,7 +2428,7 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
         .optional => |i| if (@typeInfo(i.child) == .optional) .option else expectedKind(i.child, policy),
         .void, .null => .unit,
         .pointer => |i| if (i.size == .one) expectedKind(i.child, policy) else if (i.child == u8) (if (policy.as == .bytes) .bytes else .text) else .sequence,
-        .array, .vector => |i| if (i.child == u8 and policy.as != .normal) (if (policy.as == .bytes) .bytes else .text) else .tuple,
+        inline .array, .vector => |i| if (i.child == u8 and policy.as != .normal) (if (policy.as == .bytes) .bytes else .text) else .tuple,
         .@"struct" => |i| if (i.is_tuple) .tuple else .record,
         .@"enum" => .symbol,
         // One tagged inside its record is that record, not an arm's name and

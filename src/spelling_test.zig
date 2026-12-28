@@ -259,6 +259,36 @@ test "the schema of a type that spells itself is a string's, with its format whe
     }, .{ .dialect = false }));
 }
 
+test "a field that spells its type as text has a string's schema, whatever the type declares" {
+    const Coded = struct {
+        size: Size,
+        pub const strand_json_schema = "{\"type\":\"object\"}";
+        pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!@This() {
+            return .{ .size = try access.read(Size) };
+        }
+        pub fn strandSerialize(self: @This(), access: anytype) @TypeOf(access.*).Error!void {
+            try access.write(self.size);
+        }
+        pub fn parse(text: []const u8) ?@This() {
+            return .{ .size = Size.parse(text) orelse return null };
+        }
+        pub fn format(self: @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try self.size.format(w);
+        }
+    };
+    const T = struct {
+        a: Coded,
+        b: Coded,
+        pub const strand = .{ .fields = .{ .a = .{ .as = .text } } };
+    };
+    try testing.expectEqualStrings(
+        \\{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"object"}},"required":["a","b"],"additionalProperties":false}
+    , comptime json.schema.of(T, .{ .dialect = false }));
+    const text = try formats.written(json, gpa, T{ .a = .{ .size = .{ .width = 1, .height = 2 } }, .b = .{ .size = .{ .width = 3, .height = 4 } } });
+    defer gpa.free(text);
+    try testing.expectEqualStrings("{\"a\":\"1x2\",\"b\":{\"width\":3,\"height\":4}}", text);
+}
+
 const Blob = struct {
     base64: []const u8,
     url: []const u8,

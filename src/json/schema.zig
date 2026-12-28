@@ -107,11 +107,19 @@ const Gen = struct {
 
     /// The schema of a value of `T` in a place with `policy`.
     fn schema(comptime g: Gen, comptime T: type, comptime policy: descriptor.Value, comptime path: []const u8) []const u8 {
+        // Its place says it is its text, whatever schema or codec it declares.
+        if (policy.as == .text and descriptor.spelled(T, .text)) return spelling(T);
         for (g.recursive, 0..) |R, i| if (R == T) {
             if (T == g.root and path.len != 0) return "{\"$ref\":\"#\"}";
             if (T != g.root) return "{\"$ref\":\"#/$defs/" ++ defName(g.recursive, i) ++ "\"}";
         };
         return g.body(T, path, policy);
+    }
+
+    /// The schema of a type written and read by its own `format` and `parse`.
+    fn spelling(comptime T: type) []const u8 {
+        if (!descriptor.has(T, "text_form") or !@hasField(@TypeOf(T.text_form), "schema_format")) return "{\"type\":\"string\"}";
+        return "{\"type\":\"string\",\"format\":" ++ string(T.text_form.schema_format) ++ "}";
     }
 
     fn body(comptime g: Gen, comptime T: type, comptime path: []const u8, comptime policy: descriptor.Value) []const u8 {
@@ -120,10 +128,7 @@ const Gen = struct {
         if (entriesOf(T)) |E| return g.map(E, path, policy);
         if (descriptor.has(T, "strandSerialize") or descriptor.has(T, "strandDeserialize") or descriptor.has(T, "StrandKey") or descriptor.has(T, "strand_scalar") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_named_shape"))
             @compileError(path ++ ": a type with a codec of its own declares its schema as `strand_json_schema`");
-        if (descriptor.spelled(T, policy.as)) {
-            if (!descriptor.has(T, "text_form") or !@hasField(@TypeOf(T.text_form), "schema_format")) return "{\"type\":\"string\"}";
-            return "{\"type\":\"string\",\"format\":" ++ string(T.text_form.schema_format) ++ "}";
-        }
+        if (descriptor.spelled(T, policy.as)) return spelling(T);
         if (scalars.kind(T)) |k| return switch (k) {
             .text => "{\"type\":\"string\"}",
             .ranged => integer(T.aegis_scalar.minimum, T.aegis_scalar.maximum),

@@ -1163,9 +1163,24 @@ matches) or a key, which ends at the first delimiter. A continued value's lines 
 joined by line feeds and its blank last lines dropped, as `_join_multiline_values` does.
 strand departs from configparser where configparser resolves rather than reads: keys
 before the first section are the document's own members (configparser's
-`allow_unnamed_section`) rather than an error, `[DEFAULT]` is a section like any other
-(configparser copies its keys into every section), and nothing is interpolated. White
-space is ASCII's; a byte-order mark first is skipped.
+`allow_unnamed_section`) rather than an error, and `[DEFAULT]` and interpolation are the
+dialect's to name. White space is Python's; a byte-order mark first is skipped.
+
+What a document resolves is part of how it is spelled, so both are in `Dialect`, off unless
+named, and hold for a write as for a read. `default_section` names the section whose keys
+every other has after its own, but for those it gives itself; it is no member of the
+document, and a section of that name is not written, since it would not read back as one.
+`interpolation` is configparser's `BasicInterpolation` or its `ExtendedInterpolation`: the
+text a reference stands for is read for references of its own, in the section it was taken
+from in the extended form, and a write doubles each sign, so that a value reads back as
+itself. A section's keys are indexed only in a dialect that looks for one, and a value with
+no sign in it is borrowed as before. References are followed by a list, not by calls, no
+deeper than `limits.depth`: one that comes back to itself ends there, where configparser
+stops at ten. Every byte put in place and every reference followed is charged as work, and a
+value's text is held to `string_bytes` as it grows, since twelve lines of ten references
+make 10^12 bytes, and as many references to nothing make none. A default counts as an item
+in every section it is read in. A key that is not there is a syntax error, as an alias of no
+anchor is in YAML; so is one with no value, which has no text to give.
 
 The document is read whole into its sections, keys and value lines, then given out as
 a record: the keys before any section, then each section a record of its keys, so a
@@ -1214,8 +1229,20 @@ the line, cut at a `#` after white space and trimmed at its end. python-dotenv r
 through Python's text layer, so a line end inside quotes reads as a line feed; strand does
 that itself. strand departs where python-dotenv resolves rather than reads, as INI does from
 configparser: a line python-dotenv warns about and skips is a syntax error, a key given twice
-is refused (python-dotenv keeps the last), and nothing is interpolated (strand reads no
-environment).
+is refused (python-dotenv keeps the last), and `$` is text unless the parse asks.
+
+`variables` asks. `${NAME}` and `${NAME:-default}` are found as python-dotenv's `variables.py`
+finds them, and stand for what the file gave the name above that line, then for what the map
+of names handed to the parse has (the process's environment, which strand does not reach for
+itself), then for the default, or empty text. That is python-dotenv's order where the file
+overrides the environment, as its `dotenv_values` reads. What is put in place is not looked
+through again. It is an option of the parse and not of a dialect, since a file does not say
+which reader it was written for. strand departs in one place: a value in single quotes is
+never expanded, as a shell and most other readers have it, for without that no text says
+`${NAME}` itself. The writer relies on it, and puts any value with a `$` in single quotes
+whatever the parse will ask; only one that also has a carriage return cannot be, since it
+would read as a line feed there, and is in double quotes. A file of n lines that each name
+the one before twice makes 2^n bytes, held as INI's are, by `ini`'s own `extend`.
 
 The file is read whole into its bindings, then given out as a record of its keys
 (`src/dotenv/Decoder.zig`). A value with no escape and no carriage return is borrowed; one with
@@ -1223,8 +1250,9 @@ either is rewritten in the arena, never longer than it was written. A value is t
 `typed` (a number in JSON's spelling, a boolean as `getboolean`), but an empty value stays empty
 text, as python-dotenv's `""`, and only a key with no `=` is a null, its `None`. The writer
 (`src/dotenv/Encoder.zig`) quotes a key or a value only where python-dotenv would read it
-otherwise: a value in single quotes where it is one line with no `'` or `\`, else in double
-quotes with `\\`, `\"`, `\n` and `\r` escaped; a key in single quotes where it has `=`, `#`,
+otherwise, or would expand it: a value in single quotes where it is one line with no `'` or
+`\`, or has a `$`, with `\\` and `\'` escaped, else in double quotes with `\\`, `\"`, `\n` and
+`\r` escaped; a key in single quotes where it has `=`, `#`,
 white space, or begins with `'` or U+FEFF (which first in a file is a byte-order mark). A map's
 key given twice is refused, by `core/keys.zig` as in the other streaming writers.
 

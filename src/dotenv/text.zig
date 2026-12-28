@@ -235,27 +235,65 @@ pub fn keyQuoting(key: []const u8) ?Quoting {
     if (std.mem.findScalar(u8, key, '\'') == null) return .single;
     return null;
 }
+/// A `${NAME}` or `${NAME:-default}` in a value: where it stands and what it says.
+pub const Variable = struct { start: usize, end: usize, name: []const u8, default: []const u8 };
+/// What the next `${` in a value is.
+pub const Found = union(enum) {
+    variable: Variable,
+    /// No variable: the text goes on from `next`, `read` bytes of it gone
+    /// through already.
+    text: struct { next: usize, read: usize },
+    /// No variable is in the rest.
+    none,
+};
+/// What the first `${` of `value` from `from` on begins, as python-dotenv's
+/// `variables.py` finds one: `${`, a name with no `:` or `}`, and `}`, or
+/// `:-`, a default with no `}`, and `}`. Anything else is text, `$NAME` too.
+pub fn variable(value: []const u8, from: usize) Found {
+    const start = std.mem.findPos(u8, value, from, "${") orelse return .none;
+    // Every variable ends with a `}`: with none left there is no variable left.
+    const stop = std.mem.findAnyPos(u8, value, start + 2, ":}") orelse return .none;
+    const name = value[start + 2 .. stop];
+    if (value[stop] == '}') return .{ .variable = .{ .start = start, .end = stop + 1, .name = name, .default = "" } };
+    if (!std.mem.startsWith(u8, value[stop..], ":-")) return .{ .text = .{ .next = start + 2, .read = name.len } };
+    const close = std.mem.findScalarPos(u8, value, stop + 2, '}') orelse return .none;
+    return .{ .variable = .{ .start = start, .end = close + 1, .name = name, .default = value[stop + 2 .. close] } };
+}
+
 /// How `value` is written to read back as itself: unquoted where it is
-/// empty, or on one line with no quote first, no white space at either end
-/// and no `#` after white space; in single quotes where it is one line with
-/// no `'` or `\`; else in double quotes, escaped.
+/// empty, or on one line with no quote first, no white space at either end,
+/// no `#` after white space and no `$`; in single quotes where it is one line
+/// with no `'` or `\`, or has a `$`, which a reader that expands leaves alone
+/// there and nowhere else; else in double quotes. A carriage return is only
+/// written in those, so a `$` beside one is expanded where a reader does.
 pub fn quotingOf(value: []const u8) Quoting {
     if (value.len == 0) return .none;
     const one_line = std.mem.findAny(u8, value, "\r\n") == null;
-    const plain = one_line and value[0] != '\'' and value[0] != '"' and spaceAt(value, 0) == null and
+    const dollar = std.mem.findScalar(u8, value, '$') != null;
+    const plain = one_line and !dollar and value[0] != '\'' and value[0] != '"' and spaceAt(value, 0) == null and
         !spaceBefore(value, value.len) and commentStart(value) == null;
     if (plain) return .none;
     if (one_line and std.mem.findAny(u8, value, "'\\") == null) return .single;
+    if (dollar and std.mem.findScalar(u8, value, '\r') == null) return .single;
     return .double;
 }
-/// The escape a byte is written as in double quotes, or null for itself.
-pub fn doubleEscape(b: u8) ?[]const u8 {
-    return switch (b) {
-        '\\' => "\\\\",
-        '"' => "\\\"",
-        '\n' => "\\n",
-        '\r' => "\\r",
-        else => null,
+/// The escape a byte is written as in a value so quoted, or null for itself:
+/// a line feed in single quotes is one.
+pub fn escapeOf(quoting: Quoting, b: u8) ?[]const u8 {
+    return switch (quoting) {
+        .none => null,
+        .single => switch (b) {
+            '\\' => "\\\\",
+            '\'' => "\\'",
+            else => null,
+        },
+        .double => switch (b) {
+            '\\' => "\\\\",
+            '"' => "\\\"",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            else => null,
+        },
     };
 }
 
@@ -304,9 +342,29 @@ test quotingOf {
     try std.testing.expectEqual(Quoting.single, quotingOf("\"q"));
     try std.testing.expectEqual(Quoting.double, quotingOf("it's "));
     try std.testing.expectEqual(Quoting.double, quotingOf("two\nlines"));
+    try std.testing.expectEqual(Quoting.single, quotingOf("5$"));
+    try std.testing.expectEqual(Quoting.single, quotingOf("it's\n${A}"));
+    try std.testing.expectEqual(Quoting.double, quotingOf("${A}\r"));
     try std.testing.expectEqual(Quoting.none, keyQuoting("A.b-c").?);
     try std.testing.expectEqual(Quoting.single, keyQuoting("a b").?);
     try std.testing.expectEqual(Quoting.single, keyQuoting("\u{feff}a").?);
     try std.testing.expect(keyQuoting("'a") == null);
     try std.testing.expect(keyQuoting("") == null);
+}
+
+test variable {
+    const plain = variable("a${B C}d", 0).variable;
+    try std.testing.expectEqualStrings("B C", plain.name);
+    try std.testing.expectEqualStrings("", plain.default);
+    try std.testing.expectEqual(1, plain.start);
+    try std.testing.expectEqual(7, plain.end);
+    const other = variable("${A:-b:${c}}", 0).variable;
+    try std.testing.expectEqualStrings("A", other.name);
+    try std.testing.expectEqualStrings("b:${c", other.default);
+    try std.testing.expectEqual(11, other.end);
+    try std.testing.expectEqualStrings("", variable("${}", 0).variable.name);
+    // `:` with no `-` after it is none, but another may stand in it.
+    try std.testing.expectEqual(2, variable("${a:${b}}", 0).text.next);
+    try std.testing.expectEqualStrings("b", variable("${a:${b}}", 2).variable.name);
+    for ([_][]const u8{ "", "$A", "${", "${A", "${A:-b", "$ {A}" }) |text| try std.testing.expect(variable(text, 0) == .none);
 }

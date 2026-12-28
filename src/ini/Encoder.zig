@@ -7,7 +7,7 @@
 //! would not read back as itself is refused, `UnsupportedValue`: a key with
 //! a delimiter or white space at an end, a value with white space at a
 //! line's end, a comment's start, or a blank last line, a section in a
-//! section, a sequence, a key written after the first section, which INI
+//! section or by the name of the dialect's default one, a sequence, a key written after the first section, which INI
 //! would read as the section's (declare a type's keys before its sections),
 //! and a map's key or section given twice, `DuplicateField`.
 const std = @import("std");
@@ -68,6 +68,16 @@ fn put(self: *Self, data: []const u8, c: *core.Context) Error!void {
     try c.output(data.len);
     try self.writer.writeAll(data);
 }
+/// A line of a value, each of the interpolation's signs in it doubled.
+fn putValue(self: *Self, data: []const u8, c: *core.Context) Error!void {
+    const sign = self.dialect.interpolation.sign() orelse return self.put(data, c);
+    var parts = std.mem.splitScalar(u8, data, sign);
+    try self.put(parts.first(), c);
+    while (parts.next()) |part| {
+        try self.put(&.{ sign, sign }, c);
+        try self.put(part, c);
+    }
+}
 /// Whether `key` written before `value` reads back as itself, lowercasing included.
 fn checkKey(self: *Self, name: []const u8, value: []const u8, c: *core.Context) Error!void {
     try c.chargeWork(name.len);
@@ -95,10 +105,10 @@ fn line(self: *Self, value: []const u8, c: *core.Context) Error!void {
     try self.put(self.dialect.delimiters[0..1], c);
     if (syntax.spaced(value, self.dialect)) try self.put(" ", c);
     var lines = std.mem.splitScalar(u8, value, '\n');
-    try self.put(lines.first(), c);
+    try self.putValue(lines.first(), c);
     while (lines.next()) |l| {
         try self.put("\n\t", c);
-        try self.put(l, c);
+        try self.putValue(l, c);
     }
     try self.put("\n", c);
     self.written = true;

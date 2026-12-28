@@ -74,7 +74,7 @@ test "what configparser's strict reading refuses" {
     try std.testing.expectError(error.InvalidUtf8, ini.parse(T, gpa, "a = \xff\n", .{}));
 }
 
-test "section names as configparser reads them; [DEFAULT] is a section like any other; no interpolation" {
+test "section names as configparser reads them; [DEFAULT] is a section like any other and % and $ are text, unless asked" {
     var value = try ini.parse(ini.Value, gpa, "[a]b] tail\nx = 1\n[DEFAULT]\ny = %(x)s ${x}\n[ spaced ]\n", .{});
     defer value.deinit();
     const v = value.value;
@@ -82,6 +82,182 @@ test "section names as configparser reads them; [DEFAULT] is a section like any 
     try std.testing.expectEqualStrings("1", ini.Value.text(v.section("a]b").?, "x").?);
     try std.testing.expectEqualStrings("%(x)s ${x}", ini.Value.text(v.section("DEFAULT").?, "y").?);
     try std.testing.expectEqual(0, v.section(" spaced ").?.len);
+}
+
+/// configparser's own: `ConfigParser()`, and one with `ExtendedInterpolation()`.
+const basic: ini.Dialect = .{ .interpolation = .basic, .default_section = "DEFAULT" };
+const extended: ini.Dialect = .{ .interpolation = .extended, .default_section = "DEFAULT" };
+
+test "basic interpolation and the default section, as configparser's documentation has them" {
+    // docs.python.org/3/library/configparser.html, "Interpolation of values".
+    var paths = try ini.parse(ini.Value, gpa,
+        \\[Paths]
+        \\home_dir: /Users
+        \\my_dir: %(home_dir)s/lumberjack
+        \\my_pictures: %(my_dir)s/Pictures
+        \\
+        \\[Escape]
+        \\# use a %% to escape the % sign (% is the only character that needs to be escaped):
+        \\gain: 80%%
+        \\
+    , .{ .dialect = basic });
+    defer paths.deinit();
+    const p = paths.value.section("Paths").?;
+    try std.testing.expectEqualStrings("/Users/lumberjack", ini.Value.text(p, "my_dir").?);
+    try std.testing.expectEqualStrings("/Users/lumberjack/Pictures", ini.Value.text(p, "my_pictures").?);
+    try std.testing.expectEqualStrings("80%", ini.Value.text(paths.value.section("Escape").?, "gain").?);
+
+    // The same page's quick start: a default a section gives itself is its own.
+    var forge = try ini.parse(ini.Value, gpa,
+        \\[DEFAULT]
+        \\ServerAliveInterval = 45
+        \\ForwardX11 = yes
+        \\
+        \\[forge.example]
+        \\User = hg
+        \\
+        \\[topsecret.server.example]
+        \\Port = 50022
+        \\ForwardX11 = no
+        \\
+    , .{ .dialect = basic });
+    defer forge.deinit();
+    try std.testing.expectEqual(2, forge.value.members.len);
+    const first = forge.value.section("forge.example").?;
+    try std.testing.expectEqual(3, first.len);
+    try std.testing.expectEqualStrings("user", first[0].key);
+    try std.testing.expectEqualStrings("45", ini.Value.text(first, "serveraliveinterval").?);
+    try std.testing.expectEqualStrings("yes", ini.Value.text(first, "forwardx11").?);
+    const second = forge.value.section("topsecret.server.example").?;
+    try std.testing.expectEqual(3, second.len);
+    try std.testing.expectEqualStrings("no", ini.Value.text(second, "forwardx11").?);
+}
+
+test "extended interpolation: another section's key, read in that section" {
+    // docs.python.org/3/library/configparser.html, `ExtendedInterpolation`.
+    var parsed = try ini.parse(ini.Value, gpa,
+        \\[Common]
+        \\home_dir: /Users
+        \\library_dir: /Library
+        \\system_dir: /System
+        \\macports_dir: /opt/local
+        \\
+        \\[Frameworks]
+        \\Python: 3.2
+        \\path: ${Common:system_dir}/Library/Frameworks/
+        \\
+        \\[Arthur]
+        \\nickname: Two Sheds
+        \\last_name: Jackson
+        \\my_dir: ${Common:home_dir}/twosheds
+        \\my_pictures: ${my_dir}/Pictures
+        \\python_dir: ${Frameworks:path}/Python/Versions/${Frameworks:Python}
+        \\cost: $$5
+        \\
+    , .{ .dialect = extended });
+    defer parsed.deinit();
+    const arthur = parsed.value.section("Arthur").?;
+    try std.testing.expectEqualStrings("/Users/twosheds/Pictures", ini.Value.text(arthur, "my_pictures").?);
+    try std.testing.expectEqualStrings("/System/Library/Frameworks//Python/Versions/3.2", ini.Value.text(arthur, "python_dir").?);
+    try std.testing.expectEqualStrings("$5", ini.Value.text(arthur, "cost").?);
+
+    // A default is read in the section it is taken for, and by its section's own name alone.
+    var defaults = try ini.parse(ini.Value, gpa,
+        \\top = ${who}
+        \\[a]
+        \\who = a
+        \\from = ${DEFAULT:greeting} ${b:greeting}
+        \\[DEFAULT]
+        \\who = all
+        \\greeting = to
+        \\  ${who}
+        \\[b]
+        \\who = b
+        \\
+    , .{ .dialect = extended });
+    defer defaults.deinit();
+    try std.testing.expectEqualStrings("all", defaults.value.get("top").?);
+    const a = defaults.value.section("a").?;
+    try std.testing.expectEqualStrings("to\nall to\nb", ini.Value.text(a, "from").?);
+    try std.testing.expectEqualStrings("to\na", ini.Value.text(a, "greeting").?);
+    try std.testing.expectEqualStrings("to\nb", ini.Value.text(defaults.value.section("b").?, "greeting").?);
+}
+
+test "a section as a type: a number made of others, and a default it has no field for" {
+    const Server = struct { host: []const u8, port: u16, url: []const u8 };
+    const text = "[DEFAULT]\nhost = localhost\nbase = 80\n[server]\nport = %(base)s80\nurl = http://%(HOST)s:%(port)s\n";
+    const T = struct { server: Server };
+    var parsed = try ini.parse(T, gpa, text, .{ .dialect = basic, .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(8080, parsed.value.server.port);
+    try std.testing.expectEqualStrings("http://localhost:8080", parsed.value.server.url);
+    // `base` is the section's as if it stood in it.
+    try std.testing.expectError(error.UnknownField, ini.parse(T, gpa, text, .{ .dialect = basic }));
+}
+
+test "references that are refused: malformed, to no key, to no value, in a circle" {
+    for ([_][]const u8{ "a = 5%\n", "a = %x\n", "a = %(b)\n", "a = %()s\n", "a = %(b)s\n", "[s]\nb = 1\n[t]\na = %(b)s\n" }) |bad| {
+        try std.testing.expectError(error.SyntaxError, ini.parse(ini.Value, gpa, bad, .{ .dialect = basic }));
+    }
+    for ([_][]const u8{ "a = $5\n", "a = ${b\n", "a = ${s:b}\n", "a = ${s:b:c}\n[s]\nb = 1\n", "[s]\nb = 1\n[t]\na = ${s:c}\n", "a = ${DEFAULT:b}\n" }) |bad| {
+        try std.testing.expectError(error.SyntaxError, ini.parse(ini.Value, gpa, bad, .{ .dialect = extended }));
+    }
+    try std.testing.expectError(error.SyntaxError, ini.parse(ini.Value, gpa, "a = %(b)s\nb\n", .{ .dialect = .{ .interpolation = .basic, .keys_without_values = true } }));
+    try std.testing.expectError(error.DepthLimit, ini.parse(ini.Value, gpa, "a = %(a)s\n", .{ .dialect = basic }));
+    try std.testing.expectError(error.DepthLimit, ini.parse(ini.Value, gpa, "a = %(b)s%(b)s\nb = %(a)s%(a)s\n", .{ .dialect = basic }));
+    try std.testing.expectError(error.DepthLimit, ini.parse(ini.Value, gpa, "[s]\na = ${t:b}\n[t]\nb = ${s:a}\n", .{ .dialect = extended }));
+    var diagnostics: core.Diagnostics = .{};
+    try std.testing.expectError(error.SyntaxError, ini.parse(ini.Value, gpa, "a = 1\nb = %(c)s\n", .{ .dialect = basic, .diagnostics = &diagnostics }));
+    try std.testing.expectEqual(2, diagnostics.line);
+    // The default section is given once, as any other.
+    try std.testing.expectError(error.DuplicateField, ini.parse(ini.Value, gpa, "[DEFAULT]\na = 1\n[DEFAULT]\nb = 1\n", .{ .dialect = basic }));
+}
+
+test "a few lines that refer to more than any limit end at one" {
+    // Twelve values, each ten of the one before: 10^12 bytes, or none and as much work.
+    for ([_]struct { []const u8, anyerror }{ .{ "0123456789", error.LengthLimit }, .{ "", error.WorkLimit } }) |case| {
+        var input: std.Io.Writer.Allocating = .init(gpa);
+        defer input.deinit();
+        try input.writer.print("[DEFAULT]\nv0 = {s}\n", .{case[0]});
+        for (1..13) |i| {
+            try input.writer.print("v{d} = ", .{i});
+            for (0..10) |_| try input.writer.print("%(v{d})s", .{i - 1});
+            try input.writer.writeAll("\n");
+        }
+        try input.writer.writeAll("[s]\na = %(v12)s\n");
+        const T = struct { s: struct { a: []const u8 } };
+        try std.testing.expectError(case[1], ini.parse(T, gpa, input.written(), .{ .dialect = basic, .ignore_unknown_fields = true, .limits = .{ .string_bytes = .fromRaw(1 << 16), .work = 1 << 22 } }));
+    }
+    // Defaults are counted in each section that has them.
+    const many = "[DEFAULT]\na = 1\nb = 1\n[s]\nc = 1\n";
+    try std.testing.expectError(error.ItemLimit, ini.parse(ini.Value, gpa, many, .{ .dialect = basic, .limits = .{ .container_items = 2 } }));
+    var fits = try ini.parse(ini.Value, gpa, many, .{ .dialect = basic, .limits = .{ .container_items = 3 } });
+    fits.deinit();
+}
+
+test "written in a dialect that interpolates: each sign doubled, and no default section" {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const Section = struct { lines: []const u8 };
+    const value: struct { gain: []const u8, s: Section } = .{ .gain = "80% $5", .s = .{ .lines = "%(a)s\n%%" } };
+    try ini.write(&out.writer, value, .{ .dialect = basic });
+    try std.testing.expectEqualStrings("gain = 80%% $5\n\n[s]\nlines = %%(a)s\n\t%%%%\n", out.written());
+    out.clearRetainingCapacity();
+    try ini.write(&out.writer, value, .{ .dialect = extended });
+    try std.testing.expectEqualStrings("gain = 80% $$5\n\n[s]\nlines = %(a)s\n\t%%\n", out.written());
+    try std.testing.expectError(error.UnsupportedValue, ini.write(&out.writer, struct { DEFAULT: Section }{ .DEFAULT = .{ .lines = "" } }, .{ .dialect = basic }));
+}
+
+test "a document resolved when memory runs out leaks nothing" {
+    const Sweep = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var parsed = try ini.parse(ini.Value, allocator, "[DEFAULT]\nA = one\n  two\nb = ${a}/${s:c}\n[s]\nc = ${a}$$\n[t]\nd = ${b}${b}\n", .{ .dialect = extended });
+            defer parsed.deinit();
+            try std.testing.expectEqualStrings("one\ntwo/one\ntwo$one\ntwo/one\ntwo$", ini.Value.text(parsed.value.section("t").?, "d").?);
+        }
+    };
+    var no_resize: shakedown.alloc.NoResize = .init(gpa);
+    try std.testing.checkAllAllocationFailures(no_resize.allocator(), Sweep.run, .{});
 }
 
 test "other dialects: inline comments, keys without values, no continuation, keys as written" {
@@ -251,6 +427,11 @@ const dialects = [_]ini.Dialect{
     .{ .inline_comment_prefixes = &.{ ";", "#" }, .keys_without_values = true },
     .{ .continuation = false, .lowercase_keys = false, .delimiters = ":" },
 };
+/// Dialects that resolve: what one reads may be text that no value is written as.
+const resolving = [_]ini.Dialect{
+    .{ .interpolation = .basic, .default_section = "a" },
+    .{ .interpolation = .extended, .default_section = "b", .keys_without_values = true },
+};
 const alphabet = "ab_ -[]=:;#\t\nÉé.%$";
 
 fn generatedText(case: *shakedown.Case, max: usize) ![]const u8 {
@@ -288,7 +469,7 @@ fn generatedMembers(case: *shakedown.Case, sections: bool) ![]const ini.Member {
 /// A generated document that writes reads back as itself, in each dialect.
 fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     const value: ini.Value = .{ .members = try generatedMembers(case, true) };
-    for (dialects) |d| {
+    for (dialects ++ resolving) |d| {
         var out: std.Io.Writer.Allocating = .init(case.gpa);
         defer out.deinit();
         ini.write(&out.writer, value, .{ .dialect = d }) catch |err| switch (err) {
@@ -343,6 +524,30 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
         try std.testing.expect(back.value.eql(parsed.value));
     }
 }
+const referring = [_][]const u8{
+    "a = %(b)s!\nb = 1%%\n[s]\nc = %(a)s\n[a]\nd = %(c)s\nb = 2\n",
+    "a = ${b}!\nb = 1$$\n[s]\nc = ${b:d}\nflag\n[b]\nd = ${a}\na = 2\n",
+};
+fn anyReferences(_: void, case: *shakedown.Case) anyerror!void {
+    var buffer: [200]u8 = undefined;
+    const input = gen.mutated(case.source, &buffer, &referring);
+    case.note("input: {s}", .{input});
+    case.note("bytes: {x}", .{input});
+    for (resolving) |d| {
+        var parsed = ini.parse(ini.Value, case.gpa, input, .{ .dialect = d, .limits = .{ .work = 1 << 16 } }) catch continue;
+        defer parsed.deinit();
+        var out: std.Io.Writer.Allocating = .init(case.gpa);
+        defer out.deinit();
+        // What is put together of others may have white space at a line's end, say.
+        ini.write(&out.writer, parsed.value, .{ .dialect = d }) catch |err| switch (err) {
+            error.UnsupportedValue => continue,
+            else => return err,
+        };
+        var back = try ini.parse(ini.Value, case.gpa, out.written(), .{ .dialect = d });
+        defer back.deinit();
+        try std.testing.expect(back.value.eql(parsed.value));
+    }
+}
 
 test "fuzz: any bytes are a document or refused, and a document read writes and reads back as itself" {
     try shakedown.check(gpa, {}, anyBytes, .{
@@ -353,6 +558,10 @@ test "fuzz: any bytes are a document or refused, and a document read writes and 
             "0:1:2:4:11:5:1:5d",
         },
     });
+}
+
+test "fuzz: any bytes are resolved or refused, and what is written of them reads back as itself" {
+    try shakedown.check(gpa, {}, anyReferences, .{ .cases = 3000 });
 }
 
 test "a map's keys spelled on their serializer's stack are held past the call that spelled them" {

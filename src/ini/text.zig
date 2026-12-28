@@ -3,6 +3,25 @@
 const std = @import("std");
 const xenoglyph = @import("xenoglyph");
 
+/// How a value refers to another, as configparser's interpolations do:
+/// `basic` as its `BasicInterpolation`, `%(name)s` the value of a key of the
+/// same section and `%%` a `%`; `extended` as its `ExtendedInterpolation`,
+/// `${name}`, `${section:name}` of another section, and `$$` a `$`.
+pub const Interpolation = enum {
+    none,
+    basic,
+    extended,
+
+    /// The byte a reference begins with, and which two of are one.
+    pub fn sign(self: Interpolation) ?u8 {
+        return switch (self) {
+            .none => null,
+            .basic => '%',
+            .extended => '$',
+        };
+    }
+};
+
 /// How a document is spelled. The defaults are Python's configparser's, the
 /// most specified INI: `#` and `;` comment lines, no comment after a value,
 /// `=` and `:` between a key and its value, a value continued on the lines
@@ -25,18 +44,31 @@ pub const Dialect = struct {
     /// A line with no delimiter is a key with no value, a null
     /// (configparser's `allow_no_value`); off, it is refused.
     keys_without_values: bool = false,
+    /// What a value's text may refer to other values by; `none` reads `%`
+    /// and `$` as text. A value written has each sign doubled, and so reads
+    /// back as itself.
+    interpolation: Interpolation = .none,
+    /// The section whose keys every other section has where it gives none of
+    /// its own, `"DEFAULT"` in configparser. It is no member of the document
+    /// itself, and none is written by its name. With `null` a section of any
+    /// name is a section.
+    default_section: ?[]const u8 = null,
 
     /// A dialect a document can be read in: some delimiter, each an ASCII
-    /// byte that is not white space or `[`, and every comment prefix some
-    /// bytes with no line break.
+    /// byte that is not white space or `[`, every comment prefix some bytes
+    /// with no line break, neither of them with the interpolation's sign,
+    /// and a default section's name some bytes on one line.
     pub fn valid(d: Dialect) bool {
         if (d.delimiters.len == 0) return false;
-        for (d.delimiters) |b| if (b >= 0x80 or whitespace(b) or b == '[') return false;
-        for (d.comment_prefixes) |p| if (!prefix(p)) return false;
-        for (d.inline_comment_prefixes) |p| if (!prefix(p)) return false;
-        return true;
+        const sign = d.interpolation.sign();
+        for (d.delimiters) |b| if (b >= 0x80 or whitespace(b) or b == '[' or b == sign) return false;
+        for (d.comment_prefixes) |p| if (!prefix(p, sign)) return false;
+        for (d.inline_comment_prefixes) |p| if (!prefix(p, sign)) return false;
+        const name = d.default_section orelse return true;
+        return name.len != 0 and std.mem.findScalar(u8, name, '\n') == null;
     }
-    fn prefix(p: []const u8) bool {
+    fn prefix(p: []const u8, sign: ?u8) bool {
+        if (sign) |s| if (std.mem.findScalar(u8, p, s) != null) return false;
         return p.len != 0 and std.mem.findAny(u8, p, "\r\n") == null;
     }
 };
@@ -126,6 +158,34 @@ pub fn sectionName(text: []const u8) ?[]const u8 {
     return text[1..close];
 }
 
+/// What a sign in a value begins: the sign itself, written twice, or a
+/// reference to a key's value, in the section it is read in or in another.
+/// `len` is how much of the text it is.
+pub const Reference = struct {
+    len: usize,
+    to: union(enum) { sign, key: []const u8, other: struct { section: []const u8, key: []const u8 } },
+};
+/// The reference `s` begins with, its first byte an interpolation's sign: in
+/// basic form `%%` or `%(name)s`, in extended form `$$`, `${name}` or
+/// `${section:name}`. A sign alone, a name that is empty or not closed, and
+/// a second `:` are syntax errors, as they are configparser's.
+pub fn reference(s: []const u8) error{SyntaxError}!Reference {
+    if (s.len < 2) return error.SyntaxError;
+    if (s[1] == s[0]) return .{ .len = 2, .to = .sign };
+    const basic = s[0] == '%';
+    if (s[1] != @as(u8, if (basic) '(' else '{')) return error.SyntaxError;
+    const close = std.mem.findScalarPos(u8, s, 2, if (basic) ')' else '}') orelse return error.SyntaxError;
+    if (close == 2) return error.SyntaxError;
+    const name = s[2..close];
+    if (basic) {
+        if (close + 1 == s.len or s[close + 1] != 's') return error.SyntaxError;
+        return .{ .len = close + 2, .to = .{ .key = name } };
+    }
+    const colon = std.mem.findScalar(u8, name, ':') orelse return .{ .len = close + 1, .to = .{ .key = name } };
+    if (std.mem.findScalarPos(u8, name, colon + 1, ':') != null) return error.SyntaxError;
+    return .{ .len = close + 1, .to = .{ .other = .{ .section = name[0..colon], .key = name[colon + 1 ..] } } };
+}
+
 /// Whether lowercasing `key` may change it: an ASCII capital or a byte past ASCII.
 pub fn needsLower(key: []const u8) bool {
     for (key) |b| if (b >= 0x80 or (b >= 'A' and b <= 'Z')) return true;
@@ -167,8 +227,10 @@ fn isLower(key: []const u8) bool {
     return at == key.len;
 }
 /// Whether a section named `name` reads back as itself from `[name]`: some
-/// bytes, no line feed, no comment's start after white space in it.
+/// bytes, no line feed, no comment's start after white space in it, and not
+/// the dialect's default section, whose keys are every section's.
 pub fn writableSection(name: []const u8, d: Dialect) bool {
+    if (d.default_section) |default| if (std.mem.eql(u8, name, default)) return false;
     return name.len != 0 and std.mem.findScalar(u8, name, '\n') == null and afterSpace(name, d) == null;
 }
 /// Where an inline comment starts after white space in `s`, past its first byte.
@@ -240,4 +302,31 @@ test "a line's content, comments and section names as configparser reads them" {
     try std.testing.expectEqual(true, boolean("YES").?);
     try std.testing.expectEqual(false, boolean("Off").?);
     try std.testing.expect(boolean("2") == null);
+}
+
+test "a reference as configparser's two interpolations read one" {
+    try std.testing.expectEqual(2, (try reference("%%x")).len);
+    try std.testing.expect((try reference("$$")).to == .sign);
+    const basic = try reference("%(a b)s/c");
+    try std.testing.expectEqualStrings("a b", basic.to.key);
+    try std.testing.expectEqual("%(a b)s".len, basic.len);
+    try std.testing.expectEqualStrings("a", (try reference("${a}s")).to.key);
+    const other = try reference("${s t:k}.");
+    try std.testing.expectEqualStrings("s t", other.to.other.section);
+    try std.testing.expectEqualStrings("k", other.to.other.key);
+    try std.testing.expectEqual("${s t:k}".len, other.len);
+    for ([_][]const u8{ "%", "% ", "%()s", "%(a)", "%(a)d", "%(a", "%{a}s", "$", "$a", "${}", "${a", "${a:b:c}", "$(a)s" }) |bad| {
+        try std.testing.expectError(error.SyntaxError, reference(bad));
+    }
+}
+
+test "a dialect's comments and delimiters leave its interpolation's sign alone" {
+    try std.testing.expect((Dialect{ .interpolation = .basic, .default_section = "DEFAULT" }).valid());
+    try std.testing.expect((Dialect{ .comment_prefixes = &.{"%"} }).valid());
+    try std.testing.expect(!(Dialect{ .comment_prefixes = &.{"%"}, .interpolation = .basic }).valid());
+    try std.testing.expect(!(Dialect{ .inline_comment_prefixes = &.{"a$"}, .interpolation = .extended }).valid());
+    try std.testing.expect(!(Dialect{ .delimiters = "=$", .interpolation = .extended }).valid());
+    try std.testing.expect(!(Dialect{ .default_section = "" }).valid());
+    try std.testing.expect(!writableSection("DEFAULT", .{ .default_section = "DEFAULT" }));
+    try std.testing.expect(writableSection("DEFAULT", .{}));
 }

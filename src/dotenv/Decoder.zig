@@ -2,14 +2,16 @@
 //! reads them (`text.zig`): `KEY=value` and `export KEY=value` lines, a value
 //! unquoted, trimmed and cut at a `#` after white space, or in single or
 //! double quotes across lines with their escapes, and a key with no `=`.
-//! Nothing is interpolated: `$` is text. Every value is text until the type
+//! `$` is text unless `Variables` says otherwise. Every value is text until the type
 //! asks, typed as INI's values are (`ini/Decoder.zig`'s `typed`): a number in
 //! JSON's spelling, a boolean as configparser's `getboolean` reads one. An
 //! empty value is empty text, as python-dotenv's `""`, and a key with no `=`
 //! a null, as its `None`, where the type takes one. A key given twice
 //! is refused, where python-dotenv keeps the last; a line python-dotenv skips
 //! as an error is a syntax error. A value with no escape read is borrowed
-//! from the input; one with escapes is unescaped in the arena.
+//! from the input; one with escapes is unescaped in the arena, and one with
+//! a variable made there, within the limits on a string, on work and on
+//! memory: each line may double what the one before it made.
 const std = @import("std");
 const core = @import("../core.zig");
 const key_index = @import("../core/key_index.zig");
@@ -29,14 +31,32 @@ pub const capabilities: core.Capabilities = .{
 pub const parseInteger = ini.parseInteger;
 pub const parseFloat = ini.parseFloat;
 
+/// What `${NAME}` and `${NAME:-default}` are in a value that is unquoted or in
+/// double quotes. In single quotes they are text, always.
+pub const Variables = union(enum) {
+    /// Text, as any other.
+    text,
+    /// The value the file gave `NAME` above that line, and where it gave none
+    /// the default, or empty text.
+    file,
+    /// The same, but a name the file has not given is looked for here before
+    /// its default: the process's environment, or any map of names. It is
+    /// only read, and only during the parse.
+    environment: *const std.process.Environ.Map,
+};
+
 const Phase = enum { start, members, done };
 /// A binding, and whether its key is the reader's own: a quoted key with a
 /// carriage return in it, which reads as a line feed.
-const Entry = struct { binding: text.Binding, key_lifetime: core.Lifetime };
+/// `made` is its value once it is read, where a later one may name it.
+const Entry = struct { binding: text.Binding, key_lifetime: core.Lifetime, made: []const u8 = "" };
 
 input: []const u8,
+variables: Variables,
 loaded: bool,
 bindings: std.ArrayList(Entry),
+/// The bindings by key, held past `load` where a variable may name one.
+keys: key_index.Names(usize),
 allocator: std.mem.Allocator,
 phase: Phase,
 /// The next binding, and whether its key has been read.
@@ -47,11 +67,13 @@ current: usize,
 const Self = @This();
 
 /// Starts `self` over `bytes`, which the caller has charged to `c.input`.
-pub fn init(self: *Self, c: *core.Context, bytes: []const u8) void {
+pub fn init(self: *Self, c: *core.Context, bytes: []const u8, variables: Variables) void {
     self.* = .{
         .input = bytes,
+        .variables = variables,
         .loaded = false,
         .bindings = .empty,
+        .keys = .{},
         .allocator = c.allocator(),
         .phase = .start,
         .member = 0,
@@ -61,6 +83,7 @@ pub fn init(self: *Self, c: *core.Context, bytes: []const u8) void {
 }
 pub fn deinit(self: *Self) void {
     self.bindings.deinit(self.allocator);
+    self.keys.deinit(self.allocator);
     self.* = undefined;
 }
 /// Where the binding being read starts.
@@ -92,8 +115,6 @@ fn load(self: *Self, c: *core.Context) Error!void {
     try c.chargeWork(input.len);
     if (!std.unicode.utf8ValidateSlice(input)) return error.InvalidUtf8;
     const a = self.allocator;
-    var keys: key_index.Names(void) = .{};
-    defer keys.deinit(a);
     // A byte-order mark first is not text, as python-dotenv takes it off.
     var at: usize = if (std.mem.startsWith(u8, input, "\u{feff}")) 3 else 0;
     while (at < input.len) {
@@ -110,9 +131,12 @@ fn load(self: *Self, c: *core.Context) Error!void {
             b.key = out[0..text.lineFeeds(b.key, out)];
             lifetime = .owned;
         }
-        if ((keys.add(a, c, b.key, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
+        if ((self.keys.add(a, c, b.key, self.bindings.items.len) catch |err| return failure(c, err)) != null) return error.DuplicateField;
         self.bindings.append(a, .{ .binding = b, .key_lifetime = lifetime }) catch |err| return failure(c, err);
     }
+    if (self.variables != .text) return;
+    self.keys.deinit(a);
+    self.keys = .{};
 }
 
 pub fn atEnd(self: *Self) Error!bool {
@@ -151,7 +175,7 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
                 if (request.nullable or request.expected == .unknown) return .none;
                 return error.UnexpectedType;
             };
-            const s = try self.value(c, v);
+            const s = try self.value(c, v, self.member - 1);
             if (s.bytes.len == 0) return switch (request.expected) {
                 .unit => .unit,
                 .bytes => .{ .bytes = s },
@@ -162,9 +186,61 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
     }
 }
 
+/// The value of the binding at `i`: its text, with its variables expanded
+/// where they are to be, and held for those after it.
+fn value(self: *Self, c: *core.Context, v: text.Value, i: usize) Error!core.Span {
+    const written = try unescaped(c, v);
+    if (self.variables == .text) return written;
+    const made = if (v.quoting == .single) written else try self.expanded(c, written, i);
+    self.bindings.items[i].made = made.bytes;
+    return made;
+}
+/// `written`, the value of the binding at `i`, with what each variable stands
+/// for in its place, which is not looked through again. With none in it, it
+/// is as it was.
+fn expanded(self: *Self, c: *core.Context, written: core.Span, i: usize) Error!core.Span {
+    const source = written.bytes;
+    try c.chargeWork(source.len);
+    var out: std.ArrayList(u8) = .empty;
+    var any = false;
+    // What is before `copied` is in `out`; what is before `from` holds no variable.
+    var copied: usize = 0;
+    var from: usize = 0;
+    while (true) switch (text.variable(source, from)) {
+        .none => break,
+        .text => |t| {
+            try c.chargeWork(t.read);
+            from = t.next;
+        },
+        .variable => |v| {
+            any = true;
+            try c.chargeWork(v.end - v.start);
+            try ini.extend(c, self.allocator, &out, source[copied..v.start]);
+            try ini.extend(c, self.allocator, &out, try self.lookup(c, v.name, i) orelse v.default);
+            copied = v.end;
+            from = v.end;
+        },
+    };
+    if (!any) return written;
+    try ini.extend(c, self.allocator, &out, source[copied..]);
+    return .{ .bytes = out.items, .lifetime = .owned };
+}
+/// What `name` stands for in the binding at `i`: the value of the key above
+/// it, empty where that key has none, or the environment's.
+fn lookup(self: *const Self, c: *core.Context, name: []const u8, i: usize) Error!?[]const u8 {
+    if (try self.keys.get(c, name)) |given| if (given < i) return self.bindings.items[given].made;
+    const map = switch (self.variables) {
+        .text, .file => return null,
+        .environment => |m| m,
+    };
+    const found = map.get(name) orelse return null;
+    // The file was checked for UTF-8 whole; this is not of it.
+    try c.chargeWork(found.len);
+    if (!std.unicode.utf8ValidateSlice(found)) return error.InvalidUtf8;
+    return found;
+}
 /// A value's text: borrowed, or unescaped in the arena.
-fn value(self: *Self, c: *core.Context, v: text.Value) Error!core.Span {
-    _ = self;
+fn unescaped(c: *core.Context, v: text.Value) Error!core.Span {
     if (!text.rewritten(v)) {
         try c.span(v.body.len, false);
         return .{ .bytes = v.body, .lifetime = .borrowed };

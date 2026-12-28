@@ -10,6 +10,7 @@ const syntax = @import("text.zig");
 pub const Format = WireDecoder.Format;
 pub const capabilities = WireDecoder.capabilities;
 pub const Dialect = syntax.Dialect;
+pub const Interpolation = syntax.Interpolation;
 pub const Value = @import("Value.zig").Value;
 pub const Member = @import("Value.zig").Member;
 pub const Part = @import("Value.zig").Part;
@@ -21,7 +22,7 @@ pub const ParseOptions = struct {
     ignore_unknown_fields: bool = false,
     diagnostics: ?*core.Diagnostics = null,
 };
-const valid_dialect = "a delimiter, each an ASCII byte that is not white space or `[`, and comment prefixes of some bytes and no line break";
+const valid_dialect = "a delimiter, each an ASCII byte that is not white space or `[`, and comment prefixes of some bytes and no line break, none with the interpolation's sign, and a default section's name of some bytes on one line";
 fn Decode(comptime T: type) type {
     return struct {
         pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;

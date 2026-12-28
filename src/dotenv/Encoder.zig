@@ -1,7 +1,8 @@
 //! A .env file written from a record: a `KEY=value` line for each member, the
 //! value quoted only where it must be to read back as itself (`text.quotingOf`):
-//! unquoted, in single quotes, or in double quotes with `\\`, `\"`, `\n` and
-//! `\r` escaped. A key is in single quotes where it holds `=`, `#` or white
+//! unquoted, in single quotes with `\\` and `\'` escaped, or in double quotes
+//! with `\\`, `\"`, `\n` and `\r` escaped. One with a `$` is in single quotes, so
+//! that a reader that expands variables reads it as it is. A key is in single quotes where it holds `=`, `#` or white
 //! space. A null is a key with no `=`. What would not read back as itself is
 //! refused, `UnsupportedValue`: a key that is empty, or would need quotes and
 //! holds `'`; a record or a sequence as a value. A map's key given twice is
@@ -67,25 +68,21 @@ fn line(self: *Self, value: []const u8, c: *core.Context) Error!void {
     if (!std.unicode.utf8ValidateSlice(value)) return error.UnsupportedValue;
     try self.startLine(true, c);
     try c.chargeWork(value.len);
-    switch (syntax.quotingOf(value)) {
-        .none => try self.put(value, c),
-        .single => {
-            try self.put("'", c);
-            try self.put(value, c);
-            try self.put("'", c);
-        },
-        .double => {
-            try self.put("\"", c);
-            var from: usize = 0;
-            for (value, 0..) |b, i| if (syntax.doubleEscape(b)) |escape| {
-                try self.put(value[from..i], c);
-                try self.put(escape, c);
-                from = i + 1;
-            };
-            try self.put(value[from..], c);
-            try self.put("\"", c);
-        },
-    }
+    const quoting = syntax.quotingOf(value);
+    const quote: []const u8 = switch (quoting) {
+        .none => "",
+        .single => "'",
+        .double => "\"",
+    };
+    try self.put(quote, c);
+    var from: usize = 0;
+    if (quoting != .none) for (value, 0..) |b, i| if (syntax.escapeOf(quoting, b)) |escape| {
+        try self.put(value[from..i], c);
+        try self.put(escape, c);
+        from = i + 1;
+    };
+    try self.put(value[from..], c);
+    try self.put(quote, c);
     try self.put("\n", c);
 }
 

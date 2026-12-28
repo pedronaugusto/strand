@@ -1,11 +1,13 @@
 //! INI documents on the shared core, in Python configparser's dialect unless
 //! another is given: `[section]` headers, `key = value` lines, comments,
-//! values continued on indented lines. No interpolation: `%(name)s` and
-//! `${name}` are text.
+//! values continued on indented lines. The dialect says whether values refer
+//! to others, `%(name)s` or `${name}`, and whether a section gives its keys to
+//! the rest.
 const api = @import("ini/api.zig");
 pub const Format = api.Format;
 pub const capabilities = api.capabilities;
 pub const Dialect = api.Dialect;
+pub const Interpolation = api.Interpolation;
 pub const Value = api.Value;
 pub const Member = api.Member;
 pub const Part = api.Part;

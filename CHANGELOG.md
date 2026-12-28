@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Bytes as text that stands for them, in every format: `.as = .base64` (written with its padding), `.base64url` (without) and `.hex` (lower case) on slices and arrays of bytes, and lists and maps of them. Padding is read there or not and hexadecimal in either case; anything else that stands for no bytes is `error.SyntaxError`. CBOR and MessagePack write the bytes themselves and read either. The JSON Schema names the `contentEncoding`.
 - `.flatten = true` on a field, in every format: a record's members stand among its parent's, and a map with `[]const u8` keys, `core.Pairs` or one of std's, keeps the members no field names. Names are checked for a collision when they are compiled and for a repeat when they are read. CSV reads what a map keeps and cannot write it. The JSON Schema has the members as properties and what is kept as `additionalProperties`.
 - `.untagged = true` on a union: written as what its arm holds alone, and read as the first arm the value fits, in JSON, JSON5, ZON, TOML, YAML, XML, CBOR and MessagePack. The other formats refuse it when it is compiled, `json.tagOf` too. The JSON Schema is `anyOf` the arms.
+- `ini.Dialect.interpolation`: `.basic` puts the value of a key in place of `%(name)s`, `.extended` in place of `${name}` and `${section:name}`, as configparser's two interpolations do, and a write in such a dialect doubles their signs. `ini.Dialect.default_section`: the section whose keys every other has where it gives none, configparser's `[DEFAULT]`. Off unless named. `ini.Interpolation` is the kinds.
+- `dotenv.ParseOptions.variables`: `${NAME}` and `${NAME:-default}` expanded in values that are not in single quotes, by the keys above them (`.file`) or by those and a map of names (`.environment`). Off unless asked. `dotenv.Variables` is the kinds.
 - `core.Capabilities.binary`: a format has bytes apart from text.
 - `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes or that stands for bytes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
 - `core.Capabilities.tagged_text`: a format's own values that have a text come as a tag and that text.
@@ -38,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `yaml.write` and `yaml.writeStream` write a string of several lines as a literal block (`|`) where one holds it, and not double-quoted on one line; `.block_text = false` writes it as before. A string `<<` is quoted, which a reader of merge keys would merge.
+- `dotenv.write` puts a value with a `$` in single quotes, where it was unquoted or in double quotes: a reader that expands variables reads it as it is. It is in double quotes still where it has a carriage return.
 - Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.
 
 ## [0.18.0] - 2026-12-25

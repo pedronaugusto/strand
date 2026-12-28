@@ -41,7 +41,7 @@ test "a service's environment, as python-dotenv reads it" {
     try std.testing.expect(v.DEBUG);
     try std.testing.expectEqualStrings("Hello,\n\tworld \"!\"", v.GREETING);
     try std.testing.expectEqualStrings("-----BEGIN KEY-----\nabc\n-----END KEY-----", v.KEY);
-    // No interpolation: `$` is text.
+    // `$` is text unless the parse says what a variable stands for.
     try std.testing.expectEqualStrings("${COST}$5", v.PRICE);
     try std.testing.expect(v.NOTE == null);
     try std.testing.expectEqualStrings("", v.EMPTY);
@@ -126,7 +126,77 @@ test "written: quoted only where it must be, a null a key alone" {
     try std.testing.expectError(error.DuplicateField, dotenv.write(&out.writer, Env{ .items = &twice }, .{}));
 }
 
-const alphabet = "ab_ -=#'\"\\$\t\n\r.:";
+fn expectEnv(input: []const u8, variables: dotenv.Variables, expected: []const []const u8) !void {
+    var parsed = try dotenv.parse(Env, gpa, input, .{ .variables = variables });
+    defer parsed.deinit();
+    try std.testing.expectEqual(expected.len, parsed.value.items.len);
+    for (expected, parsed.value.items) |e, item| try std.testing.expectEqualStrings(e, item.value orelse "null");
+}
+
+test "variables: the file's own above the line, a default, empty text" {
+    try expectEnv("A=1\nB=${A}2\nC=\"${B}\\n${A}\"\nD='${A}'\n", .file, &.{ "1", "12", "12\n1", "${A}" });
+    // `$b` is text, a name not given is empty, a default stands for it.
+    try expectEnv("a=$b\nb=${c}\nd=x${c:-y}z\ne=${a:-no}\n", .file, &.{ "$b", "", "xyz", "$b" });
+    // A name given empty has no use for the default, nor has one with no value.
+    try expectEnv("a=\nb\nc=[${a:-x}${b:-y}]\n", .file, &.{ "", "null", "[]" });
+    // A name given below the line is not given yet, and a value is not looked through again.
+    try expectEnv("a=${b:-early}\nb='${a}'\nc=${b}\n", .file, &.{ "early", "${a}", "${a}" });
+    // Not a variable's form.
+    try expectEnv("a=1\nb=${a\nc=${a:1}\nd=$ {a}\ne=${a:${a}}\n", .file, &.{ "1", "${a", "${a:1}", "$ {a}", "${a:1}" });
+}
+
+test "variables from an environment, which the file goes before" {
+    var environment: std.process.Environ.Map = .init(gpa);
+    defer environment.deinit();
+    try environment.put("HOME", "/home/x");
+    try environment.put("PORT", "1");
+    try environment.put("BAD", "\xff");
+    try expectEnv("DATA=${HOME}/data\nP=${PORT}\nPORT=2\nQ=${PORT}\nR=${NONE:-r}${NONE}\n", .{ .environment = &environment }, &.{ "/home/x/data", "1", "2", "2", "r" });
+    try std.testing.expectError(error.InvalidUtf8, dotenv.parse(Env, gpa, "A=${BAD}\n", .{ .variables = .{ .environment = &environment } }));
+
+    const T = struct { PORT: u16, URL: []const u8 };
+    var typed = try dotenv.parseOwned(T, gpa, "BASE=80\nPORT=${BASE}80\nURL=http://${HOST:-localhost}:${PORT}\n", .{ .variables = .file, .ignore_unknown_fields = true });
+    defer typed.deinit();
+    try std.testing.expectEqual(8080, typed.value.PORT);
+    try std.testing.expectEqualStrings("http://localhost:8080", typed.value.URL);
+}
+
+test "lines that each repeat the one before end at a limit" {
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    try input.writer.writeAll("V0=0123456789\n");
+    for (1..13) |i| {
+        try input.writer.print("V{d}=", .{i});
+        for (0..10) |_| try input.writer.print("${{V{d}}}", .{i - 1});
+        try input.writer.writeAll("\n");
+    }
+    try std.testing.expectError(error.LengthLimit, dotenv.parse(Env, gpa, input.written(), .{ .variables = .file, .limits = .{ .string_bytes = .fromRaw(1 << 16) } }));
+    try std.testing.expectError(error.AllocationLimit, dotenv.parse(Env, gpa, input.written(), .{ .variables = .file, .limits = .{ .allocation_bytes = .fromRaw(1 << 16) } }));
+    try std.testing.expectError(error.WorkLimit, dotenv.parse(Env, gpa, input.written(), .{ .variables = .file, .limits = .{ .work = 1 << 14 } }));
+}
+
+test "a file expanded when memory runs out leaks nothing" {
+    const Sweep = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var parsed = try dotenv.parse(Env, allocator, "A=\"a\\tb\"\nB=${A}${A}\nC=${B}${D:-d}\n", .{ .variables = .file });
+            defer parsed.deinit();
+            try std.testing.expectEqualStrings("a\tba\tbd", parsed.value.items[2].value.?);
+        }
+    };
+    var no_resize: shakedown.alloc.NoResize = .init(gpa);
+    try std.testing.checkAllAllocationFailures(no_resize.allocator(), Sweep.run, .{});
+}
+
+test "a $ is written in single quotes, where a reader that expands leaves it" {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const value: struct { A: []const u8, B: []const u8, C: []const u8 } = .{ .A = "$5", .B = "it's ${A}\n\\", .C = "5\r$" };
+    try dotenv.write(&out.writer, value, .{});
+    try std.testing.expectEqualStrings("A='$5'\nB='it\\'s ${A}\n\\\\'\nC=\"5\\r$\"\n", out.written());
+    try expectEnv(out.written(), .file, &.{ value.A, value.B, value.C });
+}
+
+const alphabet = "ab_ -=#'\"\\$\t\n\r.:{}";
 fn generatedText(case: *shakedown.Case, max: usize, unicode: bool) ![]const u8 {
     const n = gen.intRange(case.source, usize, 0, max);
     var out: std.ArrayList(u8) = .empty;
@@ -159,6 +229,15 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
         try std.testing.expectEqualStrings(w.key, r.key);
         if (w.value) |text| try std.testing.expectEqualStrings(text, r.value.?) else try std.testing.expect(r.value == null);
     }
+    // And read by a parse that expands, but for a `${` beside a carriage return.
+    for (items) |item| if (item.value) |text| {
+        if (std.mem.findScalar(u8, text, '$') != null and std.mem.findScalar(u8, text, '\r') != null) return;
+    };
+    var expanding = try dotenv.parse(Env, case.gpa, out.written(), .{ .variables = .file });
+    defer expanding.deinit();
+    for (items, expanding.value.items) |w, r| {
+        if (w.value) |text| try std.testing.expectEqualStrings(text, r.value.?) else try std.testing.expect(r.value == null);
+    }
 }
 
 test "fuzz: generated files that write read back as themselves" {
@@ -168,12 +247,18 @@ test "fuzz: generated files that write read back as themselves" {
 const examples = [_][]const u8{
     "# c\nexport A=1 # n\nB = 'x\ny'\nC=\"a\\nb\\\"\" # d\nD\nE=\n",
     "'k k'=v\r\nF=G=H\r\nI=  #j\r\nK=\"\\d\\'\"\n",
+    "A=1\nB=${A}\nC=\"${B:-${A}}\"\nD=${E:-e}${A\n",
     "\u{feff}L='it\\'s'\n  M=\u{a0}n o\u{2028}\nexport=x\n",
 };
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [160]u8 = undefined;
     const input = gen.mutated(case.source, &buffer, &examples);
     case.note("input: {f}", .{std.zig.fmtString(input)});
+    // Expanded, it is a file or refused.
+    if (dotenv.parse(Env, case.gpa, input, .{ .variables = .file, .limits = .{ .work = 1 << 16 } })) |expanded| {
+        var file = expanded;
+        file.deinit();
+    } else |_| {}
     var parsed = dotenv.parse(Env, case.gpa, input, .{ .limits = .{ .work = 1 << 16 } }) catch return;
     defer parsed.deinit();
     // What is read writes, and reads back as itself.

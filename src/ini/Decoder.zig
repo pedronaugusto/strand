@@ -12,6 +12,13 @@
 //! a key in one, given twice is refused, as configparser's strict mode does.
 //! A value on one line is borrowed from the input; one continued is joined
 //! in the arena.
+//!
+//! Where the dialect names a default section, each other section has its keys
+//! after its own, but for those it gives itself. Where it interpolates, a
+//! value that refers to others is made in the arena, once for each value read,
+//! within the limits on a string, on work and on memory: a few lines may refer
+//! to more text than any reader holds. References nest as deep as
+//! `limits.depth`, past which is every one that comes back to itself.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -42,16 +49,23 @@ pub fn parseFloat(comptime T: type, lexeme: []const u8, exact: bool, c: *core.Co
 
 /// A key, as the dialect folds it, and where its value's lines are in
 /// `pieces`; none for a key with no value.
-const Entry = struct { key: []const u8, lifetime: core.Lifetime, at: usize, first: usize, lines: ?usize };
+/// `joined` once a continued value's lines are one piece, in the arena.
+const Entry = struct { key: []const u8, lifetime: core.Lifetime, at: usize, first: usize, lines: ?usize, joined: bool = false };
 /// A section and where its keys are in `entries`. The first is the keys
-/// before any section, with no name of its own.
-const Section = struct { name: []const u8, at: usize, first: usize, count: usize };
+/// before any section, with no name of its own. `keys` finds an entry by its
+/// key where the dialect looks for one: for a default, or a reference.
+const Section = struct { name: []const u8, at: usize, first: usize, count: usize, keys: Names = .{} };
+const Names = key_index.Names(usize);
 const Phase = enum { start, root, section, done };
 
 input: []const u8,
 dialect: text.Dialect,
 loaded: bool,
 sections: std.ArrayList(Section),
+/// The dialect's default section, empty where the document has none.
+defaults: Section,
+/// The sections by name, where a reference may name one.
+names: Names,
 entries: std.ArrayList(Entry),
 /// Each value's lines, in order; a continued value's lie together.
 pieces: std.ArrayList([]const u8),
@@ -59,9 +73,11 @@ allocator: std.mem.Allocator,
 phase: Phase,
 /// The root's next member: a key of the first section, then a section.
 member: usize,
-/// The section being read, and its next key.
+/// The section being read, its next key, the defaults' after its own, and
+/// how many of its members are left.
 section: usize,
 cursor: usize,
+remaining: usize,
 key_read: bool,
 /// Where the line being read starts, for a failure's place.
 current: usize,
@@ -74,6 +90,8 @@ pub fn init(self: *Self, c: *core.Context, bytes: []const u8, dialect: text.Dial
         .dialect = dialect,
         .loaded = false,
         .sections = .empty,
+        .defaults = .{ .name = "", .at = 0, .first = 0, .count = 0 },
+        .names = .{},
         .entries = .empty,
         .pieces = .empty,
         .allocator = c.allocator(),
@@ -81,12 +99,16 @@ pub fn init(self: *Self, c: *core.Context, bytes: []const u8, dialect: text.Dial
         .member = 0,
         .section = 0,
         .cursor = 0,
+        .remaining = 0,
         .key_read = false,
         .current = 0,
     };
 }
 pub fn deinit(self: *Self) void {
+    for (self.sections.items) |*s| s.keys.deinit(self.allocator);
     self.sections.deinit(self.allocator);
+    self.defaults.keys.deinit(self.allocator);
+    self.names.deinit(self.allocator);
     self.entries.deinit(self.allocator);
     self.pieces.deinit(self.allocator);
     self.* = undefined;
@@ -128,9 +150,10 @@ fn load(self: *Self, c: *core.Context) Error!void {
     var indent_level: usize = 0;
     var option: ?usize = null;
     // A section or a key in one given twice is refused, as configparser's strict mode does.
-    var names: key_index.Names(void) = .{};
-    defer names.deinit(a);
-    var keys: key_index.Names(void) = .{};
+    // Its keys are looked for once more where the dialect resolves them, and else are not kept.
+    const resolves = d.interpolation != .none or d.default_section != null;
+    var in_defaults = false;
+    var keys: Names = .{};
     defer keys.deinit(a);
     while (at < input.len) {
         const l = text.line(input, at);
@@ -159,20 +182,25 @@ fn load(self: *Self, c: *core.Context) Error!void {
         if (text.sectionName(content.text)) |name| {
             if (self.sections.items.len > c.limits.container_items) return error.ItemLimit;
             try c.chargeWork(name.len);
-            if ((names.add(a, c, name, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
+            if ((self.names.add(a, c, name, self.sections.items.len) catch |err| return failure(c, err)) != null) return error.DuplicateField;
             keys.clear();
-            self.sections.append(a, .{ .name = name, .at = self.current, .first = self.entries.items.len, .count = 0 }) catch |err| return failure(c, err);
             option = null;
+            const begun: Section = .{ .name = name, .at = self.current, .first = self.entries.items.len, .count = 0 };
+            in_defaults = if (d.default_section) |default| std.mem.eql(u8, name, default) else false;
+            if (in_defaults) {
+                self.defaults = begun;
+            } else self.sections.append(a, begun) catch |err| return failure(c, err);
             continue;
         }
-        const s = &self.sections.items[self.sections.items.len - 1];
+        const s = if (in_defaults) &self.defaults else &self.sections.items[self.sections.items.len - 1];
         if (s.count >= c.limits.container_items) return error.ItemLimit;
         const delimiter = std.mem.findAny(u8, content.text, d.delimiters);
         const written = text.trim(if (delimiter) |i| content.text[0..i] else content.text);
         if (written.len == 0) return error.SyntaxError;
         if (delimiter == null and !d.keys_without_values) return error.SyntaxError;
         const name = try self.folded(c, written);
-        if ((keys.add(a, c, name.bytes, {}) catch |err| return failure(c, err)) != null) return error.DuplicateField;
+        const seen = if (resolves) &s.keys else &keys;
+        if ((seen.add(a, c, name.bytes, self.entries.items.len) catch |err| return failure(c, err)) != null) return error.DuplicateField;
         var lines: ?usize = null;
         if (delimiter) |i| {
             self.pieces.append(a, text.trim(content.text[i + 1 ..])) catch |err| return failure(c, err);
@@ -182,11 +210,28 @@ fn load(self: *Self, c: *core.Context) Error!void {
         s.count += 1;
         option = self.entries.items.len - 1;
     }
+    if (d.interpolation == .extended) return;
+    self.names.deinit(a);
+    self.names = .{};
 }
 
 /// How many members the root has: the first section's keys, then the sections after it.
 fn rootMembers(self: *const Self) usize {
     return self.sections.items[0].count + self.sections.items.len - 1;
+}
+/// How many members a section has: its keys, then the defaults it gives no value for.
+fn sectionMembers(self: *const Self, c: *core.Context, s: *const Section) Error!usize {
+    var n = s.count;
+    try c.chargeWork(self.defaults.count);
+    for (self.entries.items[self.defaults.first..][0..self.defaults.count]) |e| {
+        if (try s.keys.get(c, e.key) == null) n += 1;
+    }
+    if (n > c.limits.container_items) return error.ItemLimit;
+    return n;
+}
+/// A section's entry at `i` of its own keys and then the defaults.
+fn entryAt(self: *const Self, s: *const Section, i: usize) *Entry {
+    return &self.entries.items[if (i < s.count) s.first + i else self.defaults.first + (i - s.count)];
 }
 
 /// Whether the record being read has no more members.
@@ -194,7 +239,7 @@ pub fn atEnd(self: *Self) Error!bool {
     return switch (self.phase) {
         .start, .done => false,
         .root => !self.key_read and self.member == self.rootMembers(),
-        .section => !self.key_read and self.cursor == self.sections.items[self.section].count,
+        .section => !self.key_read and self.remaining == 0,
     };
 }
 
@@ -211,12 +256,12 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
             return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record, .len = self.rootMembers() } };
         },
         .root => {
-            const top = self.sections.items[0];
+            const top = &self.sections.items[0];
             if (self.key_read) {
                 self.key_read = false;
                 const m = self.member;
                 self.member += 1;
-                if (m < top.count) return self.value(c, self.entries.items[top.first + m], request);
+                if (m < top.count) return self.value(c, top, self.entryAt(top, m), request);
                 // A section: a record of its keys.
                 switch (request.expected) {
                     .record, .map, .unknown => {},
@@ -225,8 +270,8 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
                 self.phase = .section;
                 self.section = m - top.count + 1;
                 self.cursor = 0;
-                const s = self.sections.items[self.section];
-                return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record, .len = s.count } };
+                self.remaining = try self.sectionMembers(c, &self.sections.items[self.section]);
+                return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record, .len = self.remaining } };
             }
             if (self.member == self.rootMembers()) {
                 self.phase = .done;
@@ -234,26 +279,30 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
             }
             self.key_read = true;
             try c.node();
-            if (self.member < top.count) return self.key(self.entries.items[top.first + self.member]);
+            if (self.member < top.count) return self.key(self.entryAt(top, self.member));
             const s = self.sections.items[self.member - top.count + 1];
             self.current = s.at;
             try c.span(s.name.len, true);
             return .{ .text = .{ .bytes = s.name, .lifetime = .borrowed } };
         },
         .section => {
-            const s = self.sections.items[self.section];
+            const s = &self.sections.items[self.section];
             if (self.key_read) {
                 self.key_read = false;
-                defer self.cursor += 1;
-                return self.value(c, self.entries.items[s.first + self.cursor], request);
+                const e = self.entryAt(s, self.cursor);
+                self.cursor += 1;
+                self.remaining -= 1;
+                return self.value(c, s, e, request);
             }
-            if (self.cursor == s.count) {
+            if (self.remaining == 0) {
                 self.phase = .root;
                 return .end;
             }
+            // Past the defaults the section gave a value of its own: one it did not is left.
+            while (self.cursor >= s.count and try s.keys.get(c, self.entryAt(s, self.cursor).key) != null) self.cursor += 1;
             self.key_read = true;
             try c.node();
-            return self.key(self.entries.items[s.first + self.cursor]);
+            return self.key(self.entryAt(s, self.cursor));
         },
     }
 }
@@ -272,20 +321,20 @@ fn folded(self: *Self, c: *core.Context, written: []const u8) Error!core.Span {
     return .{ .bytes = lowered, .lifetime = .owned };
 }
 /// An entry's key.
-fn key(self: *Self, e: Entry) core.Event {
+fn key(self: *Self, e: *const Entry) core.Event {
     self.current = e.at;
     return .{ .text = .{ .bytes = e.key, .lifetime = e.lifetime } };
 }
 
 /// An entry's value: its line, or its lines joined by line feeds with the
-/// blank ones at the end left off, in the arena.
-fn joined(self: *Self, c: *core.Context, e: Entry) Error!core.Span {
+/// blank ones at the end left off, in the arena, once.
+fn joined(self: *Self, c: *core.Context, e: *Entry) Error!core.Span {
     const lines = self.pieces.items[e.first..][0..e.lines.?];
     var n = lines.len;
     while (n > 1 and lines[n - 1].len == 0) n -= 1;
     if (n == 1) {
         try c.span(lines[0].len, false);
-        return .{ .bytes = lines[0], .lifetime = .borrowed };
+        return .{ .bytes = lines[0], .lifetime = if (e.joined) .owned else .borrowed };
     }
     var length: usize = n - 1;
     for (lines[0..n]) |l| length += l.len;
@@ -300,18 +349,92 @@ fn joined(self: *Self, c: *core.Context, e: Entry) Error!core.Span {
         @memcpy(out[at + 1 ..][0..l.len], l);
         at += 1 + l.len;
     }
+    lines[0] = out;
+    e.lines = 1;
+    e.joined = true;
     return .{ .bytes = out, .lifetime = .owned };
 }
 
-/// An entry's value, taken: text, or what the type asked for.
-fn value(self: *Self, c: *core.Context, e: Entry, request: core.Request) Error!core.Event {
+/// Text being gone through for its references, and the section they are read in.
+const Reading = struct { rest: []const u8, section: *const Section };
+
+/// A value of `section` with what it refers to in its place, as configparser
+/// makes it: the text referred to is read for references of its own, in the
+/// section it was taken from. What refers to nothing is as it was. A key that
+/// is not there, or has no value, is a syntax error, as an alias of no anchor
+/// is YAML's.
+fn interpolated(self: *Self, c: *core.Context, section: *const Section, written: core.Span) Error!core.Span {
+    const sign = self.dialect.interpolation.sign() orelse return written;
+    try c.chargeWork(written.bytes.len);
+    if (std.mem.findScalar(u8, written.bytes, sign) == null) return written;
+    var out: std.ArrayList(u8) = .empty;
+    var readings: std.ArrayList(Reading) = .empty;
+    defer readings.deinit(self.allocator);
+    readings.append(self.allocator, .{ .rest = written.bytes, .section = section }) catch |err| return failure(c, err);
+    while (readings.items.len != 0) {
+        const r = &readings.items[readings.items.len - 1];
+        const at = std.mem.findScalar(u8, r.rest, sign) orelse r.rest.len;
+        // A reference to nothing makes no text and is work all the same.
+        try c.chargeWork(1);
+        try extend(c, self.allocator, &out, r.rest[0..at]);
+        if (at == r.rest.len) {
+            _ = readings.pop();
+            continue;
+        }
+        const reference = try text.reference(r.rest[at..]);
+        try c.chargeWork(reference.len);
+        r.rest = r.rest[at + reference.len ..];
+        const from = switch (reference.to) {
+            .sign => {
+                try extend(c, self.allocator, &out, &.{sign});
+                continue;
+            },
+            .key => r.section,
+            .other => |o| try self.named(c, o.section),
+        };
+        const name = switch (reference.to) {
+            .sign => unreachable, // unreachable: the switch above went on to the next.
+            .key => |k| k,
+            .other => |o| o.key,
+        };
+        const e = try self.find(c, from, name);
+        if (e.lines == null) return error.SyntaxError;
+        const referred = try self.joined(c, e);
+        if (readings.items.len >= c.limits.depth) return error.DepthLimit;
+        readings.append(self.allocator, .{ .rest = referred.bytes, .section = from }) catch |err| return failure(c, err);
+    }
+    return .{ .bytes = out.items, .lifetime = .owned };
+}
+/// The section a reference names, the default one included.
+fn named(self: *const Self, c: *core.Context, name: []const u8) Error!*const Section {
+    if (self.dialect.default_section) |default| if (std.mem.eql(u8, name, default)) return &self.defaults;
+    const i = try self.names.get(c, name) orelse return error.SyntaxError;
+    return &self.sections.items[i];
+}
+/// The entry `section` has for a key written `written`: its own, or the default.
+fn find(self: *Self, c: *core.Context, section: *const Section, written: []const u8) Error!*Entry {
+    const name = try self.folded(c, written);
+    const i = try section.keys.get(c, name.bytes) orelse try self.defaults.keys.get(c, name.bytes) orelse return error.SyntaxError;
+    return &self.entries.items[i];
+}
+/// `part` after what `out` holds of a value being made, which stays within
+/// the limits on a string, on work and on memory. The .env reader makes its
+/// values so too.
+pub fn extend(c: *core.Context, allocator: std.mem.Allocator, out: *std.ArrayList(u8), part: []const u8) Error!void {
+    if (limit.exceeds(out.items.len +| part.len, c.limits.string_bytes)) return error.LengthLimit;
+    try c.chargeWork(part.len);
+    out.appendSlice(allocator, part) catch |err| return failure(c, err);
+}
+
+/// An entry's value in `section`, taken: text, or what the type asked for.
+fn value(self: *Self, c: *core.Context, section: *const Section, e: *Entry, request: core.Request) Error!core.Event {
     self.current = e.at;
     try c.node();
     if (e.lines == null) {
         if (request.nullable or request.expected == .unknown) return .none;
         return error.UnexpectedType;
     }
-    return typed(c, try self.joined(c, e), request);
+    return typed(c, try self.interpolated(c, section, try self.joined(c, e)), request);
 }
 
 /// A value written as text, as the type asks for it: a null where it is

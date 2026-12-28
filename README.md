@@ -862,9 +862,8 @@ else: a number in JSON's spelling, a boolean as configparser's `getboolean` read
 is where the type takes one. `Dialect` changes the comment prefixes, adds comments after
 a value (`inline_comment_prefixes`), the delimiters, turns continuation off (rust-ini's
 and Go's reading), keeps keys as written, or takes keys with no value
-(`keys_without_values`, a null). There is no interpolation: `%(name)s` and `${name}` are
-text, and `[DEFAULT]` is a section like any other, since strand resolves nothing.
-`ini.Value` holds any document in order. The writer puts a struct's keys first and each
+(`keys_without_values`, a null). `%(name)s` and `${name}` are text and `[DEFAULT]` is a
+section like any other, unless the dialect resolves them, as below. `ini.Value` holds any document in order. The writer puts a struct's keys first and each
 struct or map member as a section after them, a continued value on tab-indented lines,
 and refuses what would not read back as itself: a key written after a section, a section
 in a section, a sequence, a value with white space at a line's end or a comment's start
@@ -911,6 +910,31 @@ std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(mysqld, "user").?, "%(nam
 ```
 <!-- END GENERATED -->
 
+A file that configparser resolves names its interpolation and its default section, whose
+keys every other section has where it gives none of its own:
+
+```zig
+var parsed = try strand.ini.parse(strand.ini.Value, gpa,
+    \\[DEFAULT]
+    \\home = /srv
+    \\
+    \\[relay]
+    \\data = %(home)s/relay
+    \\full = 90%%
+    \\
+, .{ .dialect = .{ .interpolation = .basic, .default_section = "DEFAULT" } });
+defer parsed.deinit();
+const relay = parsed.value.section("relay").?;
+// data = /srv/relay, full = 90%, home = /srv
+```
+
+`.basic` is configparser's `%(name)s`, `.extended` its `${name}` and `${section:name}`. A
+reference to no key is `error.SyntaxError`, and one that comes back to itself
+`error.DepthLimit`; what references make is held to `limits.string_bytes`,
+`limits.allocation_bytes` and `limits.work`. A default a struct has no field for is an unknown
+field, as if the section had it: set `ignore_unknown_fields` where defaults are only there
+to be referred to. A value written in such a dialect has its signs doubled.
+
 ## .env
 
 `strand.dotenv` reads a .env file as python-dotenv reads one (its parser, 1.2), through
@@ -920,8 +944,8 @@ single or double quotes, across lines, with python-dotenv's escapes (`\\` and `\
 single quotes; those, `\"` and `\a \b \f \n \r \t \v` in double quotes; any other
 backslash stays); a key unquoted (anything but `=`, `#` and white space) or in single
 quotes; a key with no `=`, which is a null. A file is read as Python reads a text file,
-so a line end inside quotes is a line feed. Nothing is interpolated: `$NAME` and
-`${NAME}` are text, where python-dotenv, dotenvy and others expand them. A file is a
+so a line end inside quotes is a line feed. `${NAME}` is text unless `variables` says what
+it stands for, as below; `$NAME` always is. A file is a
 struct or a map of its keys; a value is text until the type asks, typed as INI's values
 are (a number in JSON's spelling, a boolean as `getboolean` reads one), an empty value
 empty text. Where python-dotenv warns and skips a line it cannot read, strand refuses
@@ -968,6 +992,20 @@ try strand.dotenv.write(&out.writer, Banner{ .NAME = "relay", .MOTD = "Hello, wo
 std.debug.assert(std.mem.eql(u8, out.written(), "NAME=relay\nMOTD='Hello, world #1'\nNOTE=\"two\\nlines\"\n"));
 ```
 <!-- END GENERATED -->
+
+`${NAME}` and `${NAME:-default}` are expanded where the parse asks, by the keys above them in
+the file (`.file`), or by those and then a map of names you hand it, the process's
+environment say:
+
+```zig
+const text = "BASE=${HOME}/relay\nLOG=${BASE}/log\nPORT=${PORT:-8080}\nPRICE='${5}'\n";
+var env = try strand.dotenv.parse(Env, gpa, text, .{ .variables = .{ .environment = environ_map } });
+// BASE=/home/ada/relay, LOG=/home/ada/relay/log, PORT=8080, PRICE=${5}
+```
+
+A name with no value and no default is empty text, as in python-dotenv. In single quotes
+nothing is expanded, and the writer puts a value with a `$` in them, so that it reads back
+as it was. An expanded value is held to the parse's limits.
 
 ## JSON Schema
 
@@ -1081,8 +1119,7 @@ and nonzero checks included.
 - It does not watch the filesystem or flush on a timer.
 - It reads no application type from a YAML tag.
 - It fetches no external XML entity or DTD, applies no `ATTLIST` default, and does not validate against a DTD or a schema.
-- It interpolates no INI value (`%(name)s`, `${name}`) and gives no section `[DEFAULT]`'s keys.
-- It expands no .env variable (`$NAME`, `${NAME}`) and reads no process environment.
+- It reads no process environment: a .env file is expanded by the map of names it is handed.
 - It validates nothing against a JSON Schema: `strand_schema` does.
 
 ## Built with

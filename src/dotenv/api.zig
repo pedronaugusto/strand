@@ -1,5 +1,5 @@
 //! .env files on Strand's shared type mapping and ownership core, read as
-//! python-dotenv reads them, with nothing interpolated.
+//! python-dotenv reads them, their variables expanded where the parse says so.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -9,8 +9,11 @@ const syntax = @import("text.zig");
 pub const Format = WireDecoder.Format;
 pub const capabilities = WireDecoder.capabilities;
 pub const Parsed = core.Parsed;
+pub const Variables = WireDecoder.Variables;
 pub const ParseOptions = struct {
     limits: core.Limits = .{},
+    /// What `${NAME}` is in a value: text, or the value of a name.
+    variables: Variables = .text,
     /// A key the type does not have is refused unless this says to skip it.
     ignore_unknown_fields: bool = false,
     diagnostics: ?*core.Diagnostics = null,
@@ -20,13 +23,13 @@ fn Decode(comptime T: type) type {
         pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
         /// What a parse makes: `T`, or a seed's value.
         pub const Made = core.Out(T, WireDecoder, .{});
-        fn run(c: *core.Context, input: []const u8) Error!Made {
-            return runSeeded(c, input, .{});
+        fn run(c: *core.Context, input: []const u8, variables: Variables) Error!Made {
+            return runSeeded(c, input, variables, .{});
         }
-        fn runSeeded(c: *core.Context, input: []const u8, seed: core.SeedOf(T)) Error!Made {
+        fn runSeeded(c: *core.Context, input: []const u8, variables: Variables, seed: core.SeedOf(T)) Error!Made {
             try c.input(input.len);
             var decoder: WireDecoder = undefined;
-            decoder.init(c, input);
+            decoder.init(c, input, variables);
             defer decoder.deinit();
             return core.decodeAs(T, seed, &decoder, c, .{}) catch |err| {
                 if (c.diagnostics) |d| {
@@ -37,6 +40,13 @@ fn Decode(comptime T: type) type {
                 return err;
             };
         }
+        /// The decoder with its variables, as acquisition calls it.
+        pub const Runner = struct {
+            variables: Variables,
+            pub fn run(self: Runner, c: *core.Context, input: []const u8) Error!Made {
+                return Decode(T).run(c, input, self.variables);
+            }
+        };
     };
 }
 /// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
@@ -55,7 +65,7 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
         .limits = options.limits,
         .acceptance = acceptance(options),
         .diagnostics = options.diagnostics,
-    }, Decode(T).run);
+    }, Decode(T).Runner{ .variables = options.variables });
 }
 /// A .env file as a `T`, a struct or a map of its keys. A value with no
 /// escape read is borrowed from `input`, which outlives the result; the
@@ -77,7 +87,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
     var c = core.Context.init(arena, options.limits, .borrowed);
     c.acceptance = acceptance(options);
     c.diagnostics = options.diagnostics;
-    return Decode(T).run(&c, input);
+    return Decode(T).run(&c, input, options.variables);
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
@@ -90,7 +100,7 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
     var c = core.Context.init(arena, options.limits, .borrowed);
     c.acceptance = acceptance(options);
     c.diagnostics = options.diagnostics;
-    return Decode(core.Seeded(@TypeOf(seed))).runSeeded(&c, input, seed);
+    return Decode(core.Seeded(@TypeOf(seed))).runSeeded(&c, input, options.variables, seed);
 }
 
 pub const WriteOptions = struct {

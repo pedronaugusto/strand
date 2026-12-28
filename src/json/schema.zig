@@ -353,6 +353,7 @@ fn list(comptime items: []const []const u8) []const u8 {
 /// text when they can be (`.text_or_bytes`) are a string or their byte values.
 fn text(comptime policy: descriptor.Value, comptime path: []const u8) []const u8 {
     if (policy.as == .bytes) @compileError(path ++ ": JSON has no bytes; give the field a codec");
+    if (policy.as.encoding()) |encoding| return "{\"type\":\"string\",\"contentEncoding\":\"" ++ (if (encoding == .hex) "base16" else @tagName(encoding)) ++ "\"}";
     if (policy.as == .text_or_bytes) return "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}}]}";
     return "{\"type\":\"string\"}";
 }

@@ -108,7 +108,7 @@ pub const WriteOptions = struct {
     limits: core.Limits = .{},
     dialect: Dialect = .{},
     /// What a write holds past its own storage, given back before the call
-    /// returns: text past 1 KiB that a type's own `format` makes. With none,
+    /// returns: text past 1 KiB made for a field's `as`. With none,
     /// such a value is `error.OutOfMemory`.
     gpa: ?std.mem.Allocator = null,
 };

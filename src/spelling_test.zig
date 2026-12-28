@@ -258,3 +258,163 @@ test "the schema of a type that spells itself is a string's, with its format whe
         pub const strand = .{ .fields = .{ .sizes = .{ .as = .text } } };
     }, .{ .dialect = false }));
 }
+
+const Blob = struct {
+    base64: []const u8,
+    url: []const u8,
+    hex: [4]u8,
+    parts: []const []const u8 = &.{},
+    none: ?[]const u8 = null,
+    pub const strand = .{ .fields = .{
+        .base64 = .{ .as = .base64 },
+        .url = .{ .as = .base64url },
+        .hex = .{ .as = .hex },
+        .parts = .{ .as = .hex, .omit = .default_value },
+        .none = .{ .as = .hex, .omit = .null_value },
+    } };
+};
+
+test "bytes are written as base64 or hexadecimal, and as bytes where a format has them" {
+    // 0xfb 0xff is "+/8=" in base64 and "-_8" in its URL safe form.
+    const blob: Blob = .{ .base64 = "\xfb\xff", .url = "\xfb\xff", .hex = .{ 0xde, 0xad, 0xbe, 0xef } };
+    inline for (formats.of_records) |format| try formats.expectRoundTrip(format, blob);
+    const text = try formats.written(json, gpa, blob);
+    defer gpa.free(text);
+    try testing.expectEqualStrings("{\"base64\":\"+/8=\",\"url\":\"-_8\",\"hex\":\"deadbeef\"}", text);
+
+    const parts: Blob = .{ .base64 = "", .url = "", .hex = @splat(0), .parts = &.{ "\x00\xff", "" }, .none = "\x01" };
+    inline for (formats.of_trees) |format| try formats.expectRoundTrip(format, parts);
+
+    // RFC 8949 section 3.1: a byte string of n is 0x40 + n, a text string 0x60 + n, a map 0xa0 + n.
+    const One = struct {
+        b: []const u8,
+        pub const strand = .{ .fields = .{ .b = .{ .as = .base64 } } };
+    };
+    const packed_bytes = try formats.written(strand.cbor, gpa, One{ .b = "\xfb\xff" });
+    defer gpa.free(packed_bytes);
+    try testing.expectEqualStrings("\xa1\x61b\x42\xfb\xff", packed_bytes);
+    // Its text, "+/8=", is read there too.
+    var spelled = try strand.cbor.parse(One, gpa, "\xa1\x61b\x64+/8=", .{});
+    defer spelled.deinit();
+    try testing.expectEqualStrings("\xfb\xff", spelled.value.b);
+}
+
+test "base64 and hexadecimal by RFC 4648's own examples" {
+    const One = struct {
+        b: []const u8,
+        h: []const u8,
+        pub const strand = .{ .fields = .{ .b = .{ .as = .base64 }, .h = .{ .as = .hex } } };
+    };
+    // Section 10.
+    const vectors = [_][3][]const u8{
+        .{ "", "", "" },
+        .{ "f", "Zg==", "66" },
+        .{ "fo", "Zm8=", "666f" },
+        .{ "foo", "Zm9v", "666f6f" },
+        .{ "foob", "Zm9vYg==", "666f6f62" },
+        .{ "fooba", "Zm9vYmE=", "666f6f6261" },
+        .{ "foobar", "Zm9vYmFy", "666f6f626172" },
+    };
+    for (vectors) |vector| {
+        const expected = try gpa.print("{{\"b\":\"{s}\",\"h\":\"{s}\"}}", .{ vector[1], vector[2] });
+        defer gpa.free(expected);
+        const written = try formats.written(json, gpa, One{ .b = vector[0], .h = vector[0] });
+        defer gpa.free(written);
+        try testing.expectEqualStrings(expected, written);
+        // Without its padding, and in the other case, it says the same.
+        const upper = try std.ascii.allocUpperString(gpa, vector[2]);
+        defer gpa.free(upper);
+        const loose = try gpa.print("{{\"b\":\"{s}\",\"h\":\"{s}\"}}", .{ std.mem.trimEnd(u8, vector[1], "="), upper });
+        defer gpa.free(loose);
+        for ([_][]const u8{ expected, loose }) |text| {
+            var parsed = try json.parse(One, gpa, text, .{});
+            defer parsed.deinit();
+            try testing.expectEqualStrings(vector[0], parsed.value.b);
+            try testing.expectEqualStrings(vector[0], parsed.value.h);
+        }
+    }
+}
+
+test "text that stands for no bytes is refused, and a length is of the bytes" {
+    const B = struct {
+        v: []const u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .base64, .max_len = 4 } } };
+    };
+    const U = struct {
+        v: []const u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .base64url } } };
+    };
+    const H = struct {
+        v: [2]u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .hex } } };
+    };
+    // One character over, a bit past the last byte, padding too long, short
+    // or in the middle, the other alphabet, a space.
+    for ([_][]const u8{ "Z", "Zm9vY", "Zh==", "Zm9=", "Zg=", "Z===", "====", "=", "Zg==Zg==", "-_8=", "Zm 9" }) |text| {
+        const input = try gpa.print("{{\"v\":\"{s}\"}}", .{text});
+        defer gpa.free(input);
+        errdefer std.debug.print("{s}\n", .{input});
+        try testing.expectError(error.SyntaxError, json.parse(B, gpa, input, .{}));
+    }
+    try testing.expectError(error.SyntaxError, json.parse(U, gpa, "{\"v\":\"+/8=\"}", .{}));
+    try testing.expectError(error.LengthLimit, json.parse(B, gpa, "{\"v\":\"Zm9vYmE=\"}", .{}));
+    try testing.expectError(error.UnexpectedType, json.parse(B, gpa, "{\"v\":[1]}", .{}));
+    try testing.expectError(error.SyntaxError, json.parse(H, gpa, "{\"v\":\"abc\"}", .{}));
+    try testing.expectError(error.SyntaxError, json.parse(H, gpa, "{\"v\":\"0x12\"}", .{}));
+    try testing.expectError(error.UnexpectedType, json.parse(H, gpa, "{\"v\":\"abcdef\"}", .{}));
+    // Hexadecimal of digits alone is text in YAML all the same.
+    var digits = try strand.yaml.parse(H, gpa, "v: 1234", .{});
+    defer digits.deinit();
+    try testing.expectEqual([2]u8{ 0x12, 0x34 }, digits.value.v);
+
+    const Borrowed = struct {
+        v: []const u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .hex, .borrow = .require } } };
+    };
+    try testing.expectError(error.BorrowUnavailable, json.parse(Borrowed, gpa, "{\"v\":\"00\"}", .{}));
+    inline for (.{ []const u16, u8, []const u64 }) |T| {
+        const refused = core.describe(struct {
+            v: T,
+            pub const strand = .{ .fields = .{ .v = .{ .as = .hex } } };
+        }, .{});
+        try testing.expectEqual(core.Support.unsupported, refused.support);
+    }
+}
+
+test "bytes past what a write holds itself are spelled on its allocator" {
+    const H = struct {
+        v: []const u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .hex } } };
+    };
+    const zeros: [513]u8 = @splat(0);
+    var buffer: [2048]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try json.write(&out, H{ .v = zeros[0..512] }, .{});
+    out = .fixed(&buffer);
+    try testing.expectError(error.OutOfMemory, json.write(&out, H{ .v = &zeros }, .{}));
+    out = .fixed(&buffer);
+    try json.write(&out, H{ .v = &zeros }, .{ .gpa = gpa });
+    try testing.expectEqual("{\"v\":\"\"}".len + 1026, out.buffered().len);
+}
+
+test "an array of bytes spelled as text is asked for as text in a format that goes by the type" {
+    const Code = struct {
+        code: [2]u8,
+        pub const strand = .{ .fields = .{ .code = .{ .as = .text } } };
+    };
+    var ini = try strand.ini.parse(Code, gpa, "code = pt\n", .{});
+    defer ini.deinit();
+    try testing.expectEqualStrings("pt", &ini.value.code);
+    var rows = try strand.csv.parse([]const Code, gpa, "code\npt\n", .{});
+    defer rows.deinit();
+    try testing.expectEqualStrings("pt", &rows.value[0].code);
+}
+
+test "the schema of encoded bytes names the encoding" {
+    try testing.expectEqualStrings(
+        \\{"type":"object","properties":{"v":{"type":"string","contentEncoding":"base16"}},"required":["v"],"additionalProperties":false}
+    , comptime json.schema.of(struct {
+        v: []const u8,
+        pub const strand = .{ .fields = .{ .v = .{ .as = .hex } } };
+    }, .{ .dialect = false }));
+}

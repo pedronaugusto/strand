@@ -17,8 +17,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - std's hash maps as fields and as whole documents, in every format: `std.StringHashMapUnmanaged`, `std.AutoHashMapUnmanaged`, `std.array_hash_map.String` and `.Auto`, and either kind with a context that has no state. A key given twice is `error.DuplicateField`, or its first or last value is kept, as the parse says. A map that holds its allocator is refused when it is compiled, with the name of the one to use. `core.clone`, defaults, `.omit = .default_value` and `.duplicates = .merge` take them too.
 - Map keys that are enums, integers or types that spell themselves, in the formats whose keys are all text (JSON, ZON, TOML, XML, INI, .env, urlencoded, CSV), `core.Pairs` included: a name, plain decimal digits, or the type's text.
 - `json.schema.of` takes maps, `core.Pairs` and std's: `additionalProperties`, with `propertyNames` where not every text is a key.
-- `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
+- Bytes as text that stands for them, in every format: `.as = .base64` (written with its padding), `.base64url` (without) and `.hex` (lower case) on slices and arrays of bytes, and lists and maps of them. Padding is read there or not and hexadecimal in either case; anything else that stands for no bytes is `error.SyntaxError`. CBOR and MessagePack write the bytes themselves and read either. The JSON Schema names the `contentEncoding`.
+- `core.Capabilities.binary`: a format has bytes apart from text.
+- `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes or that stands for bytes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
 - `core.Capabilities.tagged_text`: a format's own values that have a text come as a tag and that text.
+
+### Fixed
+
+- An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed
 

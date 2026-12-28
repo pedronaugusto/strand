@@ -126,7 +126,7 @@ pub const WriteOptions = struct {
     /// nested past 64 levels (`error.DepthLimit`), and more than 128 names or
     /// 4 KiB of name bytes held for the elements open, an element's name a key
     /// gave and its attribute names, kept to refuse one given twice, and text
-    /// past 1 KiB that a type's own `format` makes (`error.OutOfMemory`).
+    /// past 1 KiB made for a field's `as` (`error.OutOfMemory`).
     gpa: ?std.mem.Allocator = null,
 };
 /// Everything writing a `T` can fail with.

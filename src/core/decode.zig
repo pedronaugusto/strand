@@ -1079,6 +1079,21 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const i = if (@typeInfo(T) == .array) @typeInfo(T).array else @typeInfo(T).vector;
             if (i.len > policy.max_len) return error.LengthLimit;
 
+            if (comptime i.child == u8) if (comptime policy.as.encoding()) |encoding| {
+                const found = try self.encodedSpan();
+                var array: if (@typeInfo(T) == .array) T else [i.len]u8 = undefined;
+                if (found == .bytes) {
+                    if (found.bytes.bytes.len != i.len) return error.UnexpectedType;
+                    @memcpy(&array, found.bytes.bytes);
+                } else {
+                    if (try encoding.bytesLen(found.text.bytes) != i.len) return error.UnexpectedType;
+                    try encoding.decode(&array, found.text.bytes);
+                }
+                if (@typeInfo(T) == .array) if (i.sentinel()) |sentinel| {
+                    array[i.len] = sentinel;
+                };
+                return array;
+            };
             // Under `text_or_bytes` an array of byte values is read as any tuple is.
             if (comptime i.child == u8 and policy.as != .normal) if (!(policy.as == .text_or_bytes and try self.peek() == .begin)) {
                 const event = try self.take();
@@ -1158,6 +1173,51 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (!validText(Backend, span.bytes)) return error.InvalidUtf8;
             return span;
         }
+        /// A text that stands for bytes, or, in a format that has bytes, bytes.
+        fn encodedSpan(self: *Self) Error!union(enum) { text: model.Span, bytes: model.Span } {
+            if (comptime !Backend.capabilities.binary) return .{ .text = try self.textSpan() };
+            return switch (try self.take()) {
+                .text => |span| {
+                    try self.context.span(span.bytes.len, false);
+                    try self.context.chargeWork(span.bytes.len);
+                    return .{ .text = span };
+                },
+                .bytes => |span| {
+                    try self.context.span(span.bytes.len, false);
+                    try self.context.chargeWork(span.bytes.len);
+                    return .{ .bytes = span };
+                },
+                else => error.UnexpectedType,
+            };
+        }
+        /// A slice of bytes read from the text that stands for them.
+        fn encodedSlice(self: *Self, comptime T: type, comptime policy: descriptor.Value, comptime encoding: text_form.Encoding) Error!T {
+            const text = switch (try self.encodedSpan()) {
+                .text => |span| span.bytes,
+                .bytes => |span| {
+                    if (span.bytes.len > policy.max_len) return error.LengthLimit;
+                    return self.keptBytes(T, policy, span);
+                },
+            };
+            const n = try encoding.bytesLen(text);
+            if (n > policy.max_len) return error.LengthLimit;
+            // The bytes are nowhere in the input.
+            if (policy.borrow == .require) return error.BorrowUnavailable;
+            try self.context.chargeWork(n);
+            const storage = try self.context.allocPointer(T, n);
+            try encoding.decode(storage, text);
+            return storage;
+        }
+        /// Bytes as they lie where the type and the reading allow it, else a copy.
+        fn keptBytes(self: *Self, comptime T: type, comptime policy: descriptor.Value, span: model.Span) Error!T {
+            const i = @typeInfo(T).pointer;
+            if (comptime i.attrs.@"const" and i.sentinel() == null and (i.attrs.@"align" orelse 1) == 1) return self.context.retain(span.bytes, span.lifetime, policy.borrow);
+            if (policy.borrow == .require) return error.BorrowUnavailable;
+            try self.context.chargeWork(span.bytes.len);
+            const storage = try self.context.allocPointer(T, span.bytes.len);
+            @memcpy(storage, span.bytes);
+            return storage;
+        }
         /// A name the format spells apart from text where it can: an enum's.
         fn symbolValue(self: *Self) Error![]const u8 {
             self.request = .{ .expected = .symbol };
@@ -1188,6 +1248,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// at its position there, and the rest afresh.
         fn slice(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend, reading)!T {
             const i = @typeInfo(T).pointer;
+            if (comptime i.child == u8) if (comptime policy.as.encoding()) |encoding| return self.encodedSlice(T, policy, encoding);
             const direct_text = if (comptime i.child == u8 and @hasDecl(Backend, "text")) (if (policy.as != .bytes) try self.direct("text") else null) else null;
             // Under `text_or_bytes` a sequence of byte values is read as any sequence is.
             if (i.child == u8 and !(policy.as == .text_or_bytes and direct_text == null and try self.peek() == .begin)) {
@@ -1204,12 +1265,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 try self.context.span(bytes.bytes.len, false);
                 try self.context.chargeWork(bytes.bytes.len);
                 if (text and !validText(Backend, bytes.bytes)) return error.InvalidUtf8;
-                if (i.attrs.@"const" and i.sentinel() == null and (i.attrs.@"align" orelse 1) == 1) return self.context.retain(bytes.bytes, bytes.lifetime, policy.borrow);
-                if (policy.borrow == .require) return error.BorrowUnavailable;
-                try self.context.chargeWork(bytes.bytes.len);
-                const storage = try self.context.allocPointer(T, bytes.bytes.len);
-                @memcpy(storage, bytes.bytes);
-                return storage;
+                return self.keptBytes(T, policy, bytes);
             }
             const header = try self.start(.sequence);
             defer self.context.leave();
@@ -2203,7 +2259,7 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
         .optional => |i| if (@typeInfo(i.child) == .optional) .option else expectedKind(i.child, policy),
         .void, .null => .unit,
         .pointer => |i| if (i.size == .one) expectedKind(i.child, policy) else if (i.child == u8) (if (policy.as == .bytes) .bytes else .text) else .sequence,
-        .array, .vector => .tuple,
+        .array, .vector => |i| if (i.child == u8 and policy.as != .normal) (if (policy.as == .bytes) .bytes else .text) else .tuple,
         .@"struct" => |i| if (i.is_tuple) .tuple else .record,
         .@"enum" => .symbol,
         // One tagged inside its record is that record, not an arm's name and

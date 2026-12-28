@@ -37,6 +37,18 @@ noinline fn emitSpelled(value: anytype, out: anytype, c: *ctx.Context, comptime 
     if (!checksText(@TypeOf(out.*)) and !std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
     try out.text(text, c);
 }
+/// Bytes as the text that stands for them, or as they are where the format
+/// has bytes. Out of `emit`'s frame, as `emitSpelled` is.
+noinline fn emitEncoded(encoding: text_form.Encoding, bytes: []const u8, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
+    try c.span(bytes.len, false);
+    try c.chargeWork(bytes.len);
+    if (comptime @TypeOf(out.*).capabilities.binary) return out.bytes(bytes, c);
+    var made: text_form.Made = .{};
+    defer made.deinit(c);
+    const text = try made.encode(c, encoding, bytes);
+    try c.chargeWork(text.len);
+    try out.text(text, c);
+}
 /// A format that checks text for UTF-8 as it writes it says so: the bytes are
 /// then looked at once.
 fn checksText(comptime Out: type) bool {
@@ -116,6 +128,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
             .slice => {
                 if (value.len > policy.max_len) return error.LengthLimit;
                 if (i.child == u8) {
+                    if (comptime policy.as.encoding()) |encoding| return emitEncoded(encoding, value, out, c);
                     try c.span(value.len, false);
                     try c.chargeWork(value.len);
                     if (policy.as == .bytes) try out.bytes(value, c) else if (policy.as == .text_or_bytes and !std.unicode.utf8ValidateSlice(value)) {
@@ -136,6 +149,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
         inline .array, .vector => |i| {
             const values: [i.len]i.child = value;
             if (i.len > policy.max_len) return error.LengthLimit;
+            if (comptime i.child == u8) if (comptime policy.as.encoding()) |encoding| return emitEncoded(encoding, &values, out, c);
             if (comptime i.child == u8 and policy.as != .normal) {
                 try c.span(i.len, false);
                 try c.chargeWork(i.len);

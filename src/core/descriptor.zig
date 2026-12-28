@@ -31,6 +31,10 @@ pub const Capabilities = struct {
     /// `tag` naming its kind and then that text, which a type that spells
     /// itself is read from as it is from a string.
     tagged_text: bool = false,
+    /// Bytes have a type of their own on the wire, so a string of text and one
+    /// of bytes are told apart by what is read. A field spelled in base64 or
+    /// hexadecimal is then written as its bytes and read from either.
+    binary: bool = false,
 };
 pub const schema_capabilities: Capabilities = .{ .nested_optional = true, .max_integer_bits = std.math.maxInt(usize), .max_float_bits = std.math.maxInt(usize) };
 pub const Description = struct {
@@ -51,6 +55,11 @@ pub const Rename = enum { snake_case, camel_case, PascalCase, kebab_case, SCREAM
 /// these forms. For names an operating system gives, which are usually text
 /// and need not be.
 ///
+/// Bytes are also spelled as text that stands for them (RFC 4648): `base64`,
+/// written with its padding, `base64url`, written without, or `hex`, written
+/// in lower case. Padding is read there or not and hexadecimal in either case.
+/// CBOR and MessagePack, which have bytes, write those, and read either.
+///
 /// Any other type is spelled as `text` where it has a `parse(text)` and a
 /// `format(self, writer)` of its own, by these: a date, a version, a UUID. One
 /// that declares `text_form` is so spelled wherever it stands.
@@ -59,9 +68,21 @@ pub const Representation = enum {
     text,
     bytes,
     text_or_bytes,
+    base64,
+    base64url,
+    hex,
     /// Whether bytes so spelled must be UTF-8.
     pub fn utf8(r: Representation) bool {
-        return r != .bytes and r != .text_or_bytes;
+        return r == .normal or r == .text;
+    }
+    /// The text that stands for bytes so spelled, or null.
+    pub fn encoding(r: Representation) ?text_form.Encoding {
+        return switch (r) {
+            .base64 => .base64,
+            .base64url => .base64url,
+            .hex => .hex,
+            .normal, .text, .bytes, .text_or_bytes => null,
+        };
     }
 };
 pub const Omit = enum { never, null_value, default_value };
@@ -138,6 +159,7 @@ fn textFormIssue(comptime T: type) ?[]const u8 {
 fn spellingIssue(comptime T: type, comptime as: Representation) ?[]const u8 {
     if (as == .normal or spelled(T, as) or containers.map(T) != null) return null;
     if (scalars.kind(T)) |k| return if (k == .text and as == .text) null else "`as` does not spell an aegis scalar, which has a spelling of its own";
+    if (as.encoding() != null and has(T, "strand_bytes")) return "`core.Bytes` is always bytes: spell a `[]const u8`";
     if (has(T, "strandSerialize") or has(T, "strandDeserialize")) return null;
     return switch (@typeInfo(T)) {
         .optional, .pointer, .array, .vector => null,

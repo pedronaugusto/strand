@@ -114,7 +114,7 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused:
     /// collections nested past 64 levels (`error.DepthLimit`), and more than
     /// 128 keys or 4 KiB of key bytes in open maps, held to refuse one given
-    /// twice, and text past 1 KiB that a type's own `format` makes
+    /// twice, and text past 1 KiB made for a field's `as`
     /// (`error.OutOfMemory`).
     gpa: ?std.mem.Allocator = null,
     /// What a null optional field is: written as `null`, or left out of its

@@ -143,6 +143,10 @@ otherwise as the array of its byte values, as `std.json` does, and reads either 
 (CBOR and MessagePack write the second as a byte string). The same bytes always take the
 same form.
 
+Bytes that are no text go into a format of text as `.as = .base64`, `.base64url` or `.hex`: a
+`[]const u8` or a `[N]u8` holds the bytes, and the document their text. CBOR and MessagePack,
+which have bytes, write those for the same field and read either.
+
 A type with a text of its own, a date or a version, is read and written as that text in every
 format, through its own `parse(text)` and `format(self, writer)`. It says so once by declaring
 `text_form`, or the field that holds it says `.as = .text`, which a type from elsewhere needs:

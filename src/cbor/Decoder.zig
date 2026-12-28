@@ -21,6 +21,7 @@ pub const capabilities: core.Capabilities = .{
     .max_integer_bits = 65,
     .max_float_bits = 64,
     .utf8_text = true,
+    .binary = true,
 };
 
 const Frame = struct {

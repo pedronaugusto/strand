@@ -116,7 +116,7 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused with
     /// `error.OutOfMemory`: a map of more than 128 keys or sections, or
     /// 4 KiB of their bytes, held to refuse one given twice, and text past
-    /// 1 KiB that a type's own `format` makes.
+    /// 1 KiB made for a field's `as`.
     gpa: ?std.mem.Allocator = null,
 };
 /// Everything writing a `T` can fail with.

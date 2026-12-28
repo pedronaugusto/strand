@@ -21,6 +21,7 @@ pub const capabilities: core.Capabilities = .{
     .max_integer_bits = 64,
     .max_float_bits = 64,
     .utf8_text = true,
+    .binary = true,
 };
 
 /// Items left in an open container, a map's keys and values both.

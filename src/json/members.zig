@@ -10,10 +10,13 @@ const strings = @import("text.zig");
 
 const Wire = decoding.Dialect(.json);
 
-/// What reading a member can fail with: the bytes are not JSON
-/// (`SyntaxError`), the value is JSON but not an object (`UnexpectedType`),
-/// or a limit was reached.
-pub const MembersError = error{ SyntaxError, UnexpectedType, InputLimit, DepthLimit, ItemLimit, LengthLimit, WorkLimit };
+/// What reading JSON where it lies, with nothing allocated, can fail with: the
+/// bytes are not JSON (`SyntaxError`), or a limit was reached.
+pub const Refusal = error{ SyntaxError, InputLimit, DepthLimit, ItemLimit, LengthLimit, WorkLimit };
+
+/// What reading a member can fail with: a `Refusal`, or the value is JSON but
+/// not an object (`UnexpectedType`).
+pub const MembersError = Refusal || error{UnexpectedType};
 
 pub const MembersOptions = struct {
     /// The limits of every strand read. Nesting is held to `Members.max_depth`
@@ -211,17 +214,19 @@ pub const Members = struct {
         };
         return members.end_at;
     }
-
-    fn refused(err: core.DecodeError) MembersError {
-        return switch (err) {
-            error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.WorkLimit => |e| e,
-            // unreachable: nothing in reading allocates (`init`).
-            error.OutOfMemory, error.AllocationLimit => unreachable,
-            // A value that is not one JSON value, however the decoder put it.
-            else => error.SyntaxError,
-        };
-    }
 };
+
+/// Why the decoder refused JSON it read with `checking` set, no key remembered
+/// and no frame past its own, so with nothing to allocate.
+pub fn refused(err: core.DecodeError) Refusal {
+    return switch (err) {
+        error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.WorkLimit => |e| e,
+        // unreachable: nothing in reading allocates.
+        error.OutOfMemory, error.AllocationLimit => unreachable,
+        // A value that is not one JSON value, however the decoder put it.
+        else => error.SyntaxError,
+    };
+}
 
 const testing = std.testing;
 

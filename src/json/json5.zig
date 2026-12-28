@@ -455,6 +455,90 @@ pub fn floating(comptime T: type, text: []const u8, exact: bool, c: *core.Contex
     return numbers.floating(T, if (text[0] == '+') text[1..] else text, exact, c);
 }
 
+/// Whether two numbers are one, however each is spelled: `1`, `1.0` and
+/// `10e-1`, `0x1F` and `31`, `0` and `-0`. Nothing is rounded: their digits
+/// are compared, so a number of any length is told from the one beside it.
+/// An infinity is itself and `NaN` is `NaN`. Spelled apart, an exponent past 64
+/// bits is no other number's, nor is a hexadecimal past 128 a decimal's.
+/// Text that is no number is the same as its own bytes alone.
+pub fn sameNumber(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    if (!validNumber(a) or !validNumber(b)) return false;
+    const x: Unsigned = .of(a);
+    const y: Unsigned = .of(b);
+    if (x.kind == .nan or y.kind == .nan) return x.kind == y.kind;
+    if (x.kind == .infinite or y.kind == .infinite) return x.kind == y.kind and x.negative == y.negative;
+    if (x.kind == .hexadecimal and y.kind == .hexadecimal) {
+        const left = std.mem.trimStart(u8, x.digits, "0");
+        const right = std.mem.trimStart(u8, y.digits, "0");
+        return std.ascii.eqlIgnoreCase(left, right) and (left.len == 0 or x.negative == y.negative);
+    }
+    var buffers: [2][39]u8 = undefined; // each the longest a u128 has digits
+    const left: Decimal = .of(x.decimal(&buffers[0]) orelse return false);
+    const right: Decimal = .of(y.decimal(&buffers[1]) orelse return false);
+    if (left.digits.len == 0 or right.digits.len == 0) return left.digits.len == right.digits.len;
+    const power = left.power orelse return false;
+    return x.negative == y.negative and power == right.power and left.sameDigits(right);
+}
+/// A number without its sign, checked by `validNumber`.
+const Unsigned = struct {
+    kind: enum { decimal, hexadecimal, infinite, nan },
+    negative: bool,
+    /// The spelling after the sign, and after `0x` in hexadecimal.
+    digits: []const u8,
+
+    fn of(text: []const u8) Unsigned {
+        const negative = text[0] == '-';
+        const rest = text[@intFromBool(negative or text[0] == '+')..];
+        if (rest.len > 1 and (rest[1] == 'x' or rest[1] == 'X')) return .{ .kind = .hexadecimal, .negative = negative, .digits = rest[2..] };
+        return .{ .kind = switch (rest[0]) {
+            'I' => .infinite,
+            'N' => .nan,
+            else => .decimal,
+        }, .negative = negative, .digits = rest };
+    }
+    /// The number in decimal, in `buffer` where it was not, or null for a
+    /// hexadecimal past 128 bits.
+    fn decimal(self: Unsigned, buffer: *[39]u8) ?[]const u8 {
+        if (self.kind == .decimal) return self.digits;
+        const value = std.fmt.parseInt(u128, self.digits, 16) catch return null;
+        return strings.decimal(buffer, value);
+    }
+};
+/// What a decimal without a sign is worth, by its spelling.
+const Decimal = struct {
+    /// From its first digit that is not zero to its last, a point among them
+    /// or not; empty for zero.
+    digits: []const u8,
+    /// The power of ten its first digit stands for; null where the exponent
+    /// is past 64 bits.
+    power: ?i128,
+
+    fn of(text: []const u8) Decimal {
+        const mantissa = text[0 .. std.mem.findAny(u8, text, "eE") orelse text.len];
+        const first = std.mem.findNone(u8, mantissa, "0.") orelse return .{ .digits = "", .power = 0 };
+        // unreachable: there is one, `first` if no other.
+        const last = std.mem.findLastNone(u8, mantissa, "0.") orelse unreachable;
+        const point = std.mem.findScalar(u8, mantissa, '.') orelse mantissa.len;
+        // Both are places in one slice, which an i128 holds and adds up.
+        const place = if (first < point) @as(i128, point - first) - 1 else -@as(i128, first - point);
+        const exponent: ?i64 = if (mantissa.len == text.len) 0 else std.fmt.parseInt(i64, text[mantissa.len + 1 ..], 10) catch null;
+        return .{ .digits = mantissa[first .. last + 1], .power = if (exponent) |e| place + e else null };
+    }
+    fn sameDigits(a: Decimal, b: Decimal) bool {
+        var i: usize = 0;
+        var k: usize = 0;
+        while (true) {
+            if (i < a.digits.len and a.digits[i] == '.') i += 1;
+            if (k < b.digits.len and b.digits[k] == '.') k += 1;
+            if (i == a.digits.len or k == b.digits.len) return i == a.digits.len and k == b.digits.len;
+            if (a.digits[i] != b.digits[k]) return false;
+            i += 1;
+            k += 1;
+        }
+    }
+};
+
 /// Whether the integer hexadecimal `digits` spell, within `T`'s range, has
 /// no more significant bits than a `T` keeps. A byte that is no hexadecimal
 /// digit is a syntax error.

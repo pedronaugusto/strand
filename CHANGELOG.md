@@ -21,6 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `core.Capabilities.binary`: a format has bytes apart from text.
 - `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes or that stands for bytes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
 - `core.Capabilities.tagged_text`: a format's own values that have a text come as a tag and that text.
+- `json.lookup`: the value at a JSON Pointer (RFC 6901) in a document's bytes, as a `json.Raw`, read and checked up to its end with nothing allocated.
+- `json.Value.get`, `json.Value.pointer` and `json.Value.eql`, which compares numbers by value whatever their spelling. `toml.Value.pointer`, `yaml.Value.pointer`, `cbor.Value.get`, `cbor.Value.pointer`, `msgpack.Value.get` and `msgpack.Value.pointer`.
+- `core.edit.valueAt`, `core.edit.elementAt` and `core.edit.Token.byte`, to walk a value of the caller's own by a pointer, and `core.sameEntries`, to compare two lists of `core.Pair` in any order.
 
 ### Fixed
 

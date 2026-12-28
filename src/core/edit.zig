@@ -61,33 +61,26 @@ pub const Token = struct {
     /// Whether the token, unescaped, is `name`.
     pub fn is(self: Token, name: []const u8) bool {
         if (std.mem.findScalar(u8, self.written, '~') == null) return std.mem.eql(u8, self.written, name);
-        var i: usize = 0;
-        var k: usize = 0;
-        while (i < self.written.len) : (k += 1) {
-            if (k >= name.len) return false;
-            var b = self.written[i];
-            i += 1;
-            if (b == '~') {
-                b = if (self.written[i] == '0') '~' else '/';
-                i += 1;
-            }
-            if (b != name[k]) return false;
-        }
-        return k == name.len;
+        var rest = self;
+        for (name) |b| if (rest.byte() != b) return false;
+        return rest.byte() == null;
+    }
+    /// The token's first byte, unescaped, taken off it, or null once there is
+    /// none left.
+    pub fn byte(self: *Token) ?u8 {
+        if (self.written.len == 0) return null;
+        const first = self.written[0];
+        // `Pointer.parse` checked that a `0` or a `1` is after each `~`
+        const escaped = first == '~' and self.written.len > 1;
+        const taken = if (!escaped) first else if (self.written[1] == '0') @as(u8, '~') else '/';
+        self.written = self.written[@as(usize, 1) + @intFromBool(escaped) ..];
+        return taken;
     }
     /// The token unescaped into `buffer`, which is as long as it is written.
     pub fn unescape(self: Token, buffer: []u8) []const u8 {
+        var rest = self;
         var n: usize = 0;
-        var i: usize = 0;
-        while (i < self.written.len) : (n += 1) {
-            var b = self.written[i];
-            i += 1;
-            if (b == '~') {
-                b = if (self.written[i] == '0') '~' else '/';
-                i += 1;
-            }
-            buffer[n] = b;
-        }
+        while (rest.byte()) |b| : (n += 1) buffer[n] = b;
         return buffer[0..n];
     }
     /// The token as an array index: decimal digits with no zero before
@@ -103,6 +96,22 @@ pub const Token = struct {
         return std.mem.eql(u8, self.written, "-");
     }
 };
+
+/// The value `pointer` leads to from `root`, a format's value of any shape, or
+/// null where it has none there: each token goes one step down, from a value to
+/// the one in it that the token names, which `step` answers.
+pub fn valueAt(comptime V: type, root: V, pointer: []const u8, comptime step: fn (V, Token) ?V) error{InvalidPointer}!?V {
+    var rest = Pointer.parse(pointer) catch return error.InvalidPointer;
+    var value = root;
+    while (rest.next()) |token| value = step(value, token) orelse return null;
+    return value;
+}
+/// The element of `items` at the position a token spells, or null where it
+/// spells none or one past them.
+pub fn elementAt(comptime V: type, items: []const V, token: Token) ?V {
+    const index = token.index() orelse return null;
+    return if (index < items.len) items[index] else null;
+}
 
 /// A change to the text: the bytes from `start` to `end` replaced by
 /// `replacement`.

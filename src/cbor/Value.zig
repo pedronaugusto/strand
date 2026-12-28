@@ -3,6 +3,7 @@
 //! `undefined` apart from `null`, and a map's keys of any kind, in order.
 const std = @import("std");
 const core = @import("../core.zig");
+const edit = @import("../core/edit.zig");
 /// A map's entry: the core's key and value pair, so the pairs a map is
 /// read as are its entries, with no copy.
 pub const Entry = core.Pair(Value, Value);
@@ -74,6 +75,28 @@ pub const Value = union(enum) {
             .simple => |v| try access.simple(v),
             .float => |f| try access.write(f),
         }
+    }
+
+    /// The value of a map under `key`, if the value is a map that has one.
+    pub fn get(self: Value, key: Value) ?Value {
+        if (self != .map) return null;
+        for (self.map) |entry| if (entry.key.eql(key)) return entry.value;
+        return null;
+    }
+    /// The value at `text`, a JSON Pointer (RFC 6901): empty for this value,
+    /// else each token after a `/`, a key that is text in a map
+    /// and a position in an array, with `~1` for a `/` and `~0` for a `~`. Null
+    /// where there is none.
+    pub fn pointer(self: Value, text: []const u8) error{InvalidPointer}!?Value {
+        return edit.valueAt(Value, self, text, step);
+    }
+    fn step(self: Value, token: edit.Token) ?Value {
+        switch (self) {
+            .map => |entries| for (entries) |entry| if (entry.key == .text and token.is(entry.key.text)) return entry.value,
+            .array => |items| return edit.elementAt(Value, items, token),
+            else => {},
+        }
+        return null;
     }
 
     /// Whether two items are the same: a float by its bits, so a NaN is the NaN.

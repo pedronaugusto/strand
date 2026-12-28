@@ -228,6 +228,16 @@ the members the parser reads, any bytes are taken as an object exactly where a
 parse passing over every member takes them, and each limit holds at its edge as the
 parser's does.
 
+`json.lookup` finds one value by its JSON Pointer in the document's bytes, on the same
+decoder in the same mode. It opens the containers on the way to the value and passes over
+the members and elements before it, so each byte is read once however deep the value is,
+and nothing after the value is read. It answers with a `Raw`, which is what the value is
+until it is parsed. The pointer's tokens are the editors' (`core.edit.Pointer`), and a
+`Value` of any format walks by them too (`Value.pointer`), one step function each. A token
+that leads nowhere is null and not an error: asking is how a caller learns. `Value.eql`
+compares numbers by their digits and exponents, so nothing is rounded, and takes no
+allocator, as the other formats' does not.
+
 The routing readers (`kindOf`, `tagOf`, `memberOf`, `memberStringOf`,
 `indexOfControl`) look at a line's bytes without parsing it. They allocate nothing
 and answer with views into the line; an answer is not a claim that the line is

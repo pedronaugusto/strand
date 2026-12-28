@@ -3,6 +3,7 @@
 //! keys are values too, in the order they were read.
 const std = @import("std");
 const core = @import("../core.zig");
+const edit = @import("../core/edit.zig");
 const schema = @import("schema.zig");
 const Format = @import("Decoder.zig").Format;
 /// A mapping's entry: the core's key and value pair, so the pairs a mapping is
@@ -77,7 +78,7 @@ pub const Value = union(enum) {
             .sequence => |x| x.len == b.sequence.len and for (x, b.sequence) |p, q| {
                 if (!p.eql(q)) break false;
             } else true,
-            .mapping => |x| sameEntries(x, b.mapping),
+            .mapping => |x| core.sameEntries(Value, Value, x, b.mapping),
         };
     }
     /// The value of a mapping under `key`, if the value is a mapping that has one.
@@ -90,6 +91,21 @@ pub const Value = union(enum) {
     pub fn field(self: Value, key: []const u8) ?Value {
         return self.get(.{ .string = key });
     }
+    /// The value at `text`, a JSON Pointer (RFC 6901): empty for this value,
+    /// else each token after a `/`, a key that is a string in a mapping
+    /// and a position in a sequence, with `~1` for a `/` and `~0` for a `~`. Null
+    /// where there is none.
+    pub fn pointer(self: Value, text: []const u8) error{InvalidPointer}!?Value {
+        return edit.valueAt(Value, self, text, step);
+    }
+    fn step(self: Value, token: edit.Token) ?Value {
+        switch (self) {
+            .mapping => |entries| for (entries) |entry| if (entry.key == .string and token.is(entry.key.string)) return entry.value,
+            .sequence => |items| return edit.elementAt(Value, items, token),
+            else => {},
+        }
+        return null;
+    }
 };
 
 /// Whether an `i128` or an `f64` holds the number `spelling` spells, or it
@@ -101,21 +117,4 @@ fn held(spelling: []const u8) bool {
         .integer => spelling.len <= 32 or schema.integer(i128, spelling) != null,
         else => (spelling.len < 300 and std.mem.findAny(u8, spelling, "eE") == null) or schema.float(spelling) != null,
     };
-}
-/// Whether two mappings have the same keys with the same values. Each key is looked
-/// for first after the last one found, and from there round to it again, so two in
-/// one order, wherever in it each begins, are compared in one pass.
-fn sameEntries(a: []const Entry, b: []const Entry) bool {
-    if (a.len != b.len) return false;
-    var next: usize = 0;
-    for (a) |p| {
-        for (0..b.len) |_| {
-            const q = b[next];
-            next = if (next + 1 == b.len) 0 else next + 1;
-            if (!q.key.eql(p.key)) continue;
-            if (!q.value.eql(p.value)) return false;
-            break;
-        } else return false;
-    }
-    return true;
 }

@@ -7,6 +7,7 @@ const json5_tokens = @import("json5.zig");
 const strings = @import("text.zig");
 const WireDecoder = @import("Decoder.zig").Dialect(.json);
 const core = @import("../core.zig");
+const edit = @import("../core/edit.zig");
 /// An object's member: the core's key and value pair, so the pairs an object
 /// is read as are its members, with no copy.
 pub const Member = core.Pair([]const u8, Value);
@@ -60,6 +61,51 @@ pub const Value = union(enum) {
                 if (comptime @TypeOf(access.*).Format == WireDecoder.Format) try access.raw(WireDecoder.Format, v) else try writeNumber(v, access);
             },
         }
+    }
+
+    /// Whether two values are the same: a number by its value, however it is
+    /// spelled (`1`, `1.0` and `10e-1`), nothing rounded; text by what it says,
+    /// escapes read; an object by its members' names and values in any order,
+    /// as JSON gives a member no place among the others.
+    ///
+    /// Allocates nothing. Two objects whose names come in one order are compared
+    /// in one pass; two in unrelated orders cost up to the square of their
+    /// members, which nothing here limits: a caller that compares large objects
+    /// out of order sorts their members first, or indexes one of them.
+    pub fn eql(a: Value, b: Value) bool {
+        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+        return switch (a) {
+            .null_value => true,
+            .boolean => |x| x == b.boolean,
+            .number => |x| json5_tokens.sameNumber(x, b.number),
+            .string => |x| std.mem.eql(u8, x, b.string),
+            .array => |x| x.len == b.array.len and for (x, b.array) |p, q| {
+                if (!p.eql(q)) break false;
+            } else true,
+            .object => |x| core.sameEntries([]const u8, Value, x, b.object),
+        };
+    }
+    /// The value of an object's member `name`, if the value is an object that
+    /// has one.
+    pub fn get(self: Value, name: []const u8) ?Value {
+        if (self != .object) return null;
+        for (self.object) |member| if (std.mem.eql(u8, member.key, name)) return member.value;
+        return null;
+    }
+    /// The value at `text`, a JSON Pointer (RFC 6901): empty for this value,
+    /// else each token after a `/`, a member's name in an object
+    /// and a position in an array, with `~1` for a `/` and `~0` for a `~`. Null
+    /// where there is none.
+    pub fn pointer(self: Value, text: []const u8) error{InvalidPointer}!?Value {
+        return edit.valueAt(Value, self, text, step);
+    }
+    fn step(self: Value, token: edit.Token) ?Value {
+        switch (self) {
+            .object => |members| for (members) |member| if (token.is(member.key)) return member.value,
+            .array => |items| return edit.elementAt(Value, items, token),
+            else => {},
+        }
+        return null;
     }
 };
 

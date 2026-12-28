@@ -10,6 +10,7 @@ const encoding = @import("Encoder.zig");
 const indent = @import("indent.zig");
 const route = @import("route.zig");
 const object_members = @import("members.zig");
+const looking = @import("lookup.zig");
 const control = @import("control.zig");
 const work = @import("../core/work.zig");
 /// This file, for the namespaces below that declare its names again.
@@ -650,6 +651,25 @@ pub const Member = object_members.Member;
 pub const MembersOptions = object_members.MembersOptions;
 pub const MembersError = object_members.MembersError;
 pub const intOf = object_members.intOf;
+pub const LookupOptions = looking.LookupOptions;
+pub const LookupError = looking.LookupError;
+/// The value at `pointer` in the JSON document `bytes`, as the bytes it is
+/// written as, or null where the document has none there. `pointer` is a JSON
+/// Pointer (RFC 6901): empty for the whole document, else each token after a
+/// `/`, with `~1` for a `/` in a name and `~0` for a `~`. A token is a
+/// member's name in an object and a position in an array; `-`, the place
+/// after an array's last element, holds no value.
+///
+/// Ownership: the result points into `bytes`.
+///
+/// What comes before the value and the value itself are checked with the
+/// parser's grammar and limits, and what comes after is never looked at: an
+/// answer is not a claim that the whole of `bytes` is valid JSON. A name
+/// given twice is found where it is first, since what follows is not read; a
+/// parse refuses such a document.
+pub fn lookup(bytes: []const u8, pointer: []const u8, options: LookupOptions) LookupError!?Raw {
+    return .{ .bytes = try looking.lookup(bytes, pointer, options) orelse return null };
+}
 pub const indexOfControl = control.indexOfControl;
 
 // This root is reached by the test assembly. Name every embedded
@@ -658,6 +678,7 @@ test {
     _ = control;
     _ = indent;
     _ = object_members;
+    _ = looking;
     _ = route;
     _ = @import("member_scan.zig");
     _ = @import("text.zig");

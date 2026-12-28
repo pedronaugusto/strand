@@ -52,6 +52,7 @@ pub const Bytes = @import("core/model.zig").Bytes;
 
 pub const Cursor = @import("core/decode.zig").Cursor;
 pub const Pair = @import("core/model.zig").Pair;
+pub const sameEntries = @import("core/model.zig").sameEntries;
 pub const Backing = @import("core/context.zig").Backing;
 pub const Arena = @import("core/context.zig").Arena;
 /// What every format's editor shares: JSON Pointer paths, splices and the text they change.

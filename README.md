@@ -264,6 +264,22 @@ A line can also be routed without checking it: `kindOf` reads its first key,
 `tagOf` the arm of a union it holds, and `memberOf` and `memberStringOf` one
 member wherever it is, each as a view into the line.
 
+A value deeper in is found by its JSON Pointer (RFC 6901), in the document's bytes or in a
+parsed value. `json.lookup` reads the bytes up to the value and checks what it reads, with
+nothing allocated; what it finds is a `json.Raw`:
+
+```zig
+const name = try strand.json.lookup(bytes, "/jobs/0/name", .{}) orelse return error.NoJob;
+const text = try name.parse([]const u8, arena, .{});
+
+const value = try strand.json.parseLeaky(strand.json.Value, arena, bytes, .{});
+const same = (try value.pointer("/jobs/0/name")).?.string;
+const jobs = value.get("jobs").?.array;
+```
+
+`json.Value.eql` compares two values: numbers by what they are worth (`1` is `1.0`), objects in
+any order. The values of TOML, YAML, CBOR and MessagePack have the same `get`, `pointer` and `eql`.
+
 ## JSON5
 
 `strand.json.json5` reads JSON5 (json5.org), JSON for people to write, through the

@@ -84,6 +84,27 @@ pub const Scalar = struct {
 pub fn Pair(comptime K: type, comptime V: type) type {
     return struct { key: K, value: V };
 }
+/// Whether `a` and `b`, entries of a value whose format gives them no order,
+/// have the same keys with the same values: a key that is text by its bytes,
+/// any other and every value by its type's `eql`. No key is twice in either.
+///
+/// Each key is looked for first after the last one found, and from there round
+/// to it again, so two in one order, wherever in it each begins, are compared
+/// in one pass, and two in unrelated orders in up to the square of their number.
+pub fn sameEntries(comptime K: type, comptime V: type, a: []const Pair(K, V), b: []const Pair(K, V)) bool {
+    if (a.len != b.len) return false;
+    var next: usize = 0;
+    for (a) |p| {
+        for (0..b.len) |_| {
+            const q = b[next];
+            next = if (next + 1 == b.len) 0 else next + 1;
+            if (!(if (K == []const u8) std.mem.eql(u8, q.key, p.key) else q.key.eql(p.key))) continue;
+            if (!q.value.eql(p.value)) return false;
+            break;
+        } else return false;
+    }
+    return true;
+}
 /// Ordered entries retain arbitrary key types and duplicates explicitly.
 pub fn Pairs(comptime K: type, comptime V: type) type {
     return struct {

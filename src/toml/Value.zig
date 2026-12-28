@@ -3,6 +3,7 @@
 //! they were read.
 const std = @import("std");
 const core = @import("../core.zig");
+const edit = @import("../core/edit.zig");
 const codecs = @import("codecs.zig");
 const number = @import("number.zig");
 const temporal = @import("temporal.zig");
@@ -81,7 +82,7 @@ pub const Value = union(enum) {
             .array => |x| x.len == b.array.len and for (x, b.array) |p, q| {
                 if (!p.eql(q)) break false;
             } else true,
-            .table => |x| sameEntries(x, b.table),
+            .table => |x| core.sameEntries([]const u8, Value, x, b.table),
         };
     }
     /// The entry of a table under `key`, if the value is a table that has one.
@@ -90,22 +91,19 @@ pub const Value = union(enum) {
         for (self.table) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
         return null;
     }
-};
-
-/// Whether two tables have the same keys with the same values. Each key is looked
-/// for first after the last one found, and from there round to it again, so two in
-/// one order, wherever in it each begins, are compared in one pass.
-fn sameEntries(a: []const Entry, b: []const Entry) bool {
-    if (a.len != b.len) return false;
-    var next: usize = 0;
-    for (a) |p| {
-        for (0..b.len) |_| {
-            const q = b[next];
-            next = if (next + 1 == b.len) 0 else next + 1;
-            if (!std.mem.eql(u8, q.key, p.key)) continue;
-            if (!q.value.eql(p.value)) return false;
-            break;
-        } else return false;
+    /// The value at `text`, a JSON Pointer (RFC 6901): empty for this value,
+    /// else each token after a `/`, a key in a table
+    /// and a position in an array, with `~1` for a `/` and `~0` for a `~`. Null
+    /// where there is none.
+    pub fn pointer(self: Value, text: []const u8) error{InvalidPointer}!?Value {
+        return edit.valueAt(Value, self, text, step);
     }
-    return true;
-}
+    fn step(self: Value, token: edit.Token) ?Value {
+        switch (self) {
+            .table => |entries| for (entries) |entry| if (token.is(entry.key)) return entry.value,
+            .array => |items| return edit.elementAt(Value, items, token),
+            else => {},
+        }
+        return null;
+    }
+};

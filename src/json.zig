@@ -1,5 +1,6 @@
 //! JSON: bounded parsing into any Zig type, borrowed, owned or on an arena,
-//! checked writing, and an object's members read one at a time off its bytes.
+//! checked writing, and an object's members or the value at a pointer read off
+//! its bytes.
 const api = @import("json/api.zig");
 pub const Format = api.Format;
 pub const capabilities = api.capabilities;
@@ -81,4 +82,7 @@ pub const Member = api.Member;
 pub const MembersOptions = api.MembersOptions;
 pub const MembersError = api.MembersError;
 pub const intOf = api.intOf;
+pub const lookup = api.lookup;
+pub const LookupOptions = api.LookupOptions;
+pub const LookupError = api.LookupError;
 pub const indexOfControl = api.indexOfControl;

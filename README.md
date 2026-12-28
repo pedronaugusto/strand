@@ -731,12 +731,16 @@ alias is its anchor's node again. Their expansion is held to the item limit befo
 anything is read, so aliases of aliases cannot grow a small document past it. A plain
 scalar is what the field reading it asks for, where its spelling is one (`version: 1.10`
 reads into a string as `1.10` and into a float as 1.1), and otherwise what the core
-schema says: null, a boolean, an integer, a float, else a string. No YAML 1.1 forms:
-`yes`, `on` and `0b1` are strings. A tag the core schema lacks (`!foo`, `!!binary`) is
+schema says: null, a boolean, an integer, a float, else a string. YAML 1.1's `yes`, `no`,
+`on` and `off` are a boolean where the field is a `bool`, and strings anywhere else; `0b1`
+is a string. `.merge_keys = true` has a mapping's `<<` give it the members of the mapping
+it names that it has not itself (`<<: *defaults`), each counted against the limits as if
+written out; without it `<<` is a key. A tag the core schema lacks (`!foo`, `!!binary`) is
 refused rather than read with its meaning dropped, and so is a key given twice in a
 mapping. `yaml.Value` holds any document, mapping keys of any kind included, and a number
-past 128 bits or a binary64's range as it is spelled. The writer
-quotes a string only where it would read back as something else.
+past 128 bits or a binary64's range as it is spelled. The writer quotes a string only
+where it would read back as something else, and writes one of several lines as a block of
+them (`|`) where a block can hold it; `.block_text = false` keeps it on one line.
 [examples/deploy.zig](examples/deploy.zig) reads a stream of services.
 
 <!-- BEGIN GENERATED zig build docs -- yaml -->
@@ -1075,7 +1079,7 @@ and nonzero checks included.
 - It sends no JSON-RPC message, frames none, and does not match an answer to its request.
 - It does not read pretty records backwards or decompress a stream.
 - It does not watch the filesystem or flush on a timer.
-- It reads no application type from a YAML tag, and does not merge YAML 1.1's `<<` keys.
+- It reads no application type from a YAML tag.
 - It fetches no external XML entity or DTD, applies no `ATTLIST` default, and does not validate against a DTD or a schema.
 - It interpolates no INI value (`%(name)s`, `${name}`) and gives no section `[DEFAULT]`'s keys.
 - It expands no .env variable (`$NAME`, `${NAME}`) and reads no process environment.

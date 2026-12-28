@@ -13,6 +13,12 @@ pub const ParseOptions = struct {
     limits: core.Limits = .{},
     /// A key the type does not have is refused unless this says to skip it.
     ignore_unknown_fields: bool = false,
+    /// A mapping's plain `<<` key gives it the members of the mapping it
+    /// names, or of each of a sequence of them, where the mapping has no such
+    /// key of its own: YAML 1.1's merge key, which YAML 1.2 dropped and
+    /// Compose files and CI configurations use. Without this `<<` is a key.
+    /// A merged member counts as one written out against the limits.
+    merge_keys: bool = false,
     diagnostics: ?*core.Diagnostics = null,
 };
 /// A stream read as a `T`: one document, or every document as a `T` each.
@@ -27,11 +33,13 @@ fn Decode(comptime T: type, comptime root: WireDecoder.Root) type {
         backing: std.mem.Allocator,
         /// The seed a seeded parse reads with.
         seed: core.SeedOf(T) = core.unseeded(T),
+        merge_keys: bool,
         pub fn run(self: @This(), c: *core.Context, input: []const u8) Error!Made {
             try c.input(input.len);
             var scratch = c.scratch(self.backing);
             var decoder: WireDecoder = undefined;
             decoder.init(c, input, root, scratch.allocator());
+            decoder.merge_keys = self.merge_keys;
             defer decoder.deinit();
             return core.decodeAs(T, self.seed, &decoder, c, .{}) catch |err| {
                 if (c.diagnostics) |d| {
@@ -57,7 +65,7 @@ fn parseWith(comptime T: type, comptime root: WireDecoder.Root, comptime ownersh
         .limits = options.limits,
         .acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields },
         .diagnostics = options.diagnostics,
-    }, Decode(T, root){ .backing = gpa });
+    }, Decode(T, root){ .backing = gpa, .merge_keys = options.merge_keys });
 }
 fn leaky(comptime T: type, comptime root: WireDecoder.Root, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     return leakyWith(T, root, .{}, arena, input, options);
@@ -71,7 +79,7 @@ fn leakyWith(comptime T: type, comptime root: WireDecoder.Root, seed: core.SeedO
     var c = core.Context.init(arena, options.limits, .borrowed);
     c.acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields };
     c.diagnostics = options.diagnostics;
-    return (Decode(T, root){ .backing = arena, .seed = seed }).run(&c, input);
+    return (Decode(T, root){ .backing = arena, .seed = seed, .merge_keys = options.merge_keys }).run(&c, input);
 }
 
 /// The one document of `input` as a `T` (no document is an empty one,
@@ -122,6 +130,10 @@ pub const WriteOptions = struct {
     nulls: Nulls = .write,
     /// Every collection in flow style (`{a: 1, b: [2]}`), the document on one line.
     flow: bool = false,
+    /// A string of several lines is a block of them (`|`), where YAML has
+    /// one for it: in block style, with no line that ends in a blank and no
+    /// character to escape. Else, and as a key, it is double-quoted on a line.
+    block_text: bool = true,
     pub const Nulls = enum { write, omit };
 };
 /// Everything writing a `T` can fail with.
@@ -158,6 +170,7 @@ pub fn writeStream(output: *std.Io.Writer, values: anytype, options: WriteOption
 fn document(output: *std.Io.Writer, value: anytype, options: WriteOptions, c: *core.Context) WriteError(@TypeOf(value))!bool {
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.gpa, options.flow);
+    encoder.block_text = options.block_text;
     defer encoder.deinit();
     try core.serialize(value, &encoder, c);
     try encoder.finish();

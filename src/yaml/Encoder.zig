@@ -1,9 +1,10 @@
 //! YAML written from core events, as it comes: block mappings and sequences
 //! indented by two, a collection inside a sequence's entry started on the
 //! entry's line, an empty collection as `{}` or `[]`. A string is plain where
-//! it reads back as the same string and double-quoted where it would not (it
-//! looks like a number, a boolean or null, or holds what plain text cannot),
-//! with every character that is not printable escaped. A float is the
+//! it reads back as the same string, a block of its lines where it has several
+//! and nothing to escape, and double-quoted otherwise (it looks like a number,
+//! a boolean or null, or holds what plain text cannot), with every character
+//! that is not printable escaped. A float is the
 //! shortest spelling that reads back as the same binary64, `.inf`, `-.inf` or
 //! `.nan`. A key that is a collection is written in flow style after `? `, as
 //! is a key too long for an implicit one. No tags, anchors or comments.
@@ -57,6 +58,8 @@ quoting: []const u8,
 done: bool,
 /// Every collection is in flow style, the root's too.
 flow: bool,
+/// A string of several lines is a block of them where it can be.
+block_text: bool,
 /// The root was a flow collection, which leaves its line without a break;
 /// every other root ends its own.
 line_open: bool,
@@ -70,6 +73,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, 
     self.quoting = "";
     self.done = false;
     self.flow = flow;
+    self.block_text = true;
     self.line_open = false;
 }
 pub fn deinit(self: *Self) void {
@@ -200,10 +204,13 @@ fn placed(self: *Self, len: usize, spelled: ?[]const u8, c: *core.Context) Error
     if (ends_line) try self.put("\n", c);
     try self.after(c);
 }
-/// A string, plain where that reads back as itself, double-quoted otherwise.
+/// A string, plain where that reads back as itself, else a block of its lines
+/// where it has several and can be one, else double-quoted.
 fn string(self: *Self, value: []const u8, c: *core.Context) Error!void {
     const flow = if (self.top()) |f| f.flow else self.flow;
     if (plain(value, flow)) return self.scalarValue(value, c);
+    const is_key = if (self.top()) |f| f.mapping and f.key_next else false;
+    if (self.block_text and !flow and !is_key) if (Block.of(value, self.top() != null)) |block| return self.blockScalar(value, block, c);
     self.quoting = value;
     try self.placed(std.math.cast(usize, quotedLength(value)) orelse return error.OutputLimit, null, c);
 }
@@ -219,6 +226,8 @@ pub fn plain(value: []const u8, flow: bool) bool {
         else => {},
     }
     if (std.mem.startsWith(u8, value, "...")) return false;
+    // A key that a reader of merge keys would merge (`merge_keys`).
+    if (std.mem.eql(u8, value, "<<")) return false;
     const last = value[value.len - 1];
     if (last == ' ' or last == ':') return false;
     var i: usize = 0;
@@ -239,6 +248,71 @@ pub fn plain(value: []const u8, flow: bool) bool {
         i += len;
     }
     return true;
+}
+/// How a string is written as a literal block scalar: `|`, the header, and its
+/// lines indented by two past what it is the value or the entry of.
+const Block = struct {
+    /// The digit that says so, for a first line that begins with a space and
+    /// would be taken to be indented further.
+    indicated: bool,
+    /// `-` for text that ends in no line break, `+` for more than one, and
+    /// nothing for the one the last line has.
+    chomping: []const u8,
+
+    /// Null where `value` is no block's: one line, a line that ends in a
+    /// blank, which editors strip, or a character a block has no escape for.
+    /// `inside`: whether it is in a collection, as the digit counts from one's
+    /// indentation.
+    fn of(value: []const u8, inside: bool) ?Block {
+        if (std.mem.findScalar(u8, value, '\n') == null) return null;
+        const text_at = std.mem.findNone(u8, value, "\n") orelse return null;
+        const indicated = value[text_at] == ' ';
+        // A tab there is no indentation to some readers and text to others.
+        if (value[text_at] == '\t' or (indicated and !inside)) return null;
+        var i: usize = 0;
+        var blank = false;
+        while (i < value.len) {
+            const b = value[i];
+            if (b < 0x80) {
+                if (b == '\n' and blank) return null;
+                blank = b == ' ' or b == '\t';
+                if ((b < 0x20 and b != '\n' and b != '\t') or b == 0x7f) return null;
+                i += 1;
+                continue;
+            }
+            blank = false;
+            const char = scanner.decodeChar(value[i..]) orelse return null;
+            // YAML 1.1 ends a line at the first three, and the last is a mark.
+            if (!printable(char.cp) or char.cp == 0x85 or char.cp == 0x2028 or char.cp == 0x2029 or char.cp == 0xFEFF) return null;
+            i += char.len;
+        }
+        if (blank) return null;
+        return .{
+            .indicated = indicated,
+            .chomping = if (value[value.len - 1] != '\n') "-" else if (value[value.len - 2] == '\n') "+" else "",
+        };
+    }
+};
+/// `value` as the block `block` says, placed.
+fn blockScalar(self: *Self, value: []const u8, block: Block, c: *core.Context) Error!void {
+    try c.chargeWork(value.len);
+    try self.before(value.len, c);
+    const frame = self.top();
+    if (frame) |f| if (f.mapping) try self.put(" ", c);
+    const indent = if (frame) |f| f.indent + 2 else 2;
+    try self.put("|", c);
+    if (block.indicated) try self.put("2", c);
+    try self.put(block.chomping, c);
+    try self.put("\n", c);
+    // The last line's break is the block's own where the text has none.
+    const text_end = if (value[value.len - 1] == '\n') value.len - 1 else value.len;
+    var lines = std.mem.splitScalar(u8, value[0..text_end], '\n');
+    while (lines.next()) |line| {
+        if (line.len != 0) try self.spaces(indent, c);
+        try self.put(line, c);
+        try self.put("\n", c);
+    }
+    try self.after(c);
 }
 fn printable(cp: u21) bool {
     return switch (cp) {

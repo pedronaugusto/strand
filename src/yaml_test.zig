@@ -100,7 +100,7 @@ test "a plain scalar is what the type asks for, else what the core schema says, 
     for ([_][]const u8{ "yes", "No", "on", "OFF", "y", "0b101", "1_000", "1:30", "0777x" }) |spelling| {
         var buffer: [32]u8 = undefined;
         const input = try std.mem.print(&buffer, "v: {s}", .{spelling});
-        try std.testing.expectError(error.UnexpectedType, yaml.parse(struct { v: bool }, gpa, input, .{}));
+        try std.testing.expectError(error.UnexpectedType, yaml.parse(struct { v: u8 }, gpa, input, .{}));
         var value = try yaml.parse(Value, gpa, input, .{});
         defer value.deinit();
         try std.testing.expectEqualStrings(spelling, value.value.field("v").?.string);
@@ -394,7 +394,9 @@ test "a document written: block style, strings plain only where they read back a
         \\  - "a: b"
         \\  - "a #b"
         \\  - "tab\there"
-        \\  - "line\nbreak"
+        \\  - |-
+        \\    line
+        \\    break
         \\  - é ok
         \\  - "\N"
         \\  - "~"
@@ -856,4 +858,230 @@ test "mappings are the same in any order, and two in one order are compared in o
     const few = entries[0..3];
     try std.testing.expect((Value{ .mapping = few }).eql(.{ .mapping = &.{ few[2], few[1], few[0] } }));
     try std.testing.expect(!(Value{ .mapping = few }).eql(.{ .mapping = entries[1..4] }));
+}
+
+test "yes, no, on and off are a boolean where the type is one, and text anywhere else" {
+    // The bool type of YAML 1.1 (yaml.org/type/bool.html) without its y and n.
+    const Flags = struct { flags: []const bool };
+    var flags = try yaml.parse(Flags, gpa, "flags: [yes, Yes, YES, on, On, ON, no, No, NO, off, Off, OFF, true, FALSE]", .{});
+    defer flags.deinit();
+    try std.testing.expectEqualSlices(bool, &.{ true, true, true, true, true, true, false, false, false, false, false, false, true, false }, flags.value.flags);
+    for ([_][]const u8{ "y", "n", "yEs", "\"yes\"", "'on'", "!!str no", "1" }) |spelled| {
+        const input = try gpa.print("v: {s}", .{spelled});
+        defer gpa.free(input);
+        errdefer std.debug.print("{s}\n", .{input});
+        try std.testing.expectError(error.UnexpectedType, yaml.parse(struct { v: bool }, gpa, input, .{}));
+    }
+    // Norway stays a country.
+    var country = try yaml.parse(struct { country: []const u8 }, gpa, "country: NO", .{});
+    defer country.deinit();
+    try std.testing.expectEqualStrings("NO", country.value.country);
+}
+
+/// `input` read with its merge keys and written again as flow YAML.
+fn merged(input: []const u8) ![]u8 {
+    var value = try yaml.parse(Value, gpa, input, .{ .merge_keys = true });
+    defer value.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try yaml.write(&out.writer, value.value, .{ .flow = true });
+    return out.toOwnedSlice();
+}
+
+test "a merge key gives a mapping the members it lacks" {
+    // The example of yaml.org/type/merge.html: each of the last four is the same mapping.
+    const example =
+        \\- &CENTER { x: 1, y: 2 }
+        \\- &LEFT { x: 0, y: 2 }
+        \\- &BIG { r: 10 }
+        \\- &SMALL { r: 1 }
+        \\- { x: 1, y: 2, r: 10, label: center/big }
+        \\- { <<: *CENTER, r: 10, label: center/big }
+        \\- { <<: [ *CENTER, *BIG ], label: center/big }
+        \\- { <<: [ *BIG, *LEFT, *SMALL ], x: 1, label: center/big }
+    ;
+    const Shape = struct { x: ?u8 = null, y: ?u8 = null, r: ?u8 = null, label: []const u8 = "" };
+    var shapes = try yaml.parse([]const Shape, gpa, example, .{ .merge_keys = true });
+    defer shapes.deinit();
+    for (shapes.value[4..]) |shape| try std.testing.expectEqualDeep(Shape{ .x = 1, .y = 2, .r = 10, .label = "center/big" }, shape);
+
+    const cases = [_][2][]const u8{
+        // Its own keys first, wherever the `<<` is, then what is merged; a key is one by its value.
+        .{ "base: &b {a: 1, 0x2: two}\nuse: {c: 3, <<: *b, 2: own}", "{base: {a: 1, 2: two}, use: {c: 3, 2: own, a: 1}}" },
+        // What a merged mapping merged itself is its own.
+        .{ "- &a {x: 1}\n- &b {<<: *a, y: 2}\n- {<<: *b, z: 3}", "[{x: 1}, {y: 2, x: 1}, {z: 3, y: 2, x: 1}]" },
+        // A mapping written in place, an empty one, and none left over.
+        .{ "{<<: {a: [1, {b: 2}]}, c: 3}", "{c: 3, a: [1, {b: 2}]}" },
+        .{ "- {<<: {}, c: 3}\n- {<<: {}}\n- {<<: []}", "[{c: 3}, {}, {}]" },
+        // Quoted or tagged a string it is a key, and an alias of one that merged is its text.
+        .{ "{\"<<\": 1, a: {!!str <<: 2}, b: {&k <<: {c: 3}}, d: *k}", "{\"<<\": 1, a: {\"<<\": 2}, b: {c: 3}, d: \"<<\"}" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const text = try merged(case[0]);
+        defer gpa.free(text);
+        try std.testing.expectEqualStrings(case[1], text);
+    }
+    // Without the option it is a key, as YAML 1.2 has it.
+    var value = try yaml.parse(Value, gpa, cases[1][0], .{});
+    defer value.deinit();
+    try std.testing.expectEqual(1, value.value.sequence[1].field("<<").?.field("x").?.integer);
+}
+
+test "what is merged is a union's and an unknown field's as if it were written there" {
+    const Step = union(enum) {
+        run: struct { cmd: []const u8, dir: []const u8 },
+        wait: struct { seconds: u8 },
+        pub const strand = .{ .tag = "kind" };
+    };
+    const input = "- &r {kind: run, dir: /src, cmd: make}\n- {<<: *r, cmd: test}\n- {cmd: lint, <<: [*r]}\n";
+    var steps = try yaml.parse([]const Step, gpa, input, .{ .merge_keys = true });
+    defer steps.deinit();
+    try std.testing.expectEqualStrings("test", steps.value[1].run.cmd);
+    try std.testing.expectEqualStrings("/src", steps.value[2].run.dir);
+    try std.testing.expectError(error.UnknownField, yaml.parse([]const Step, gpa, "- {kind: wait, seconds: 1}\n- {<<: {kind: wait, cmd: x}, seconds: 1}", .{ .merge_keys = true }));
+}
+
+test "a merge key names mappings, once, and what it makes is held to the limits" {
+    for ([_]struct { []const u8, anyerror }{
+        .{ "{<<: 1}", error.UnexpectedType },
+        .{ "{<<: }", error.UnexpectedType },
+        .{ "{<<: [{a: 1}, 2]}", error.UnexpectedType },
+        .{ "{<<: {a: 1}, <<: {b: 1}}", error.DuplicateField },
+        // Inside the mapping it names, which would hold itself.
+        .{ "&a {<<: *a}", error.SyntaxError },
+        .{ "&a {b: {<<: *a}}", error.SyntaxError },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try std.testing.expectError(case[1], yaml.parse(Value, gpa, case[0], .{ .merge_keys = true }));
+    }
+    // A hundred members merged a hundred times: ten thousand from two thousand bytes.
+    var input: std.Io.Writer.Allocating = .init(gpa);
+    defer input.deinit();
+    try input.writer.writeAll("- &a {");
+    for (0..100) |i| try input.writer.print("k{d}: 1, ", .{i});
+    try input.writer.writeAll("}\n");
+    for (0..100) |_| try input.writer.writeAll("- {<<: *a}\n");
+    var all = try yaml.parse(Value, gpa, input.written(), .{ .merge_keys = true });
+    defer all.deinit();
+    try std.testing.expectEqual(100, all.value.sequence[100].mapping.len);
+    try std.testing.expectError(error.ItemLimit, yaml.parse(Value, gpa, input.written(), .{ .merge_keys = true, .limits = .{ .items = 10_000 } }));
+    try std.testing.expectError(error.ItemLimit, yaml.parse(Value, gpa, "{<<: {a: 1, b: 2}, c: 3}", .{ .merge_keys = true, .limits = .{ .container_items = 2 } }));
+    try std.testing.expectError(error.AllocationLimit, yaml.parse(Value, gpa, input.written(), .{ .merge_keys = true, .limits = .{ .allocation_bytes = .fromRaw(100_000) } }));
+}
+
+test "memory that runs out while members are merged leaves nothing" {
+    const Sweep = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var value = try yaml.parse(Value, allocator, "- &a {x: 1, y: [2]}\n- {<<: [*a, {z: 3}], w: 4}", .{ .merge_keys = true });
+            defer value.deinit();
+            try std.testing.expectEqual(4, value.value.sequence[1].mapping.len);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(gpa, Sweep.run, .{});
+}
+
+test "a string of several lines is written as a block of them where a block reads back as it" {
+    const Doc = struct {
+        clip: []const u8 = "one\ntwo\n",
+        strip: []const u8 = "one\n\ntwo",
+        keep: []const u8 = "one\n\n\n",
+        indented: []const u8 = "\n  - a\n b: # c\n",
+        list: []const []const u8 = &.{ "a\nb", "---\n...\n\u{e9}\tx" },
+        // A line that ends in a blank, a break that is not a line feed, a control character, no text, a tab first.
+        quoted: []const []const u8 = &.{ "a \nb", "a\nb\t", "a\r\nb", "a\nb\u{85}", "a\n\x07", "\n\n", "\n\ta" },
+        last: u8 = 1,
+    };
+    const out = try written(Doc{});
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings(
+        \\clip: |
+        \\  one
+        \\  two
+        \\strip: |-
+        \\  one
+        \\
+        \\  two
+        \\keep: |+
+        \\  one
+        \\
+        \\
+        \\indented: |2
+        \\
+        \\    - a
+        \\   b: # c
+        \\list:
+        \\  - |-
+        \\    a
+        \\    b
+        \\  - |-
+        \\    ---
+        \\    ...
+    ++ "\n    \u{e9}\tx\n" ++
+        \\quoted:
+        \\  - "a \nb"
+        \\  - "a\nb\t"
+        \\  - "a\r\nb"
+        \\  - "a\nb\N"
+        \\  - "a\n\x07"
+        \\  - "\n\n"
+        \\  - "\n\ta"
+        \\last: 1
+        \\
+    , out);
+    var back = try yaml.parse(Doc, gpa, out, .{});
+    defer back.deinit();
+    try std.testing.expectEqualDeep(Doc{}, back.value);
+
+    // At the root, where no digit says what the indentation is; and as a key, which is one line.
+    for ([_][2][]const u8{ .{ "a\n\nb\n\n", "|+\n  a\n\n  b\n\n" }, .{ " a\nb", "\" a\\nb\"\n" } }) |case| {
+        const root = try written(case[0]);
+        defer gpa.free(root);
+        try std.testing.expectEqualStrings(case[1], root);
+        var again = try yaml.parse([]const u8, gpa, root, .{});
+        defer again.deinit();
+        try std.testing.expectEqualStrings(case[0], again.value);
+    }
+    const keyed = try written(core.Pairs([]const u8, []const u8){ .items = &.{.{ .key = "a\nb", .value = "c\nd" }} });
+    defer gpa.free(keyed);
+    try std.testing.expectEqualStrings("\"a\\nb\": |-\n  c\n  d\n", keyed);
+
+    // On one line where that is asked for, or where everything is.
+    var line: std.Io.Writer.Allocating = .init(gpa);
+    defer line.deinit();
+    try yaml.write(&line.writer, .{ .a = "b\nc" }, .{ .block_text = false });
+    try yaml.write(&line.writer, .{ .a = "b\nc" }, .{ .flow = true });
+    try std.testing.expectEqualStrings("a: \"b\\nc\"\n{a: \"b\\nc\"}", line.written());
+}
+
+test "text of lines and blanks is the same text read back, wherever it stands" {
+    // Every string of up to five of these is a root, a value, an entry and one before another.
+    const pieces = [_]u8{ 'a', '\n', ' ', '\t', '#' };
+    var buffer: [5]u8 = undefined;
+    for (1..buffer.len + 1) |len| {
+        var n: usize = 0;
+        const all = std.math.pow(usize, pieces.len, len);
+        while (n < all) : (n += 1) {
+            var rest = n;
+            for (buffer[0..len]) |*b| {
+                b.* = pieces[rest % pieces.len];
+                rest /= pieces.len;
+            }
+            const text: []const u8 = buffer[0..len];
+            if (std.mem.findScalar(u8, text, '\n') == null) continue;
+            var memory: [4096]u8 = undefined;
+            var out: std.Io.Writer = .fixed(&memory);
+            try yaml.writeStream(&out, &[_][]const u8{ text, text }, .{});
+            var stream = try yaml.parseStream([]const u8, gpa, out.buffered(), .{});
+            defer stream.deinit();
+            for (stream.value) |back| try std.testing.expectEqualStrings(text, back);
+            const Holder = struct { a: []const u8, b: []const []const u8, c: []const struct { d: []const u8 } };
+            out = .fixed(&memory);
+            const value: Holder = .{ .a = text, .b = &.{ text, text }, .c = &.{ .{ .d = text }, .{ .d = text } } };
+            try yaml.write(&out, value, .{});
+            var held = try yaml.parse(Holder, gpa, out.buffered(), .{});
+            defer held.deinit();
+            try std.testing.expectEqualDeep(value, held.value);
+        }
+    }
 }

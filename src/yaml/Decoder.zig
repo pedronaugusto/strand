@@ -9,7 +9,8 @@
 //! (null, a boolean, an integer, a float, else a string), which is also what
 //! a type that asks for nothing in particular, such as `yaml.Value`, gets.
 //! So `version: 1.10` reads into a string as `1.10` and into a float as 1.1,
-//! and `enabled: yes` is no boolean, only the string `yes`.
+//! and `enabled: yes` is a boolean where a `bool` is read, as YAML 1.1 has it,
+//! and else the string `yes`.
 //!
 //! A place in the walk is a node, so a value can be read twice (a union tagged
 //! inside its mapping) by walking from its place again; a failure's place in
@@ -58,6 +59,9 @@ extra: std.ArrayList(Frame),
 depth: usize,
 /// Where in the text the stream was refused, when it was.
 failed_at: ?usize,
+/// Whether a mapping's `<<` merges what it names, which whoever starts the
+/// walk says before the first event.
+merge_keys: bool,
 const Self = @This();
 
 /// Starts `self` over `bytes`, which the caller has charged to `c.input`.
@@ -65,7 +69,7 @@ const Self = @This();
 /// `deinit`.
 pub fn init(self: *Self, c: *core.Context, bytes: []const u8, root: Root, allocator: std.mem.Allocator) void {
     _ = c;
-    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = first(root), .end = null, .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null };
+    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = first(root), .end = null, .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null, .merge_keys = false };
 }
 /// Where the walk of a stream begins, known before the stream is read: a
 /// union tagged inside the root's mapping is read again from there.
@@ -85,7 +89,7 @@ pub fn deinit(self: *Self) void {
 fn load(self: *Self, c: *core.Context) Error!*const document.Document {
     if (self.stream) |*d| return d;
     var failed_at: usize = 0;
-    self.stream = document.read(c, self.allocator, self.input, &failed_at) catch |err| {
+    self.stream = document.read(c, self.allocator, self.input, &failed_at, self.merge_keys) catch |err| {
         self.failed_at = failed_at;
         return err;
     };
@@ -129,7 +133,7 @@ pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
 /// Starts `into` over the part of the walk from `from` to `to`: one value,
 /// read again.
 pub fn replay(self: *const Self, into: *Self, from: usize, to: usize) void {
-    into.* = .{ .input = self.input, .root = self.root, .allocator = self.allocator, .stream = self.stream, .owner = false, .at = @intCast(from), .end = @intCast(to), .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null };
+    into.* = .{ .input = self.input, .root = self.root, .allocator = self.allocator, .stream = self.stream, .owner = false, .at = @intCast(from), .end = @intCast(to), .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null, .merge_keys = false };
 }
 
 fn push(self: *Self, c: *core.Context, frame: Frame) Error!void {
@@ -147,15 +151,24 @@ fn pop(self: *Self) void {
     self.depth -= 1;
 }
 
+/// Past a `<<` and what it merged, which stand where they were written while
+/// their members are at the mapping's end.
+fn passMerged(self: *Self, d: *const document.Document) void {
+    const nodes = d.nodes.items;
+    if (self.at < self.top().end and nodes[self.at].tag == .merge) self.at = nodes[self.at + 1].end;
+}
+
 /// Whether the collection being read has no more members.
 pub fn atEnd(self: *Self) Error!bool {
-    if (self.stream == null or self.depth == 0) return false;
+    if (self.depth == 0) return false;
+    if (self.stream) |*d| self.passMerged(d) else return false;
     return self.at == self.top().end;
 }
 
 pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Event {
     const d = try self.load(c);
     if (self.depth > 0) {
+        self.passMerged(d);
         const frame = self.top();
         if (self.at == frame.end) {
             self.pop();
@@ -200,7 +213,8 @@ fn scalar(d: *const document.Document, node: document.Node, request: core.Reques
     const text = span.bytes;
     switch (node.tag) {
         .none => if (node.style != .plain) return .{ .text = span },
-        .non_specific, .str => return .{ .text = span },
+        // A `<<` that merged is passed over, and its text to an alias of it.
+        .non_specific, .str, .merge => return .{ .text = span },
         .null => return if (request.expected == .unit) .unit else .none,
         .bool => return .{ .boolean = schema.boolean(text).? },
         .int, .float => return number(span, c),
@@ -210,7 +224,7 @@ fn scalar(d: *const document.Document, node: document.Node, request: core.Reques
     if (request.nullable and schema.isNull(text)) return .none;
     switch (request.expected) {
         .text, .symbol => return .{ .text = span },
-        .boolean => if (schema.boolean(text)) |b| return .{ .boolean = b },
+        .boolean => if (schema.asked(text)) |b| return .{ .boolean = b },
         .integer, .floating => if (schema.number(text) != null) return number(span, c),
         .unit => if (schema.isNull(text)) return .unit,
         else => {},

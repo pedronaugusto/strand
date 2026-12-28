@@ -37,6 +37,9 @@ pub const Tag = enum(u4) {
     null,
     seq,
     map,
+    /// A mapping's `<<`, once what it names is merged: it and its value are
+    /// no member, and a walk passes over them.
+    merge,
 };
 
 /// A node: 20 bytes.
@@ -122,7 +125,8 @@ const Key = struct {
 fn keyOf(node: Node, text: []const u8) Key {
     const kind: schema.Kind = switch (node.tag) {
         .none => if (node.style == .plain) schema.resolve(text) else .string,
-        .non_specific, .str, .seq, .map => .string,
+        // A `<<` that merged is its text to an alias of it.
+        .non_specific, .str, .seq, .map, .merge => .string,
         .int => .integer,
         .float => .float,
         .bool => .boolean,
@@ -150,8 +154,8 @@ const HeldKey = struct { link: key_index.Link, node: u32 };
 
 /// A collection open: its position, its members so far, how many nodes the
 /// stream was, aliases repeated, when it opened, and where its keys start
-/// among those held.
-const Open = struct { node: u32, members: u32, expanded: u64, keys: u32 };
+/// among those held; and the `<<` among its keys, or `none`.
+const Open = struct { node: u32, members: u32, expanded: u64, keys: u32, merge: u32 = none };
 
 /// Where each node is written, which `readSpans` records for an editor.
 pub const Spans = struct {
@@ -191,6 +195,8 @@ fn BuilderOf(comptime recording: bool) type {
         /// aliases of aliases cannot multiply past it.
         expanded: u64 = 0,
         failed_at: u32 = 0,
+        /// Whether a `<<` merges what it names, or is a key as any other.
+        merge_keys: bool,
         spans: if (recording) *Spans else void,
 
         const Builder = @This();
@@ -233,8 +239,20 @@ fn BuilderOf(comptime recording: bool) type {
             return self.fail(event.start.index, error.UnsupportedValue);
         }
 
-        /// Appends `node` as the next member of the collection open, if any.
+        /// Appends `node` as the next member of the collection open, if any: a
+        /// mapping's key given once.
         fn add(self: *Builder, node: Node) Error!u32 {
+            const position = try self.append(node);
+            if (self.open.items.len == 0) return position;
+            const top = &self.open.items[self.open.items.len - 1];
+            if (self.nodes.items[top.node].kind != .mapping or top.members % 2 == 0) return position;
+            if (try self.holds(top.keys, position)) return self.fail(node.at, error.DuplicateField);
+            if (self.merge_keys and node.kind == .scalar and node.style == .plain and node.tag == .none and
+                std.mem.eql(u8, self.textOf(node), "<<")) top.merge = position;
+            return position;
+        }
+        /// Appends `node` as the next member, whatever the members before it.
+        fn append(self: *Builder, node: Node) Error!u32 {
             const position = std.math.cast(u32, self.nodes.items.len) orelse return error.ItemLimit;
             if (position == none) return error.ItemLimit;
             var placed = node;
@@ -254,33 +272,77 @@ fn BuilderOf(comptime recording: bool) type {
                 top.members += 1;
                 const members = if (container.kind == .mapping) (top.members + 1) / 2 else top.members;
                 if (members > self.c.limits.container_items) return self.fail(node.at, error.ItemLimit);
-                // A mapping's keys: each given once.
-                if (container.kind == .mapping and top.members % 2 == 1) try self.checkKey(top.keys, position);
             }
             return position;
         }
-        /// Holds the key at `position` for the mapping whose keys start at
-        /// `first`, which must not have it already.
-        fn checkKey(self: *Builder, first: u32, position: u32) Error!void {
+        /// Whether the mapping whose keys start at `first` has the key at
+        /// `position` already; it has it from now on. A key that is a
+        /// collection is not compared.
+        fn holds(self: *Builder, first: u32, position: u32) Error!bool {
             const key_node = self.resolvedIndex(position);
             const node = self.nodes.items[key_node];
-            if (node.kind != .scalar) return;
+            if (node.kind != .scalar) return false;
             const text = self.textOf(node);
             try self.c.chargeWork(text.len + 1);
             const key = keyOf(node, text);
-            const held: HeldKey = .{ .link = .{ .hash = key.hash() }, .node = key_node };
+            const entry: HeldKey = .{ .link = .{ .hash = key.hash() }, .node = key_node };
             const i: u32 = @intCast(self.keys.items.len); // safe: fewer than the nodes, whose positions are below `none`
             if (i == first) {
-                self.keys.append(self.allocator, held) catch |err| return self.oom(err);
-                return;
+                self.keys.append(self.allocator, entry) catch |err| return self.oom(err);
+                return false;
             }
             const sought: Sought = .{ .builder = self, .key = key };
-            switch (try key_index.find(sought, first, held.link.hash)) {
-                .found => return self.fail(self.nodes.items[position].at, error.DuplicateField),
+            switch (try key_index.find(sought, first, entry.link.hash)) {
+                .found => return true,
                 .free => |place| {
-                    self.keys.append(self.allocator, held) catch |err| return self.oom(err);
+                    self.keys.append(self.allocator, entry) catch |err| return self.oom(err);
                     self.keys.items[place.at].link.below[place.side] = i;
+                    return false;
                 },
+            }
+        }
+        /// Gives the mapping open the members its `<<` names, now that its own
+        /// are known: those of one mapping, or of each of a sequence of them
+        /// (YAML 1.1's merge key). A key it has stays as it is, so its own come
+        /// before any merged and an earlier mapping's before a later's.
+        ///
+        /// A merged member is two aliases, of a key and of its value: nodes
+        /// charged and held to the item limits as written ones are, and as
+        /// many more in the stream's expansion as what they name.
+        fn merge(self: *Builder, key: u32) Error!void {
+            const source = self.resolvedIndex(key + 1);
+            const node = self.nodes.items[source];
+            switch (node.kind) {
+                .mapping => try self.mergeFrom(source),
+                .sequence => {
+                    var at = source + 1;
+                    while (at < node.end) : (at = self.nodes.items[at].end) {
+                        try self.c.chargeWork(1);
+                        const item = self.resolvedIndex(at);
+                        if (self.nodes.items[item].kind != .mapping) return self.fail(self.nodes.items[at].at, error.UnexpectedType);
+                        try self.mergeFrom(item);
+                    }
+                },
+                else => return self.fail(self.nodes.items[key + 1].at, error.UnexpectedType),
+            }
+            self.nodes.items[key].tag = .merge;
+        }
+        /// The members of the mapping at `source` that the mapping open lacks.
+        fn mergeFrom(self: *Builder, source: u32) Error!void {
+            const first = self.open.items[self.open.items.len - 1].keys;
+            const written_at = self.nodes.items[self.open.items[self.open.items.len - 1].merge].at;
+            const end = self.nodes.items[source].end;
+            var key = source + 1;
+            while (key < end) {
+                try self.c.chargeWork(1);
+                const value = self.nodes.items[key].end;
+                const after = self.nodes.items[value].end;
+                // What it merged itself is among its members.
+                const wanted = self.nodes.items[key].tag != .merge and !try self.holds(first, key);
+                if (wanted) for ([_]u32{ key, value }) |member| {
+                    _ = try self.append(.{ .kind = .alias, .data = .{ .start = self.resolvedIndex(member) }, .at = written_at });
+                };
+                key = after;
             }
         }
         /// A key looked for among those held.
@@ -347,10 +409,12 @@ fn BuilderOf(comptime recording: bool) type {
                         try self.enter(position, self.expanded - 1);
                     },
                     .sequence_end, .mapping_end => {
+                        const merging = self.open.items[self.open.items.len - 1].merge;
+                        if (merging != none) try self.merge(merging);
                         const top = self.open.pop().?;
                         self.keys.shrinkRetainingCapacity(top.keys);
                         const node = &self.nodes.items[top.node];
-                        node.data.len = if (node.kind == .mapping) top.members / 2 else top.members;
+                        node.data.len = if (node.kind == .mapping) top.members / 2 - @intFromBool(merging != none) else top.members;
                         node.data.start = std.math.cast(u32, self.expanded - top.expanded) orelse none;
                         node.end = @intCast(self.nodes.items.len); // safe: below `none`, as every position is.
                         if (recording) self.ended(top.node);
@@ -403,6 +467,7 @@ fn BuilderOf(comptime recording: bool) type {
                 .int => schema.number(text) == .integer,
                 .float => schema.number(text) != null,
                 .seq, .map => false,
+                .merge => unreachable, // unreachable: no tag is written so.
             };
             if (!fits) return self.fail(at, if (node.tag == .seq or node.tag == .map) error.UnexpectedType else error.SyntaxError);
             if (node.tag != .float or schema.number(text) != .integer) return;
@@ -420,16 +485,17 @@ fn BuilderOf(comptime recording: bool) type {
 
 /// The stream `input`, its nodes and decoded bytes on `allocator`, which
 /// `Document.deinit` gives back. `failed_at` is where in the text it was
-/// refused, when it was.
-pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, failed_at: *usize) Error!Document {
-    return readWith(false, c, allocator, input, failed_at, {});
+/// refused, when it was. `merge_keys` says whether a mapping's `<<` merges
+/// what it names.
+pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, failed_at: *usize, merge_keys: bool) Error!Document {
+    return readWith(false, c, allocator, input, failed_at, merge_keys, {});
 }
-/// The stream as `read` reads it, and in `spans` where each node is written,
+/// The stream as `read` reads it, a `<<` a key as any other, and in `spans` where each node is written,
 /// on `allocator` too.
 pub fn readSpans(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, failed_at: *usize, spans: *Spans) Error!Document {
-    return readWith(true, c, allocator, input, failed_at, spans);
+    return readWith(true, c, allocator, input, failed_at, false, spans);
 }
-fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Allocator, input: []const u8, failed_at: *usize, spans: if (recording) *Spans else void) Error!Document {
+fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Allocator, input: []const u8, failed_at: *usize, merge_keys: bool, spans: if (recording) *Spans else void) Error!Document {
     // A node's place in the text is 32 bits.
     if (input.len >= none) return error.InputLimit;
     try c.chargeWork(input.len);
@@ -437,7 +503,7 @@ fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Alloc
     var decoded: std.ArrayList(u8) = .empty;
     var p: parser.Parser = .init(c, input, allocator, &decoded);
     defer p.deinit();
-    var builder: BuilderOf(recording) = .{ .c = c, .allocator = allocator, .p = &p, .spans = spans };
+    var builder: BuilderOf(recording) = .{ .c = c, .allocator = allocator, .p = &p, .merge_keys = merge_keys, .spans = spans };
     defer {
         builder.open.deinit(allocator);
         builder.anchors.deinit(allocator);

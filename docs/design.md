@@ -974,6 +974,15 @@ repeat itself without end), is refused, and anchors are a document's own. A plac
 the walk is a node, so a union tagged inside its mapping is read by walking from its
 place again, through an alias as well.
 
+`merge_keys` reads YAML 1.1's `<<`, off unless asked, since YAML 1.2 has none and it is
+then a key. Merging is done on the nodes, where a mapping ends and its own keys are held to
+be compared: each member it lacks is appended as two aliases, of the key and of the value,
+and the `<<` is marked to be passed over, so every reader of the walk sees one mapping and
+no value is copied. A merged member is a node like any other, held to the item limits and
+charged when it is made, with the whole of what it repeats in the stream's expansion; many
+small mappings that merge a large one end there. A `<<` that names no mapping, or is given
+twice, is refused.
+
 What the core schema lacks is refused as the stream is read. A tag must be one of its
 own, `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map`, however it is
 spelled (through a `%TAG` handle, or verbatim), or the non-specific `!`: a local tag
@@ -991,8 +1000,9 @@ is that; otherwise it is what the core schema says (null, a boolean, an integer,
 float, else a string), which is also what `yaml.Value` and a skipped value get (a number neither `i128` nor `f64`
 holds is a `yaml.Value` by its spelling, as it is a key). A
 quoted or block scalar is always a string. So a string field reads `1.10` as written
-and a float field as 1.1, a null is null only where an optional is read, and `yes` is
-never a boolean. The core asks a map's key for the key's own type (`Pairs(u16, ...)`
+and a float field as 1.1, a null is null only where an optional is read, and `yes` is a
+boolean only where a `bool` is: YAML 1.1's `yes`, `no`, `on` and `off` say nothing else
+there, and a country `NO` read into a string is safe. The core asks a map's key for the key's own type (`Pairs(u16, ...)`
 reads `0x10` as 16), which the core now sets before it looks at the key. A number is
 handed on as its spelling and converted by the format's `parseInteger` and
 `parseFloat`: decimal, `0o` and `0x` integers of any width the type has, and floats
@@ -1005,8 +1015,13 @@ slice. The writer is streaming: block mappings and sequences indented by two, th
 first member of a collection inside a sequence's entry on the entry's line, an empty
 collection as `{}` or `[]`, a key that is a collection in flow style after `? `, as is a
 key too long for an implicit one. A string is plain only where it reads back as the
-same string under the core schema (and in block or flow context as it stands), and
-double-quoted otherwise, every character that is not printable escaped. A float is the
+same string under the core schema (and in block or flow context as it stands), a literal
+block where it has several lines and nothing a block cannot say, and double-quoted
+otherwise, every character that is not printable escaped. A block is not used where text
+could be changed on the way: a line that ends in a blank, which editors strip, a break
+that is not a line feed, a tab where indentation is looked for. A document edited in place
+is given strings on one line, since how many last line breaks a block has depends on what
+stands after it. A float is the
 shortest spelling that reads back as the same binary64, with a fraction or an
 exponent, or `.inf`, `-.inf`, `.nan`. A map's keys are checked for one given twice as
 the reader compares them. The writer allocates nothing unless a value nests past 64

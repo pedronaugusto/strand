@@ -1,7 +1,8 @@
 //! YAML 1.2's core schema: what a plain scalar is (null, a boolean, an
 //! integer, a float or a string) by its spelling, and the conversion of a
 //! number's spelling into a Zig number. No YAML 1.1 forms: `yes`, `on`, `0b1`,
-//! `1_000` and sexagesimals are strings.
+//! `1_000` and sexagesimals are strings. `yes`, `no`, `on` and `off` are a
+//! boolean where a type asks for one (`asked`).
 const std = @import("std");
 const core = @import("../core.zig");
 const json = @import("../json/number.zig");
@@ -26,6 +27,15 @@ pub fn isNull(text: []const u8) bool {
 pub fn boolean(text: []const u8) ?bool {
     if (eqlAny(text, &.{ "true", "True", "TRUE" })) return true;
     if (eqlAny(text, &.{ "false", "False", "FALSE" })) return false;
+    return null;
+}
+/// A plain scalar as the boolean a type asks for: the core schema's, or YAML
+/// 1.1's `yes`, `no`, `on` and `off` in the three cases it has them in. Its
+/// `y` and `n` are none, as readers of 1.1 leave them out.
+pub fn asked(text: []const u8) ?bool {
+    if (boolean(text)) |b| return b;
+    if (eqlAny(text, &.{ "yes", "Yes", "YES", "on", "On", "ON" })) return true;
+    if (eqlAny(text, &.{ "no", "No", "NO", "off", "Off", "OFF" })) return false;
     return null;
 }
 fn eqlAny(text: []const u8, comptime spellings: []const []const u8) bool {

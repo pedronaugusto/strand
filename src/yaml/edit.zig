@@ -260,10 +260,11 @@ pub const Edit = struct {
         return self.commit(a, &.{.{ .start = after, .end = after, .replacement = try newlineBefore(a, text, after, try std.mem.concat(a, u8, &.{ indent, lines })) }});
     }
 
-    /// `value` as a document, in flow style where `flow` says.
+    /// `value` as a document, in flow style where `flow` says, each string on
+    /// one line: how a block's last line breaks count depends on what follows.
     fn spell(self: *Edit, a: std.mem.Allocator, value: anytype, flow: bool) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(a);
-        try api.write(&out.writer, value, .{ .limits = self.options.limits, .gpa = a, .flow = flow });
+        try api.write(&out.writer, value, .{ .limits = self.options.limits, .gpa = a, .flow = flow, .block_text = false });
         return out.written();
     }
     /// `name: value` as a block mapping's member, or a flow mapping's.

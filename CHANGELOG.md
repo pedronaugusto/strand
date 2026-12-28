@@ -26,6 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.lookup`: the value at a JSON Pointer (RFC 6901) in a document's bytes, as a `json.Raw`, read and checked up to its end with nothing allocated.
 - `json.Value.get`, `json.Value.pointer` and `json.Value.eql`, which compares numbers by value whatever their spelling. `toml.Value.pointer`, `yaml.Value.pointer`, `cbor.Value.get`, `cbor.Value.pointer`, `msgpack.Value.get` and `msgpack.Value.pointer`.
 - `json.Reader`, one JSON document read off a `*std.Io.Reader` as it arrives: by token, by member and element, or a value at a time as a type, with only that value held. `json.Writer`, one document written the same way, minified or indented.
+- `yaml.ParseOptions.merge_keys`: a mapping's `<<` gives it the members it lacks of the mapping, or mappings, it names. What is merged counts against the limits as written members do.
+- YAML's `yes`, `no`, `on` and `off` are read where the type is a `bool`, and are strings anywhere else.
+- `yaml.WriteOptions.block_text`, on by default: see Changed.
 - `core.edit.valueAt`, `core.edit.elementAt` and `core.edit.Token.byte`, to walk a value of the caller's own by a pointer, and `core.sameEntries`, to compare two lists of `core.Pair` in any order.
 
 ### Fixed
@@ -34,6 +37,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `yaml.write` and `yaml.writeStream` write a string of several lines as a literal block (`|`) where one holds it, and not double-quoted on one line; `.block_text = false` writes it as before. A string `<<` is quoted, which a reader of merge keys would merge.
 - Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.
 
 ## [0.18.0] - 2026-12-25

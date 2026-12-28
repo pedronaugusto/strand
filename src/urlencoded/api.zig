@@ -88,8 +88,9 @@ pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// What a write holds past its own storage; all of it is given back before
     /// the call returns. With none, a value that needs it is refused with
-    /// `error.OutOfMemory`: a name's path past 4 KiB encoded, and nesting
-    /// past 128 levels. Ordinary values need none.
+    /// `error.OutOfMemory`: a name's path past 4 KiB encoded, nesting past
+    /// 128 levels, and text past 1 KiB that a type's own `format` makes.
+    /// Ordinary values need none.
     gpa: ?std.mem.Allocator = null,
 };
 /// Everything writing a `T` can fail with.

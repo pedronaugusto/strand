@@ -7,6 +7,7 @@ const ctx = @import("context.zig");
 const model = @import("model.zig");
 const key_index = @import("key_index.zig");
 const scalars = @import("scalars.zig");
+const text_form = @import("text_form.zig");
 const xenoglyph = @import("xenoglyph");
 
 /// Backend.next(context, request) must meter wire reads/scratch through context before
@@ -163,7 +164,7 @@ fn isPairs(comptime T: type) bool {
 /// a reading of its own.
 fn isRecord(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => |i| !i.is_tuple and !descriptor.has(T, "strandDeserialize") and scalars.kind(T) == null,
+        .@"struct" => |i| !i.is_tuple and !descriptor.has(T, "strandDeserialize") and !descriptor.spelled(T, .normal) and scalars.kind(T) == null,
         else => false,
     };
 }
@@ -187,11 +188,11 @@ fn emptiedByNull(comptime T: type) bool {
 /// else, a type with a reading of its own among them, is read afresh.
 fn merges(comptime T: type, comptime policy: descriptor.Value) bool {
     if (comptime isPairs(T)) return true;
-    if (comptime descriptor.has(T, "strandDeserialize") or scalars.kind(T) != null) return false;
+    if (comptime descriptor.has(T, "strandDeserialize") or descriptor.spelled(T, policy.as) or scalars.kind(T) != null) return false;
     return switch (@typeInfo(T)) {
         .optional => true,
         .pointer => |p| p.size == .one or (p.size == .slice and p.child != u8),
-        .array => policy.as == .normal,
+        .array => |i| i.child != u8 or policy.as == .normal,
         .@"struct" => |i| !i.is_tuple,
         else => false,
     };
@@ -532,7 +533,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     return value;
                 },
                 .@"struct" => |i| {
-                    if (comptime descriptor.has(T, "StrandRawFormat") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_scalar")) return error.UnexpectedType;
+                    if (comptime descriptor.spelled(T, .normal) or descriptor.has(T, "StrandRawFormat") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_scalar")) return error.UnexpectedType;
                     var value: T = undefined;
                     inline for (i.field_names, i.field_attrs) |name, attrs| {
                         if (attrs.@"comptime") continue;
@@ -654,11 +655,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         pub fn read(self: *Self, comptime T: type, comptime policy: descriptor.Value) Errors(T, Backend, reading)!T {
             @setRuntimeSafety(true);
-            comptime descriptor.check(T, Backend.capabilities, true, .borrowed);
+            comptime descriptor.checkAs(T, policy.as, Backend.capabilities, true, .borrowed);
             self.request = typeRequest(T, policy);
             if (self.context.diagnostics) |d| d.expected = self.request.expected;
             try self.context.node();
             try self.context.chargeWork(1);
+            if (comptime descriptor.spelled(T, policy.as)) return self.readSpelled(T, policy);
             if (comptime descriptor.has(T, "strandDeserialize")) {
                 try self.context.enterHook();
                 defer self.context.leaveHook();
@@ -794,7 +796,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 into.* = try self.read(T, policy);
                 return;
             }
-            comptime descriptor.check(T, Backend.capabilities, true, .borrowed);
+            comptime descriptor.checkAs(T, policy.as, Backend.capabilities, true, .borrowed);
             self.request = typeRequest(T, policy);
             if (self.context.diagnostics) |d| d.expected = self.request.expected;
             try self.context.node();
@@ -1042,9 +1044,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (i.len > policy.max_len) return error.LengthLimit;
 
             // Under `text_or_bytes` an array of byte values is read as any tuple is.
-            const as_spelled = policy.as != .normal and !(policy.as == .text_or_bytes and try self.peek() == .begin);
-            if (as_spelled) {
-                if (i.child != u8) @compileError("text/bytes array codec requires u8 elements");
+            if (comptime i.child == u8 and policy.as != .normal) if (!(policy.as == .text_or_bytes and try self.peek() == .begin)) {
                 const event = try self.take();
                 const span = switch (event) {
                     .text => |v| if (policy.as != .bytes) v else return error.UnexpectedType,
@@ -1062,7 +1062,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     array[i.len] = sentinel;
                 };
                 return array;
-            }
+            };
             const header = try self.start(.tuple);
             defer self.context.leave();
             if (header.len) |n| if (n != i.len) return error.UnexpectedType;
@@ -1070,12 +1070,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (@typeInfo(T) == .array) if (i.sentinel()) |sentinel| {
                 array[i.len] = sentinel;
             };
+            const each = comptime descriptor.item(policy, i.child);
             for (&array, 0..) |*element, index| {
                 const mark = self.enterElement(index);
                 if (comptime @TypeOf(prior) == *const T) {
                     element.* = prior[index];
-                    try self.readInto(i.child, .{}, element);
-                } else element.* = try self.readFresh(i.child, .{});
+                    try self.readInto(i.child, each, element);
+                } else element.* = try self.readFresh(i.child, each);
                 self.leaveElement(mark);
             }
             try self.end();
@@ -1092,9 +1093,23 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         inline fn leaveElement(self: *Self, mark: ctx.Diagnostics.Checkpoint) void {
             if (self.context.diagnostics) |d| d.restore(mark);
         }
-        /// A name the format spells apart from text where it can: an enum's.
+        /// A type that spells itself, from its text by its own `parse`. A
+        /// value that may point into its text is parsed from the text as it is
+        /// kept, borrowed or copied as text is.
+        fn readSpelled(self: *Self, comptime T: type, comptime policy: descriptor.Value) Error!T {
+            if (comptime Backend.capabilities.tagged_text) if (try self.peek() == .tag) {
+                _ = try self.take();
+            };
+            const span = try self.textSpan();
+            if (span.bytes.len > comptime descriptor.textMax(T)) return error.LengthLimit;
+            const text = if (comptime descriptor.containsPointers(T, &.{})) try self.context.retain(span.bytes, span.lifetime, policy.borrow) else span.bytes;
+            return text_form.parse(T, text);
+        }
         /// A value's text, for a type that reads its own (an aegis duration or size).
         fn textValue(self: *Self) Error![]const u8 {
+            return (try self.textSpan()).bytes;
+        }
+        fn textSpan(self: *Self) Error!model.Span {
             const direct_text = if (comptime @hasDecl(Backend, "text")) try self.direct("text") else null;
             const span = direct_text orelse switch (try self.take()) {
                 .text => |s| s,
@@ -1103,8 +1118,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             try self.context.span(span.bytes.len, false);
             try self.context.chargeWork(span.bytes.len);
             if (!validText(Backend, span.bytes)) return error.InvalidUtf8;
-            return span.bytes;
+            return span;
         }
+        /// A name the format spells apart from text where it can: an enum's.
         fn symbolValue(self: *Self) Error![]const u8 {
             self.request = .{ .expected = .symbol };
             const direct_text = if (comptime @hasDecl(Backend, "text")) try self.direct("text") else null;
@@ -1193,7 +1209,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// there is one, else afresh.
         inline fn readElement(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype, k: usize, slot: *@typeInfo(T).pointer.child) Errors(T, Backend, reading)!void {
             const E = @typeInfo(T).pointer.child;
-            const each = comptime descriptor.element(policy, E);
+            const each = comptime descriptor.item(policy, E);
             const mark = self.enterElement(k);
             if (@TypeOf(prior) == T and k < prior.len) {
                 slot.* = prior[k];
@@ -1560,7 +1576,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             defer sequence_access.abort();
             if (sequence_access.header.len) |n| {
                 const result = try self.alloc(T, n);
-                for (result) |*v| v.* = try sequence_access.element(T);
+                for (result) |*v| v.* = try sequence_access.elementPolicy(T, comptime descriptor.item(policy, T));
                 try sequence_access.finish();
                 return result;
             }
@@ -1577,7 +1593,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                     @memcpy(grown[0..n], result[0..n]);
                     result = grown;
                 }
-                result[n] = try sequence_access.element(T);
+                result[n] = try sequence_access.elementPolicy(T, comptime descriptor.item(policy, T));
                 n += 1;
             }
             try sequence_access.finish();
@@ -1636,7 +1652,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                     if (duplicates.? == .first) {
                         _ = try map.hold();
                     } else {
-                        entry.value = try map.element(V);
+                        entry.value = try map.elementPolicy(V, comptime descriptor.item(policy, V));
                     }
                     self.cursor.leaveElement(mark);
                     continue;
@@ -1648,7 +1664,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                     @memcpy(next[0..n], storage[0..n]);
                     storage = next;
                 }
-                storage[n] = .{ .key = key, .value = try map.element(V) };
+                storage[n] = .{ .key = key, .value = try map.elementPolicy(V, comptime descriptor.item(policy, V)) };
                 self.cursor.leaveElement(mark);
                 n += 1;
             }
@@ -1716,8 +1732,18 @@ pub fn clone(comptime T: type, value: T, c: *ctx.Context) ctx.DecodeError!T {
 /// a list one beside its items, and what holds other values without a place of
 /// its own on the wire (an option, a pointer, a union, a record) none.
 fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
-    @setRuntimeSafety(true);
     try c.chargeWork(1);
+    if (comptime !descriptor.spelled(T, policy.as)) return cloneParts(T, policy, value, c);
+    // What is one text on the wire is one item, whatever it is made of.
+    try c.node();
+    if (comptime !descriptor.containsPointers(T, &.{})) return value;
+    const was_replaying = c.replaying;
+    c.replaying = true;
+    defer c.replaying = was_replaying;
+    return cloneParts(T, policy, value, c);
+}
+fn cloneParts(comptime T: type, comptime policy: descriptor.Value, value: T, c: *ctx.Context) ctx.DecodeError!T {
+    @setRuntimeSafety(true);
     switch (@typeInfo(T)) {
         .pointer => |i| switch (i.size) {
             .one => {
@@ -1744,7 +1770,7 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
                 defer c.leave();
                 try c.count(value.len);
                 const result = try c.allocPointer(T, value.len);
-                for (result, value) |*to, from| to.* = try cloneField(i.child, comptime descriptor.element(policy, i.child), from, c);
+                for (result, value) |*to, from| to.* = try cloneField(i.child, comptime descriptor.item(policy, i.child), from, c);
                 return result;
             },
             else => unreachable,
@@ -1772,7 +1798,7 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
                 return value;
             }
             var result: if (@typeInfo(T) == .array) T else [i.len]i.child = value;
-            for (&result) |*v| v.* = try cloneField(i.child, comptime descriptor.element(policy, i.child), v.*, c);
+            for (&result) |*v| v.* = try cloneField(i.child, comptime descriptor.item(policy, i.child), v.*, c);
             return result;
         },
         .@"union" => return switch (value) {
@@ -2064,6 +2090,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
 }
 
 fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnostics.Expected {
+    if (comptime descriptor.spelled(T, policy.as)) return .text;
     if (comptime scalars.kind(T)) |k| return if (k == .text) .text else .integer;
     // A type with a codec of its own has no shape the core can name: what
     // its codec reads says what it asks for.
@@ -2088,6 +2115,7 @@ fn expectedKind(comptime T: type, comptime policy: descriptor.Value) ctx.Diagnos
 
 fn typeRequest(comptime T: type, comptime policy: descriptor.Value) model.Request {
     var result: model.Request = .{ .expected = expectedKind(T, policy), .exact = policy.exact, .borrow = policy.borrow };
+    if (comptime descriptor.spelled(T, policy.as)) return result;
     if (comptime scalars.kind(T)) |k| {
         if (k != .text) result.integer_bits = @typeInfo(scalars.Representation(T)).int.bits;
         return result;

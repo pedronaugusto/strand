@@ -26,6 +26,7 @@ pub const capabilities: core.Capabilities = .{
     .unicode_scalar = false,
     .named_shapes = false,
     .bytes = false,
+    .tagged_text = true,
     .nested_optional = false,
     .scalar_roots = false,
     .indefinite_containers = false,

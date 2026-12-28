@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `as` on a field that it cannot spell, `.as = .text` on an integer or `.as = .bytes` on a record, is refused when it is compiled, and `core.describe` says why. It was passed over. Take it off the field.
+- A type that declares `text_form` is read and written as its text, where one that is no aegis scalar was read and written by its fields: almanac's `Date`, `Time`, `DateTime` and `Span` are strings now.
+
+### Added
+
+- Types by their own text, in every format: a type with `parse(text)` and `format(self, writer)` is a string where it declares `pub const text_form = .{ .max_len = n };` or its field says `.as = .text`, through optionals, lists and the values of a map. What its `parse` refuses is `error.SyntaxError`; text longer than `max_len` is `error.LengthLimit`, unread. A type with only one of the two is only read or only written. TOML's own dates are read by such a type. The JSON Schema is a string's, with `text_form.schema_format` as its `format` where that is given.
+- `csv.WriteOptions.gpa`, for text past 1 KiB that a type's own `format` makes. With none such a value is `error.OutOfMemory`, as in every format that takes a `gpa`.
+- `core.Capabilities.tagged_text`: a format's own values that have a text come as a tag and that text.
+
 ### Changed
 
 - Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.

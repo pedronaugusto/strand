@@ -107,6 +107,10 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     dialect: Dialect = .{},
+    /// What a write holds past its own storage, given back before the call
+    /// returns: text past 1 KiB that a type's own `format` makes. With none,
+    /// such a value is `error.OutOfMemory`.
+    gpa: ?std.mem.Allocator = null,
 };
 /// The header's names for rows of `Row`: a struct's fields as they are
 /// written; none for a tuple or an array.
@@ -127,9 +131,7 @@ pub fn write(output: *std.Io.Writer, rows: anytype, options: WriteOptions) Write
     aegis.assert.invariant(options.dialect.valid(), "the delimiter and the quote are two bytes, neither a line break");
     const Row = std.meta.Elem(@TypeOf(rows));
     const header = names(Row);
-    var no_scratch: [0]u8 = .{};
-    var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa orelse std.mem.Allocator.failing, options.limits, .borrowed);
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.dialect, .document, header, options.dialect.header and header.len != 0);
     try core.serialize(rows, &encoder, &c);
@@ -177,9 +179,7 @@ pub fn Writer(comptime T: type) type {
         /// The row into `out`, after the header where `header` says it is
         /// pending, which it is until all of it is written.
         fn encode(self: *const Self, row: T, out: *std.Io.Writer, header: *bool) Error!void {
-            var no_scratch: [0]u8 = .{};
-            var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-            var c = core.Context.init(fixed.allocator(), self.options.limits, .borrowed);
+            var c = core.Context.init(self.options.gpa orelse std.mem.Allocator.failing, self.options.limits, .borrowed);
             var encoder: WireEncoder = undefined;
             encoder.init(out, self.options.dialect, .row, names(T), header.*);
             defer header.* = encoder.write_header;

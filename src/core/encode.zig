@@ -4,6 +4,7 @@ const descriptor = @import("descriptor.zig");
 const ctx = @import("context.zig");
 const model = @import("model.zig");
 const scalars = @import("scalars.zig");
+const text_form = @import("text_form.zig");
 
 pub fn serialize(value: anytype, serializer: anytype, c: *ctx.Context) Errors(@TypeOf(value), @TypeOf(serializer.*))!void {
     comptime descriptor.check(@TypeOf(value), @TypeOf(serializer.*).capabilities, false, .borrowed);
@@ -24,6 +25,16 @@ fn emitScalar(comptime policy: descriptor.Value, value: anytype, out: anytype, c
     c.items -= 1;
     return emit(policy, scalars.integer(value), out, c, active);
 }
+/// A type that spells itself, as the text its own `format` writes. Never part
+/// of `emit`'s frame, which one value inside another repeats.
+noinline fn emitSpelled(value: anytype, out: anytype, c: *ctx.Context) (ctx.EncodeError || @TypeOf(out.*).Error)!void {
+    var made: text_form.Made = .{};
+    defer made.deinit(c);
+    const text = try made.print(c, value);
+    try c.chargeWork(text.len);
+    if (!checksText(@TypeOf(out.*)) and !std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
+    try out.text(text, c);
+}
 /// A format that checks text for UTF-8 as it writes it says so: the bytes are
 /// then looked at once.
 fn checksText(comptime Out: type) bool {
@@ -43,6 +54,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
     const T = @TypeOf(value);
     try c.node();
     try c.chargeWork(1);
+    if (comptime descriptor.spelled(T, policy.as)) return emitSpelled(value, out, c);
     if (comptime descriptor.has(T, "strandSerialize")) {
         try c.enterHook();
         defer c.leaveHook();
@@ -112,7 +124,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
                 } else {
                     try begin(out, c, .sequence, "", value.len);
                     defer c.leave();
-                    for (value) |v| try emit(comptime descriptor.element(policy, i.child), v, out, c, active);
+                    for (value) |v| try emit(comptime descriptor.item(policy, i.child), v, out, c, active);
                     try out.end(c);
                 }
             },
@@ -121,9 +133,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
         inline .array, .vector => |i| {
             const values: [i.len]i.child = value;
             if (i.len > policy.max_len) return error.LengthLimit;
-            if (policy.as != .normal) {
-                if (i.child != u8) @compileError("text/bytes array codec requires u8 elements");
-                if (i.len > policy.max_len) return error.LengthLimit;
+            if (comptime i.child == u8 and policy.as != .normal) {
                 try c.span(i.len, false);
                 try c.chargeWork(i.len);
                 if (policy.as == .bytes) try out.bytes(&values, c) else if (policy.as == .text_or_bytes and !std.unicode.utf8ValidateSlice(&values)) {
@@ -136,7 +146,7 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
             }
             try begin(out, c, .tuple, "", i.len);
             defer c.leave();
-            for (values) |v| try emit(.{}, v, out, c, active);
+            for (values) |v| try emit(comptime descriptor.item(policy, i.child), v, out, c, active);
             try out.end(c);
         },
         .@"struct" => return emitStruct(T, value, out, c, active),
@@ -316,13 +326,14 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             try self.out.scalar(value, self.context);
         }
         pub fn writeSequence(self: *Self, values: anytype) Errors(@TypeOf(values[0]), Backend)!void {
-            comptime descriptor.check(@TypeOf(values[0]), Backend.capabilities, false, .borrowed);
+            const each = comptime descriptor.item(policy, @TypeOf(values[0]));
+            comptime descriptor.checkAs(@TypeOf(values[0]), each.as, Backend.capabilities, false, .borrowed);
             if (self.used) return error.CustomRejected;
             self.used = true;
             if (values.len > policy.max_len) return error.LengthLimit;
             try begin(self.out, self.context, .sequence, "", values.len);
             defer self.context.leave();
-            for (values) |v| try emit(.{}, v, self.out, self.context, self.active);
+            for (values) |v| try emit(each, v, self.out, self.context, self.active);
             try self.out.end(self.context);
         }
         /// A tag on the value written next, by the same access: for a format
@@ -347,7 +358,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
         }
         pub fn writePairs(self: *Self, values: anytype) (Errors(@TypeOf(values[0].key), Backend) || Errors(@TypeOf(values[0].value), Backend))!void {
             comptime descriptor.check(@TypeOf(values[0].key), Backend.capabilities, false, .borrowed);
-            comptime descriptor.check(@TypeOf(values[0].value), Backend.capabilities, false, .borrowed);
+            comptime descriptor.checkAs(@TypeOf(values[0].value), policy.as, Backend.capabilities, false, .borrowed);
             if (self.used) return error.CustomRejected;
             self.used = true;
             if (values.len > policy.max_len) return error.LengthLimit;
@@ -358,7 +369,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
                 if (@typeInfo(@TypeOf(v.key)) == .pointer and @typeInfo(@TypeOf(v.key)).pointer.size == .slice and @typeInfo(@TypeOf(v.key)).pointer.child == u8) try self.context.span(v.key.len, true);
                 if (comptime descriptor.has(@TypeOf(v.key), "strand_bytes")) try self.context.span(v.key.value.len, true);
                 try emit(.{}, v.key, self.out, self.context, self.active);
-                try emit(.{}, v.value, self.out, self.context, self.active);
+                try emit(comptime descriptor.item(policy, @TypeOf(v.value)), v.value, self.out, self.context, self.active);
             }
             try self.out.end(self.context);
         }
@@ -373,7 +384,7 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             try self.out.raw(payload, self.context);
         }
         pub fn write(self: *Self, value: anytype) Errors(@TypeOf(value), Backend)!void {
-            comptime descriptor.check(@TypeOf(value), Backend.capabilities, false, .borrowed);
+            comptime descriptor.checkAs(@TypeOf(value), policy.as, Backend.capabilities, false, .borrowed);
             if (self.used) return error.CustomRejected;
             self.used = true;
             self.context.items -= 1;

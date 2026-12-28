@@ -127,9 +127,7 @@ pub fn WriteError(comptime T: type) type {
 /// failure may publish a prefix; write into a fixed or allocating writer
 /// first where nothing must reach the sink unless all of it does.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
-    var no_scratch: [0]u8 = .{};
-    var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var encoder: WireEncoder = undefined;
@@ -142,9 +140,7 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) Writ
 /// array, or a table as `{ key = value, ... }`, on one line. What follows a
 /// key's `=`, or stands in an array.
 pub fn writeValue(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
-    var no_scratch: [0]u8 = .{};
-    var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var encoder: WireEncoder = undefined;

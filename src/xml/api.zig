@@ -125,8 +125,8 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused: elements
     /// nested past 64 levels (`error.DepthLimit`), and more than 128 names or
     /// 4 KiB of name bytes held for the elements open, an element's name a key
-    /// gave and its attribute names, kept to refuse one given twice
-    /// (`error.OutOfMemory`).
+    /// gave and its attribute names, kept to refuse one given twice, and text
+    /// past 1 KiB that a type's own `format` makes (`error.OutOfMemory`).
     gpa: ?std.mem.Allocator = null,
 };
 /// Everything writing a `T` can fail with.
@@ -138,9 +138,7 @@ pub fn WriteError(comptime T: type) type {
 /// writer first where nothing must reach the sink unless all of it does.
 /// `WriteOptions.gpa` says which values are refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
-    // Writing allocates nothing through the core.
-    var fixed: std.heap.FixedBufferAllocator = .init(&.{});
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa orelse std.mem.Allocator.failing, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = true;
     if (options.declaration) {

@@ -114,7 +114,8 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused:
     /// collections nested past 64 levels (`error.DepthLimit`), and more than
     /// 128 keys or 4 KiB of key bytes in open maps, held to refuse one given
-    /// twice (`error.OutOfMemory`).
+    /// twice, and text past 1 KiB that a type's own `format` makes
+    /// (`error.OutOfMemory`).
     gpa: ?std.mem.Allocator = null,
     /// What a null optional field is: written as `null`, or left out of its
     /// mapping.
@@ -132,9 +133,7 @@ pub fn WriteError(comptime T: type) type {
 /// the sink unless all of it does. `WriteOptions.gpa` says which values are
 /// refused where it is null.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
-    // Writing allocates nothing through the core.
-    var fixed: std.heap.FixedBufferAllocator = .init(&.{});
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa orelse std.mem.Allocator.failing, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     _ = try document(output, value, options, &c);
@@ -142,8 +141,7 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) Writ
 /// Writes each of `values` as a document of one stream, `---` before each
 /// but the first, on a line of its own.
 pub fn writeStream(output: *std.Io.Writer, values: anytype, options: WriteOptions) WriteError(@TypeOf(values[0]))!void {
-    var fixed: std.heap.FixedBufferAllocator = .init(&.{});
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    var c = core.Context.init(options.gpa orelse std.mem.Allocator.failing, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     c.omit_nulls = options.nulls == .omit;
     var line_open = false;

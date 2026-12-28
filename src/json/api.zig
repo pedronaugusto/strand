@@ -469,7 +469,8 @@ pub const WriteOptions = struct {
     /// - containers nested past 128 levels, in a `Raw` too;
     /// - more than 128 keys, or 4 KiB of key bytes, in the maps open at once,
     ///   a `Value`'s objects among them, held to refuse one given twice;
-    /// - more than 128 names in the objects open at once in a `Raw`.
+    /// - more than 128 names in the objects open at once in a `Raw`;
+    /// - text past 1 KiB that a type's own `format` makes.
     ///
     /// A struct's own fields are not held, so a record of a fixed shape needs
     /// none. A value whose shape its writer does not decide, such as one the

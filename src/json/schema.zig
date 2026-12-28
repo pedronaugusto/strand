@@ -118,6 +118,10 @@ const Gen = struct {
         if (descriptor.has(T, "StrandRawFormat")) return "true";
         if (descriptor.has(T, "strandSerialize") or descriptor.has(T, "strandDeserialize") or descriptor.has(T, "StrandKey") or descriptor.has(T, "strand_scalar") or descriptor.has(T, "strand_bytes") or descriptor.has(T, "strand_named_shape"))
             @compileError(path ++ ": a type with a codec of its own declares its schema as `strand_json_schema`");
+        if (descriptor.spelled(T, policy.as)) {
+            if (!descriptor.has(T, "text_form") or !@hasField(@TypeOf(T.text_form), "schema_format")) return "{\"type\":\"string\"}";
+            return "{\"type\":\"string\",\"format\":" ++ string(T.text_form.schema_format) ++ "}";
+        }
         if (scalars.kind(T)) |k| return switch (k) {
             .text => "{\"type\":\"string\"}",
             .ranged => integer(T.aegis_scalar.minimum, T.aegis_scalar.maximum),
@@ -144,13 +148,13 @@ const Gen = struct {
             .optional => |i| nullable(g.schema(i.child, policy, path)),
             .pointer => |i| switch (i.size) {
                 .one => if (@typeInfo(i.child) == .array and @typeInfo(i.child).array.child == u8) text(policy, path) else g.schema(i.child, policy, path),
-                .slice => if (i.child == u8) text(policy, path) else "{\"type\":\"array\",\"items\":" ++ g.schema(i.child, descriptor.element(policy, i.child), path ++ "[]") ++ maxItems(policy) ++ "}",
+                .slice => if (i.child == u8) text(policy, path) else "{\"type\":\"array\",\"items\":" ++ g.schema(i.child, descriptor.item(policy, i.child), path ++ "[]") ++ maxItems(policy) ++ "}",
                 else => @compileError(path ++ ": pointer has no data meaning"),
             },
-            inline .array, .vector => |i| if (policy.as != .normal)
+            inline .array, .vector => |i| if (i.child == u8 and policy.as != .normal)
                 text(policy, path)
             else
-                "{\"type\":\"array\",\"items\":" ++ g.schema(i.child, .{}, path ++ "[]") ++ std.fmt.comptimePrint(",\"minItems\":{d},\"maxItems\":{d}}}", .{ i.len, i.len }),
+                "{\"type\":\"array\",\"items\":" ++ g.schema(i.child, descriptor.item(policy, i.child), path ++ "[]") ++ std.fmt.comptimePrint(",\"minItems\":{d},\"maxItems\":{d}}}", .{ i.len, i.len }),
             .@"struct" => |i| if (i.is_tuple) g.tuple(T, path) else g.record(T, path),
             .@"union" => |i| if (i.tag_type == null) @compileError(path ++ ": an untagged union has no data meaning") else g.variants(T, path),
             else => @compileError(path ++ ": type has no JSON meaning"),
@@ -413,7 +417,7 @@ fn shortName(comptime T: type) []const u8 {
 fn findRecursive(comptime T: type, comptime stack: []const type, comptime found: []const type) []const type {
     for (stack) |S| if (S == T) return if (containsType(found, T)) found else found ++ .{T};
     if (descriptor.has(T, "strand_json_schema") or descriptor.has(T, "StrandRawFormat")) return found;
-    if (scalars.kind(T) != null) return found;
+    if (scalars.kind(T) != null or descriptor.spelled(T, .normal)) return found;
     var result = found;
     switch (@typeInfo(T)) {
         inline .optional, .array, .vector => |i| result = findRecursive(i.child, stack, result),

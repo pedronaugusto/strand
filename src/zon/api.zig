@@ -90,7 +90,8 @@ pub const WriteOptions = struct {
     /// What a write holds past its own storage; all of it is given back before
     /// the call returns. With none, a value that needs it is refused with
     /// `error.OutOfMemory`: nesting past 128 levels, more than 128 keys or
-    /// 4 KiB of key bytes in open maps, held to refuse one given twice, and a
+    /// 4 KiB of key bytes in open maps, held to refuse one given twice, text
+    /// past 1 KiB that a type's own `format` makes, and a
     /// `Raw` with more than 128 names in the structs open at once, or with a
     /// name spelled with an escape. A struct's own fields are not held.
     gpa: ?std.mem.Allocator = null,

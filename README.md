@@ -143,6 +143,31 @@ otherwise as the array of its byte values, as `std.json` does, and reads either 
 (CBOR and MessagePack write the second as a byte string). The same bytes always take the
 same form.
 
+A type with a text of its own, a date or a version, is read and written as that text in every
+format, through its own `parse(text)` and `format(self, writer)`. It says so once by declaring
+`text_form`, or the field that holds it says `.as = .text`, which a type from elsewhere needs:
+
+```zig
+const Date = struct {
+    year: u16,
+    month: u8,
+    day: u8,
+
+    /// `max_len`: the longest text `parse` is handed.
+    pub const text_form = .{ .max_len = 10 };
+    pub fn parse(text: []const u8) error{InvalidDate}!Date { ... }
+    pub fn format(d: Date, w: *std.Io.Writer) std.Io.Writer.Error!void { ... }
+};
+const Release = struct {
+    day: Date, // "2026-12-28"
+    version: std.SemanticVersion, // "1.2.3"
+    pub const strand = .{ .fields = .{ .version = .{ .as = .text } } };
+};
+```
+
+What `parse` refuses is `error.SyntaxError`. The spelling goes through an optional, a list or
+a map to what it holds.
+
 `strand.json.write(output, value, options)` writes checked JSON, minified or
 indented. A null optional is written as `null`, or left off with `.nulls = .omit`
 (one field says the same for itself with `.omit = .null_value`). Output is published a stage at a time, so a failure can leave a prefix

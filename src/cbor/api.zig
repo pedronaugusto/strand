@@ -114,9 +114,11 @@ pub fn WriteError(comptime T: type) type {
 /// prefix; write into a fixed or allocating writer first where nothing must
 /// reach the sink unless all of it does.
 pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!void {
-    var no_scratch: [0]u8 = .{};
-    var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+    const gpa: std.mem.Allocator = switch (options.profile) {
+        .preferred => .failing,
+        inline else => |held| held,
+    };
+    var c = core.Context.init(gpa, options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.profile);

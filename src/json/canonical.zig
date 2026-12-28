@@ -22,7 +22,7 @@ pub const Error = core.DecodeError || core.EncodeError || std.Io.Writer.Error;
 /// `value` in canonical form: written as JSON first, then read back as a
 /// `json.Value` and written canonically. `gpa` holds the two in between.
 pub fn write(gpa: std.mem.Allocator, output: *std.Io.Writer, value: anytype, options: Options) (Error || api.WriteError(@TypeOf(value)))!void {
-    try checkIntegers(value, options);
+    try checkIntegers(gpa, value, options);
     const written = try api.Raw.encode(gpa, value, .{ .limits = options.limits });
     defer gpa.free(written.bytes);
     return canonicalize(gpa, output, written.bytes, options);
@@ -33,10 +33,8 @@ pub fn write(gpa: std.mem.Allocator, output: *std.Io.Writer, value: anytype, opt
 /// `json.Value`'s number are JSON text, whose numbers are doubles already:
 /// they pass, and are checked and spelled canonically with the rest of the
 /// text.
-fn checkIntegers(value: anytype, options: Options) (core.EncodeError || error{WriteFailed})!void {
-    var no_scratch: [0]u8 = .{};
-    var fixed: std.heap.FixedBufferAllocator = .init(&no_scratch);
-    var c = core.Context.init(fixed.allocator(), options.limits, .borrowed);
+fn checkIntegers(gpa: std.mem.Allocator, value: anytype, options: Options) (core.EncodeError || error{WriteFailed})!void {
+    var c = core.Context.init(gpa, options.limits, .borrowed);
     var check: IntegerCheck = .{};
     try core.serialize(value, &check, &c);
 }

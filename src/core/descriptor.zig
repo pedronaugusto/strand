@@ -2,6 +2,7 @@
 const std = @import("std");
 const context = @import("context.zig");
 const scalars = @import("scalars.zig");
+const text_form = @import("text_form.zig");
 pub const Support = enum { supported, conditional, unsupported };
 pub const MapKeys = enum { text_only, scalar, any };
 pub const Capabilities = struct {
@@ -25,6 +26,10 @@ pub const Capabilities = struct {
     /// (XML's elements of one name), so a key that comes again is more of it.
     /// Its decoder says with `gathered` whether a replay read a member so.
     repeated_members: bool = false,
+    /// A value of the format's own that has a text (TOML's dates) comes as a
+    /// `tag` naming its kind and then that text, which a type that spells
+    /// itself is read from as it is from a string.
+    tagged_text: bool = false,
 };
 pub const schema_capabilities: Capabilities = .{ .nested_optional = true, .max_integer_bits = std.math.maxInt(usize), .max_float_bits = std.math.maxInt(usize) };
 pub const Description = struct {
@@ -35,11 +40,19 @@ pub const Description = struct {
     reason: []const u8 = "",
 };
 pub const Rename = enum { snake_case, camel_case, PascalCase, kebab_case, SCREAMING_SNAKE_CASE };
-/// How a field of bytes is spelled: as its type has it (`normal`), as text, as
-/// bytes, or `text_or_bytes`: text when the bytes are UTF-8 and otherwise bytes
-/// (in a format with no bytes, JSON's among them, the sequence of their byte
-/// values, as std.json spells them), read in any of these forms. For names an
-/// operating system gives, which are usually text and need not be.
+/// How a value is spelled, where not as its type has it (`normal`). It goes
+/// through an optional or a pointer to what they hold, and to the elements of
+/// a list and the values of a map.
+///
+/// Bytes are spelled as text, as bytes, or `text_or_bytes`: text when they are
+/// UTF-8 and otherwise bytes (in a format with no bytes, JSON's among them, the
+/// sequence of their byte values, as std.json spells them), read in any of
+/// these forms. For names an operating system gives, which are usually text
+/// and need not be.
+///
+/// Any other type is spelled as `text` where it has a `parse(text)` and a
+/// `format(self, writer)` of its own, by these: a date, a version, a UUID. One
+/// that declares `text_form` is so spelled wherever it stands.
 pub const Representation = enum {
     normal,
     text,
@@ -84,16 +97,63 @@ pub const Value = struct {
     max_len: usize = std.math.maxInt(usize),
 };
 
-/// The policy each element of a sequence of `E` is read and written under: a
-/// sequence of byte strings spells each as its field says (`as`), anything
-/// else as its type has it.
-pub fn element(comptime policy: Value, comptime E: type) Value {
-    const bytes = switch (@typeInfo(E)) {
-        .pointer => |p| p.size == .slice and p.child == u8,
-        .array => |a| a.child == u8,
-        else => false,
+/// The policy each `E` of a list, or value of a map, is read and written
+/// under: spelled as the whole says (`as`), and otherwise as its type has it.
+/// Bytes are spelled whole, so where they are a list each is a number.
+pub fn item(comptime policy: Value, comptime E: type) Value {
+    return .{ .as = within(E, policy.as) };
+}
+
+/// Whether `T` is read and written by its own `parse` and `format`: its place
+/// says `as.text`, or says nothing and the type declares a `text_form` and no
+/// codec, which would say more. An aegis scalar has a spelling already.
+///
+/// `text_form` is a literal a type gives without importing anything for it:
+/// `.max_len`, the longest text its `parse` is handed, and, if any,
+/// `.schema_format`, the JSON Schema `format` every text it writes is of.
+pub fn spelled(comptime T: type, comptime as: Representation) bool {
+    if (as != .text and !(as == .normal and has(T, "text_form") and !has(T, "strandSerialize") and !has(T, "strandDeserialize"))) return false;
+    return scalars.kind(T) == null and (text_form.parses(T) or text_form.formats(T));
+}
+/// The longest text a type that spells itself is parsed from.
+pub fn textMax(comptime T: type) usize {
+    return if (has(T, "text_form")) T.text_form.max_len else std.math.maxInt(usize);
+}
+/// Why a type's `text_form` is none, or null where it is one or there is none.
+fn textFormIssue(comptime T: type) ?[]const u8 {
+    if (!has(T, "text_form") or scalars.kind(T) != null) return null;
+    const form = T.text_form;
+    if (@typeInfo(@TypeOf(form)) != .@"struct" or !@hasField(@TypeOf(form), "max_len")) return "`text_form` is a struct with a `max_len`";
+    for (@typeInfo(@TypeOf(form)).@"struct".field_names) |name| {
+        if (!listed(&.{ "max_len", "schema_format" }, name)) return unknownOption(name, "`text_form`", &.{ "max_len", "schema_format" });
+    }
+    if (@hasField(@TypeOf(form), "schema_format") and !isText(@TypeOf(form.schema_format))) return "`text_form.schema_format` must be text";
+    if (!text_form.parses(T) and !text_form.formats(T)) return "`text_form` needs the type's own `parse(text: []const u8)` and `format(self, writer: *std.Io.Writer)`";
+    return null;
+}
+/// Why `T` cannot be spelled `as` its place says, or null: what a list, an
+/// optional or a pointer holds is asked for itself, and a type with a codec of
+/// its own is handed the policy to do with as it does.
+fn spellingIssue(comptime T: type, comptime as: Representation) ?[]const u8 {
+    if (as == .normal or spelled(T, as)) return null;
+    if (scalars.kind(T)) |k| return if (k == .text and as == .text) null else "`as` does not spell an aegis scalar, which has a spelling of its own";
+    if (has(T, "strandSerialize") or has(T, "strandDeserialize")) return null;
+    return switch (@typeInfo(T)) {
+        .optional, .pointer, .array, .vector => null,
+        .@"enum" => if (as == .text) null else "an enum is its name, which is text",
+        else => if (as == .text) "`as.text` needs bytes, or a type with `parse(text: []const u8)` returning it or an error and `format(self, writer: *std.Io.Writer)`" else "`as." ++ @tagName(as) ++ "` spells bytes",
     };
-    return if (bytes) .{ .as = policy.as } else .{};
+}
+/// What a type that spells itself is: read where it parses, written where it formats.
+fn describeSpelled(comptime T: type, comptime path: []const u8) Description {
+    if (has(T, "deinit") or containsResource(T, &.{})) return rejected(path, "resource owner requires an explicit data codec");
+    if (!text_form.formats(T)) return .{ .support = .conditional, .encode = false, .path = path, .reason = "its type has a `parse` and no `format(self, writer: *std.Io.Writer)`" };
+    if (!text_form.parses(T)) return .{ .support = .conditional, .decode = false, .path = path, .reason = "its type has a `format` and no `parse(text: []const u8)` returning it or an error" };
+    return .{};
+}
+/// What the elements of a list spelled `as` are spelled as.
+fn within(comptime E: type, comptime as: Representation) Representation {
+    return if (E == u8) .normal else as;
 }
 
 pub fn has(comptime T: type, comptime name: []const u8) bool {
@@ -175,7 +235,12 @@ pub fn same(comptime T: type, a: T, b: T) bool {
 
 pub fn describe(comptime T: type, comptime format: Capabilities) Description {
     @setEvalBranchQuota(1_000_000);
-    return comptime inspect(T, format, &.{}, "");
+    return describeAs(T, .normal, format);
+}
+/// `describe` for a value in a place that says how it is spelled.
+fn describeAs(comptime T: type, comptime as: Representation, comptime format: Capabilities) Description {
+    @setEvalBranchQuota(1_000_000);
+    return comptime inspect(T, format, &.{}, "", as);
 }
 fn rejected(comptime path: []const u8, comptime why: []const u8) Description {
     return .{ .support = .unsupported, .encode = false, .decode = false, .path = path, .reason = why };
@@ -192,11 +257,14 @@ fn secret(comptime T: type) bool {
     if (set.error_names) |names| for (names) |e| if (std.mem.eql(u8, e, "SecretNotFormattable")) return true;
     return false;
 }
-fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const type, comptime path: []const u8) Description {
+fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const type, comptime path: []const u8, comptime as: Representation) Description {
     if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex or containsSecret(T, &.{})) return rejected(path, "resource or secret is not automatic data");
     for (seen) |v| if (T == v) return .{};
     const next = seen ++ .{T};
     if (policyProblem(T, path)) |problem| return problem;
+    if (textFormIssue(T)) |why| return rejected(path, why);
+    if (spellingIssue(T, as)) |why| return rejected(path, why);
+    if (spelled(T, as)) return describeSpelled(T, path);
     if (has(T, "strand_bytes") and !fmt.bytes) return rejected(path, "format has no native byte codec");
     if (has(T, "strand_scalar") and !fmt.unicode_scalar) return rejected(path, "format has no Unicode scalar codec");
     if (has(T, "strand_named_shape") and !fmt.named_shapes) return rejected(path, "format has no named shape codec");
@@ -204,6 +272,11 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         const K = T.StrandKey;
         if (fmt.map_keys == .text_only and !(@typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice and @typeInfo(K).pointer.child == u8)) return rejected(path, "format requires text map keys");
         if (fmt.map_keys == .scalar and !scalarKey(K)) return rejected(path, "format requires scalar map keys");
+        if (as != .normal and @hasField(T, "items")) {
+            const V = @FieldType(@typeInfo(@FieldType(T, "items")).pointer.child, "value");
+            const values = inspect(V, fmt, next, path, as);
+            if (values.support == .unsupported) return values;
+        }
     }
     if ((has(T, "strandSerialize") or has(T, "strandDeserialize")) and containsResource(T, &.{})) return rejected(path, "data codec result cannot retain a resource");
     if (has(T, "strandSerialize") or has(T, "strandDeserialize")) return .{ .support = .conditional, .encode = has(T, "strandSerialize"), .decode = has(T, "strandDeserialize"), .path = path, .reason = "explicit data codec" };
@@ -211,7 +284,7 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
     if (has(T, "deinit")) return rejected(path, "resource owner requires an explicit data codec");
     // An aegis scalar is what it holds: an integer, or a duration or size in
     // its text form.
-    if (scalars.kind(T)) |k| return if (k == .text) .{} else inspect(scalars.Representation(T), fmt, next, path);
+    if (scalars.kind(T)) |k| return if (k == .text) .{} else inspect(scalars.Representation(T), fmt, next, path, .normal);
     return switch (@typeInfo(T)) {
         .bool, .void => .{},
         // A literal's number, such as a constant of an anonymous struct: written
@@ -221,10 +294,10 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         .int => |i| if (i.bits > fmt.max_integer_bits) .{ .support = .conditional, .path = path, .reason = "format numeric range" } else .{},
         .float => |i| if (i.bits > fmt.max_float_bits) .{ .support = .conditional, .path = path, .reason = "format float fidelity" } else .{},
         .@"enum" => |i| if (i.mode == .exhaustive) .{} else rejected(path, "nonexhaustive enum requires a numeric codec"),
-        .optional => |i| if (!fmt.null_value or (@typeInfo(i.child) == .optional and !fmt.nested_optional)) rejected(path, "optional shape needs an explicit codec") else inspect(i.child, fmt, next, path),
-        .pointer => |i| if ((i.size != .one and i.size != .slice) or i.attrs.@"volatile" or i.attrs.@"allowzero" or (i.attrs.@"addrspace" orelse .generic) != .generic) rejected(path, "pointer has no safe data meaning") else if (i.sentinel_ptr != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path),
-        .array => |i| if (i.sentinel() != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path),
-        .vector => |i| inspect(i.child, fmt, next, path),
+        .optional => |i| if (!fmt.null_value or (@typeInfo(i.child) == .optional and !fmt.nested_optional)) rejected(path, "optional shape needs an explicit codec") else inspect(i.child, fmt, next, path, as),
+        .pointer => |i| if ((i.size != .one and i.size != .slice) or i.attrs.@"volatile" or i.attrs.@"allowzero" or (i.attrs.@"addrspace" orelse .generic) != .generic) rejected(path, "pointer has no safe data meaning") else if (i.sentinel_ptr != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path, within(i.child, as)),
+        .array => |i| if (i.sentinel() != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path, within(i.child, as)),
+        .vector => |i| inspect(i.child, fmt, next, path, within(i.child, as)),
         .@"struct" => |i| aggregate: {
             var result: Description = .{};
             for (i.field_names, i.field_types) |name, F| {
@@ -233,7 +306,7 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
                 if (@hasField(@TypeOf(declared), "codec") and containsResource(F, &.{})) break :aggregate rejected(path ++ "." ++ name, "field codec result cannot retain a resource");
                 if (f.omit == .null_value and @typeInfo(F) != .optional) break :aggregate rejected(path ++ "." ++ name, "omit.null_value requires an optional");
                 if (f.omit == .default_value and default(T, name) == null) break :aggregate rejected(path ++ "." ++ name, "omit.default_value requires a literal default");
-                const child = if (@hasField(@TypeOf(declared), "codec")) Description{ .support = .conditional, .encode = @hasDecl(declared.codec, "encode"), .decode = @hasDecl(declared.codec, "decode"), .path = path ++ "." ++ name, .reason = "explicit field codec" } else inspect(F, fmt, next, path ++ "." ++ name);
+                const child = if (@hasField(@TypeOf(declared), "codec")) Description{ .support = .conditional, .encode = @hasDecl(declared.codec, "encode"), .decode = @hasDecl(declared.codec, "decode"), .path = path ++ "." ++ name, .reason = "explicit field codec" } else inspect(F, fmt, next, path ++ "." ++ name, f.as);
                 if (child.support == .unsupported) break :aggregate child;
                 if (child.support == .conditional) result = merge(result, child);
                 if (f.as == .bytes and !fmt.bytes) break :aggregate rejected(path ++ "." ++ name, "format has no native bytes");
@@ -246,7 +319,7 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
             if (i.tag_type == null) break :aggregate rejected(path, "untagged union has no active member witness");
             var result: Description = .{};
             for (i.field_names, i.field_types) |name, F| {
-                const child = inspect(F, fmt, next, path ++ "." ++ name);
+                const child = inspect(F, fmt, next, path ++ "." ++ name, .normal);
                 if (child.support == .unsupported) break :aggregate child;
                 if (child.support == .conditional) result = merge(result, child);
             }
@@ -333,7 +406,8 @@ fn fieldIssue(comptime F: type, comptime opt: anytype) ?[]const u8 {
     return null;
 }
 
-fn containsPointers(comptime T: type, comptime seen: []const type) bool {
+/// Whether a value of `T` points at memory outside itself.
+pub fn containsPointers(comptime T: type, comptime seen: []const type) bool {
     for (seen) |v| if (T == v) return false;
     const next = seen ++ .{T};
     return switch (@typeInfo(T)) {
@@ -351,7 +425,11 @@ fn containsPointers(comptime T: type, comptime seen: []const type) bool {
 
 /// Compile-time collision checks cover primary/alias names and same-field repeats.
 pub fn check(comptime T: type, comptime fmt: Capabilities, comptime decoding: bool, comptime ownership: context.Ownership) void {
-    const d = describe(T, fmt);
+    checkAs(T, .normal, fmt, decoding, ownership);
+}
+/// `check` for a value in a place that says how it is spelled.
+pub fn checkAs(comptime T: type, comptime as: Representation, comptime fmt: Capabilities, comptime decoding: bool, comptime ownership: context.Ownership) void {
+    const d = describeAs(T, as, fmt);
     if (d.support == .unsupported or (decoding and !d.decode) or (!decoding and !d.encode)) @compileError(d.path ++ ": " ++ d.reason);
     checkOptions(T, ownership, &.{});
 }
@@ -409,7 +487,7 @@ fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptim
             if (@hasField(@TypeOf(opt), "content") and std.mem.eql(u8, opt.content, opt.tag)) @compileError("tag and content collide");
             if (@typeInfo(T) == .@"union") for (i.field_types, i.field_names) |F, name| {
                 if (@hasField(@TypeOf(opt), "tag") and !@hasField(@TypeOf(opt), "content") and F != void) {
-                    if (@typeInfo(F) != .@"struct" or @typeInfo(F).@"struct".is_tuple) @compileError("internal tag requires record or void payload");
+                    if (@typeInfo(F) != .@"struct" or @typeInfo(F).@"struct".is_tuple or spelled(F, .normal)) @compileError("internal tag requires record or void payload");
                     for (@typeInfo(F).@"struct".field_names) |payload_name| {
                         const f = field(F, payload_name);
                         if (std.mem.eql(u8, f.name, opt.tag)) @compileError("tag collides with payload field");

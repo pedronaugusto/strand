@@ -35,7 +35,8 @@ pub const Dialect = struct {
     /// A byte that takes the one after it as itself, in quotes and out of
     /// them: with a backslash `\"` is a quote, `\,` a comma and `\n` an n. A
     /// doubled quote is read as one still; a quote is written after the escape,
-    /// not doubled.
+    /// not doubled. A line break it takes is the field's, and the record goes on
+    /// behind it: a document that ends there is refused as cut short.
     escape: ?u8 = null,
     /// Whether every field written is quoted, and not only one that must be.
     /// A null is an empty field with no quotes still, or it would read back as

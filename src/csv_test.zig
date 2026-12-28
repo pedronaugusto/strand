@@ -456,6 +456,18 @@ test "escapes: a byte taken as itself, in quotes and out of them" {
     var ended: csv.Reader(Entry) = .init(gpa, &source, .{ .parse = .{ .dialect = d } });
     defer ended.deinit();
     try std.testing.expectError(error.MalformedRow, ended.next());
+
+    // Nor is a record over whose last line break is escaped, in a row or the header.
+    inline for (.{ "name\na\\\n", "name\\\n" }) |cut| {
+        try std.testing.expectError(error.SyntaxError, csv.parse([]const Entry, gpa, cut, .{ .dialect = d }));
+        var stream: std.Io.Reader = .fixed(cut);
+        var reader: csv.Reader(Entry) = .init(gpa, &stream, .{ .parse = .{ .dialect = d } });
+        defer reader.deinit();
+        try std.testing.expectError(error.MalformedRow, reader.next());
+    }
+    // With an empty line behind it, it is.
+    try expectRows(Entry, "name\na\\\n\n", .{ .dialect = d }, &.{.{ .name = "a\n" }});
+    try expectRows(Entry, "name\na\\\n ", .{ .dialect = .{ .escape = '\\', .trim = true } }, &.{.{ .name = "a\n" }});
 }
 
 test "a row past the bound is refused whole where quotes are escaped" {

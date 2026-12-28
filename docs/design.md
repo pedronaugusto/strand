@@ -805,7 +805,8 @@ where the line's very first, so that a field after white space is not lost. `tri
 off the spaces and tabs beside a field, outside its quotes, which is how a value that has
 some is written. `escape` takes the byte after it as itself wherever it stands, as Python's
 `escapechar` does, and not as a letter's control character, which some writers mean and no
-reader can tell. A doubled quote is still one then, since a file that escapes its quotes has
+reader can tell. A line break it takes goes on with the record, so a document whose last one is
+taken is cut short, and refused whole as it is streamed. A doubled quote is still one then, since a file that escapes its quotes has
 no other use for two; what is written is escaped alone, for readers that know nothing else.
 `uneven` is about the header: a row that ends early has not given the rest, so a default
 stands or a field is missing as in any record, and a field past the last name is an unknown
@@ -1188,6 +1189,7 @@ What a document resolves is part of how it is spelled, so both are in `Dialect`,
 named, and hold for a write as for a read. `default_section` names the section whose keys
 every other has after its own, but for those it gives itself; it is no member of the
 document, and a section of that name is not written, since it would not read back as one.
+It is given once, where configparser joins one given twice even when strict.
 `interpolation` is configparser's `BasicInterpolation` or its `ExtendedInterpolation`: the
 text a reference stands for is read for references of its own, in the section it was taken
 from in the extended form, and a write doubles each sign, so that a value reads back as

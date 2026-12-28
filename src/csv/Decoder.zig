@@ -99,7 +99,7 @@ fn readHeader(self: *Self, c: *core.Context) Error!void {
     var count: usize = 0;
     var scan = self.at;
     while (true) {
-        const f = text.field(self.input, scan, self.dialect) catch return error.SyntaxError;
+        const f = try self.fieldAt(scan);
         count += 1;
         if (f.after != .delimiter) break;
         scan = f.end + 1;
@@ -107,7 +107,7 @@ fn readHeader(self: *Self, c: *core.Context) Error!void {
     if (count > c.limits.container_items) return error.ItemLimit;
     const names = try c.alloc(core.Span, count);
     for (names) |*name| {
-        const f = text.field(self.input, self.at, self.dialect) catch return error.SyntaxError;
+        const f = try self.fieldAt(self.at);
         name.* = try self.span(c, f, true);
         if (!std.unicode.utf8ValidateSlice(name.bytes)) return error.InvalidUtf8;
         self.at = if (f.after == .delimiter) f.end + 1 else text.pastEnd(self.input, f.end);
@@ -226,9 +226,18 @@ fn endRow(self: *Self) Error!core.Event {
     return .end;
 }
 
+/// The field at `at`. An escape that takes the document's last line break
+/// says its record goes on, and nothing does: that is a record cut short, as
+/// it is to a `Reader`, which cannot tell it from a stream that ended there.
+fn fieldAt(self: *const Self, at: usize) Error!text.Field {
+    const f = text.field(self.input, at, self.dialect) catch return error.SyntaxError;
+    // A line break the field ends at would have ended the record.
+    if (self.mode == .document and f.after == .input_end and std.mem.endsWith(u8, self.input, "\n")) return error.SyntaxError;
+    return f;
+}
 /// The row's next field, as it is written.
 fn take(self: *Self) Error!text.Field {
-    const f = text.field(self.input, self.at, self.dialect) catch return error.SyntaxError;
+    const f = try self.fieldAt(self.at);
     if (f.after == .delimiter) {
         self.at = f.end + 1;
     } else {

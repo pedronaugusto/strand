@@ -1463,7 +1463,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 if (tagged_record) if (try self.equals(name, routed.tag)) return error.DuplicateField;
                 if (entry.field) |found| switch (found) {
                     inline 0...@max(members.len, 1) - 1 => |index| {
-                        // Only a declared field is named.
+                        // unreachable: only a declared field is named, and there is none.
                         if (comptime index >= members.len) unreachable;
                         hint = comptime MemberNames(T).next[index];
                         const m = members[index];

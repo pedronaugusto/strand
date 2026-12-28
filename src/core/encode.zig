@@ -63,6 +63,19 @@ fn octets(value: []const u8, out: anytype, c: *ctx.Context, active: ?*const Acti
     for (value) |b| try emit(.{}, b, out, c, active);
     try out.end(c);
 }
+/// A slice or an array of bytes, as its field says: the text that stands for
+/// them, the bytes, or the text they are.
+fn emitBytes(comptime policy: descriptor.Value, value: []const u8, out: anytype, c: *ctx.Context, active: ?*const Active) Errors([]const u8, @TypeOf(out.*))!void {
+    if (comptime policy.as.encoding()) |encoding| return emitEncoded(encoding, value, out, c);
+    try c.span(value.len, false);
+    try c.chargeWork(value.len);
+    if (policy.as == .bytes) return out.bytes(value, c);
+    // A format that checks its text itself is spared a second look.
+    const checked = checksText(@TypeOf(out.*)) and policy.as != .text_or_bytes;
+    if (checked or std.unicode.utf8ValidateSlice(value)) return out.text(value, c);
+    if (policy.as != .text_or_bytes) return error.InvalidUtf8;
+    try octets(value, out, c, active);
+}
 fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx.Context, active: ?*const Active) Errors(@TypeOf(value), @TypeOf(out.*))!void {
     @setRuntimeSafety(true);
     const T = @TypeOf(value);
@@ -127,40 +140,18 @@ fn emit(comptime policy: descriptor.Value, value: anytype, out: anytype, c: *ctx
             },
             .slice => {
                 if (value.len > policy.max_len) return error.LengthLimit;
-                if (i.child == u8) {
-                    if (comptime policy.as.encoding()) |encoding| return emitEncoded(encoding, value, out, c);
-                    try c.span(value.len, false);
-                    try c.chargeWork(value.len);
-                    if (policy.as == .bytes) try out.bytes(value, c) else if (policy.as == .text_or_bytes and !std.unicode.utf8ValidateSlice(value)) {
-                        try octets(value, out, c, active);
-                    } else {
-                        if (!checksText(@TypeOf(out.*)) and !std.unicode.utf8ValidateSlice(value)) return error.InvalidUtf8;
-                        try out.text(value, c);
-                    }
-                } else {
-                    try begin(out, c, .sequence, "", value.len);
-                    defer c.leave();
-                    for (value) |v| try emit(comptime descriptor.item(policy, i.child), v, out, c, active);
-                    try out.end(c);
-                }
+                if (i.child == u8) return emitBytes(policy, value, out, c, active);
+                try begin(out, c, .sequence, "", value.len);
+                defer c.leave();
+                for (value) |v| try emit(comptime descriptor.item(policy, i.child), v, out, c, active);
+                try out.end(c);
             },
             else => unreachable,
         },
         inline .array, .vector => |i| {
             const values: [i.len]i.child = value;
             if (i.len > policy.max_len) return error.LengthLimit;
-            if (comptime i.child == u8) if (comptime policy.as.encoding()) |encoding| return emitEncoded(encoding, &values, out, c);
-            if (comptime i.child == u8 and policy.as != .normal) {
-                try c.span(i.len, false);
-                try c.chargeWork(i.len);
-                if (policy.as == .bytes) try out.bytes(&values, c) else if (policy.as == .text_or_bytes and !std.unicode.utf8ValidateSlice(&values)) {
-                    try octets(&values, out, c, active);
-                } else {
-                    if (!checksText(@TypeOf(out.*)) and !std.unicode.utf8ValidateSlice(&values)) return error.InvalidUtf8;
-                    try out.text(&values, c);
-                }
-                return;
-            }
+            if (comptime i.child == u8 and policy.as != .normal) return emitBytes(policy, &values, out, c, active);
             try begin(out, c, .tuple, "", i.len);
             defer c.leave();
             for (values) |v| try emit(comptime descriptor.item(policy, i.child), v, out, c, active);

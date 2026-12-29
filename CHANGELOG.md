@@ -50,6 +50,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - After a read that is canceled or fails, `jsonl.Follower(T).next` goes back to the start of the line that read was in and gives it whole, in its place, counting a torn or refused record once. `jsonl.Follower(T).checkpoint` taken then is that line's start, and so is `jsonl.LineReader.recordStart`.
 - A float written in hexadecimal, octal or binary digits is the nearest one however many digits it has, and one halfway between two is the even one: JSON5's `0x`, ZON's literals with a point or an exponent, YAML's `0x` and `0o`, of which `yaml.parse` refused those past 128 bits. `.exact = true` takes each that the type holds and refuses the rest, and in ZON a decimal of more digits than an `f128` keeps too.
 - A ZON hexadecimal literal with a point or an exponent is read into an integer by its digits, so that one of more than 113 bits is the number written.
+- An `xml.Element` field whose element begins with text or an attribute is `error.UnexpectedType`, where it was an element named `$text` or `@name`, which `xml.write` refuses.
 - An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed

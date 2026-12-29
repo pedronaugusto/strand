@@ -170,6 +170,22 @@ test "a document read as a map is what its root holds, and as xml.Element its ro
     try std.testing.expectEqualStrings("limits", element.value.name);
     try std.testing.expectEqual(3, element.value.content.len);
 }
+
+test "an xml.Element field is the one child its element holds, never its text or an attribute" {
+    const Doc = struct { body: xml.Element };
+    var parsed = try xml.parse(Doc, gpa, "<r><body><a x=\"1\">t</a></body></r>", .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("a", parsed.value.body.name);
+    try std.testing.expectEqualStrings("1", parsed.value.body.attribute("x").?);
+    for ([_][]const u8{
+        "<r><body>text</body></r>",
+        "<r><body x=\"1\"/></r>",
+        "<r><body x=\"1\"><a/></body></r>",
+        "<r><body>text<a/></body></r>",
+        "<r><body><a/>text</body></r>",
+        "<r><body/></r>",
+    }) |input| try std.testing.expectError(error.UnexpectedType, xml.parse(Doc, gpa, input, .{}));
+}
 test "internal entities are expanded, external ones never fetched, a billion laughs refused" {
     const Doc = struct { a: []const u8, @"@t": []const u8 };
     const input =

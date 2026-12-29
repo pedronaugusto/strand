@@ -40,6 +40,9 @@ pub const Element = struct {
         defer arm.abort();
         if (!try arm.hasNext()) return error.UnexpectedType;
         const name = try arm.key([]const u8);
+        // A field's element that holds a text run or an attribute first has no
+        // child there to be this one.
+        if (std.mem.eql(u8, name, "$text") or std.mem.startsWith(u8, name, "@")) return error.UnexpectedType;
         const content: []const Entry = switch (try arm.element(Part)) {
             .content => |entries| entries,
             .text => |t| blk: {

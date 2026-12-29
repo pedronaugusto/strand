@@ -3646,3 +3646,123 @@ test "Tail.last holds the same wherever the allocator's blocks lie" {
     for (1..17) |n| try testing.expectEqual(try aligned_lines.last(even.allocator(), n), try aligned_lines.last(odd.allocator(), n));
     try testing.expectEqualSlices(usize, even.sizes.items, odd.sizes.items);
 }
+
+test "a line there was no memory for is returned whole and in its place by the next call" {
+    const long = "{\"a\":\"" ++ @as([300]u8, @splat('x')) ++ "\"}";
+    for ([_]bool{ false, true }) |separated| {
+        // Before its separator a record that was torn, which is counted once.
+        const input: []const u8 = if (separated) "\x1e{\"to\x1e" ++ long ++ "\n\x1e{}\n" else long ++ "\n{}\n";
+        const place: u64 = if (separated) "\x1e{\"to".len else 0;
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+            var buffer: [7]u8 = undefined;
+            var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+            var lines: jsonl.LineReader = .init(failing.allocator(), &chunked.interface, .{ .record_separator = separated });
+            defer lines.deinit();
+            var refused = false;
+            const first = (lines.next() catch |err| again: {
+                try testing.expectEqual(error.OutOfMemory, err);
+                refused = true;
+                failing.fail_index = std.math.maxInt(usize);
+                break :again try lines.next();
+            }).?;
+            try testing.expectEqualStrings(long, first.line);
+            try testing.expectEqual(@as(u64, 1), first.number);
+            try testing.expectEqual(place, first.offset);
+            try testing.expectEqual(@as(u64, @intFromBool(separated)), lines.skipped);
+            const second = (try lines.next()).?;
+            try testing.expectEqualStrings("{}", second.line);
+            try testing.expectEqual(@as(u64, 2), second.number);
+            try testing.expectEqual(@as(?jsonl.RawLine, null), try lines.next());
+            if (!refused) break;
+        }
+        // The line buffer is allocated, and grown.
+        try testing.expect(at >= 2);
+    }
+}
+
+test "a line there was no memory to join is joined by the same call, or read by next" {
+    const long = "\"a\":\"" ++ @as([300]u8, @splat('x')) ++ "\"";
+    const input = "{\n" ++ long ++ "\n}\n";
+    for ([_]bool{ false, true }) |again| {
+        var stopped: usize = 0;
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+            var buffer: [7]u8 = undefined;
+            var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+            var lines: jsonl.LineReader = .init(failing.allocator(), &chunked.interface, .{});
+            defer lines.deinit();
+            var refused = false;
+            const first = (lines.next() catch |err| retry: {
+                try testing.expectEqual(error.OutOfMemory, err);
+                refused = true;
+                failing.fail_index = std.math.maxInt(usize);
+                break :retry try lines.next();
+            }).?;
+            try testing.expectEqualStrings("{", first.line);
+            if (lines.join(first.number, first.line)) |joined| {
+                try testing.expectEqualStrings("{\n" ++ long, joined.grown);
+            } else |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+                stopped += 1;
+                refused = true;
+                failing.fail_index = std.math.maxInt(usize);
+                if (again) {
+                    const joined = try lines.join(first.number, first.line);
+                    try testing.expectEqualStrings("{\n" ++ long, joined.grown);
+                } else {
+                    const second = (try lines.next()).?;
+                    try testing.expectEqualStrings(long, second.line);
+                    try testing.expectEqual(@as(u64, 2), second.number);
+                    try testing.expectEqual(@as(u64, "{\n".len), second.offset);
+                }
+            }
+            const last = (try lines.next()).?;
+            try testing.expectEqualStrings("}", last.line);
+            try testing.expectEqual(@as(u64, 3), last.number);
+            try testing.expectEqual(@as(u64, input.len - "}\n".len), last.offset);
+            if (!refused) break;
+        }
+        try testing.expect(stopped > 0);
+    }
+}
+
+test "a pretty record there was no memory to join is read whole by the next call" {
+    const note: [300]u8 = @splat('x');
+    const input = "{\n\"kind\": \"a\",\n\"note\": \"" ++ note ++ "\",\n\"span\":\n{\"id\": 7}\n}\n{\"kind\": \"b\"}\n";
+    var stopped: usize = 0;
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+        var buffer: [7]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+        var reader: jsonl.Reader(Event) = .init(failing.allocator(), &chunked.interface, .{ .format = .pretty });
+        defer reader.deinit();
+        var refused = false;
+        const a = (reader.next() catch |err| again: {
+            try testing.expectEqual(error.OutOfMemory, err);
+            refused = true;
+            failing.fail_index = std.math.maxInt(usize);
+            // Read whole, and no memory to parse it.
+            if (reader.lines.begun == .none) continue;
+            if (reader.lines.begun == .joined) stopped += 1;
+            break :again try reader.next();
+        }).?;
+        try testing.expectEqualStrings("a", a.value.kind);
+        try testing.expectEqualStrings(&note, a.value.note.?);
+        try testing.expectEqual(@as(u32, 7), a.value.span.id);
+        try testing.expectEqual(@as(u64, 1), a.number);
+        try testing.expectEqual(@as(u64, 0), a.offset);
+        const b = (reader.next() catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expect(!refused);
+            continue;
+        }).?;
+        try testing.expectEqualStrings("b", b.value.kind);
+        try testing.expectEqual(@as(u64, 7), b.number);
+        if (!refused) break;
+    }
+    try testing.expect(stopped > 0);
+}

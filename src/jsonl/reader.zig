@@ -92,7 +92,7 @@ const shared = struct {
     /// than merely wrong. `MissingSeparator` is a line with no record on it
     /// at all, which only a reader in `Options.record_separator` mode can
     /// tell. The other three are not about the content of a line:
-    /// `OutOfMemory` is the allocator's, `ReadFailed` is the stream's (ask it
+    /// `OutOfMemory` is the allocator's (see `next`), `ReadFailed` is the stream's (ask it
     /// for diagnostics), and `LineTooLong` is this reader's own bound.
     pub const NextError = LineReader.NextError || error{MalformedLine};
 
@@ -129,8 +129,15 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         options: Options,
         /// Private: What parsing the current line allocated, reset per line.
         arena: std.heap.ArenaAllocator,
+        /// Private: A `.pretty` record there was no memory to join the next
+        /// line to, good while `lines` is stopped at that join.
+        joining: ?Joining = null,
 
         const Self = @This();
+
+        /// A `.pretty` record as far as it is joined, and how far its value
+        /// was followed.
+        const Joining = struct { record: RawLine, end: ValueEnd };
 
         pub const Options = shared.Options(shape);
 
@@ -178,9 +185,11 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// `error.MalformedLine`, `error.ControlByte` and
         /// `error.LineTooLong` do not desynchronize the stream: the offending
         /// line has been consumed in full, and calling `next` again continues
-        /// with the one after it. `error.ReadFailed` and `error.OutOfMemory`
-        /// can arrive in the middle of a line, and leave the stream wherever
-        /// they found it.
+        /// with the one after it. After `error.OutOfMemory` it goes on with the
+        /// record there was no memory to read, or with the line after one that
+        /// was read whole and there was no memory to parse. `error.ReadFailed`
+        /// can arrive in the middle of a line, and leaves the stream wherever
+        /// it found it.
         pub fn next(self: *Self) NextError!?Line(T) {
             if (self.options.format == .pretty) return self.nextPretty();
             while (true) {
@@ -223,8 +232,12 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         ///
         /// `raw` must be the line the reader last handed back. In `.pretty`
         /// mode a record that is only a prefix of a value is joined to the
-        /// lines after it here, which means reading them.
+        /// lines after it here, which means reading them. Where there was no
+        /// memory to, `parse` with the same `raw`, or `next`, goes on with it.
         pub fn parse(self: *Self, raw: RawLine) NextError!?Line(T) {
+            if (self.options.format == .pretty) {
+                if (self.stopped()) |at| return self.join(at.record, at.end);
+            }
             _ = self.arena.reset(.retain_capacity);
             if (Json.parseLeaky(T, self.arena.allocator(), raw.line, self.options.parse)) |value| {
                 return .{ .value = value, .line = raw.line, .number = raw.number, .offset = raw.offset };
@@ -241,13 +254,22 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// when it cannot.
         noinline fn nextPretty(self: *Self) NextError!?Line(T) {
             while (true) {
-                const raw = (try self.lines.next()) orelse return null;
-                if (self.lines.bufferedFrom(raw)) |rest| {
-                    if (self.inPlace(raw, rest)) |line| return line;
+                if (self.stopped()) |at| {
+                    if (try self.join(at.record, at.end)) |line| return line;
+                } else {
+                    const raw = (try self.lines.next()) orelse return null;
+                    if (self.lines.bufferedFrom(raw)) |rest| {
+                        if (self.inPlace(raw, rest)) |line| return line;
+                    }
+                    if (try self.parse(raw)) |line| return line;
                 }
-                if (try self.parse(raw)) |line| return line;
                 if (self.lines.unfinished) return null;
             }
+        }
+
+        /// The record there was no memory to join the next line to.
+        fn stopped(self: *const Self) ?Joining {
+            return if (self.lines.begun == .joined) self.joining else null;
         }
 
         /// A `.pretty` record parsed where it lies in the input's buffer:
@@ -292,11 +314,24 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// line's parse said, which is the answer when the value ends on that line.
         noinline fn joined(self: *Self, raw: RawLine, failed: anytype) NextError!?Line(T) {
             var end: ValueEnd = .{};
+            if (end.follow(raw.line)) |_| return self.malformed(raw.number, raw.line, failed);
+            return self.join(raw, end);
+        }
+
+        /// `joined` from the lines there are already in `raw`, followed to
+        /// `followed`.
+        fn join(self: *Self, raw: RawLine, followed: ValueEnd) NextError!?Line(T) {
+            self.joining = null;
+            var end = followed;
             var record = raw.line;
-            if (end.follow(record)) |_| return self.malformed(raw.number, record, failed);
             while (end.state == .open) {
                 const before = record.len;
-                switch (try self.lines.join(raw.number, record)) {
+                const outcome = self.lines.join(raw.number, record) catch |err| {
+                    if (err == error.OutOfMemory)
+                        self.joining = .{ .record = .{ .line = record, .number = raw.number, .offset = raw.offset }, .end = end };
+                    return err;
+                };
+                switch (outcome) {
                     .grown => |grown| record = grown,
                     // The record is damaged or torn rather than unfinished,
                     // and the line reader has already said where and counted it.

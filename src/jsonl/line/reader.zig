@@ -119,6 +119,9 @@ pub const LineReader = struct {
     /// Private: What was counted in the line last refused as too long; see
     /// `oversizedCount`.
     oversized_tally: Tally = .{},
+    /// Private: What an `OutOfMemory` stopped, for the next call to go on
+    /// with.
+    begun: Begun = .none,
 
     /// The longest `oversized_member` value kept, in bytes.
     pub const max_oversized_member_bytes = member_scan_module.max_value_bytes;
@@ -229,8 +232,9 @@ pub const LineReader = struct {
     /// without parsing it: it is damaged, or it carries no record. `fault`
     /// says which line. `LineTooLong` is this reader's own bound. All three
     /// leave the stream at the start of the next line. `ReadFailed` is the
-    /// stream's (ask it for diagnostics) and `OutOfMemory` the allocator's;
-    /// those two can arrive in the middle of a line.
+    /// stream's (ask it for diagnostics) and can arrive in the middle of a
+    /// line. `OutOfMemory` is the allocator's: no line is lost to it, and the
+    /// next call goes on with the one it stopped in.
     pub const NextError = error{
         ControlByte,
         MissingSeparator,
@@ -328,6 +332,7 @@ pub const LineReader = struct {
         self.borrowed = false;
         self.cleared = false;
         self.unfinished = false;
+        self.begun = .none;
         // A mark belongs to the very start of a stream, so a reader that
         // begins anywhere else must not eat three bytes of a line looking for
         // one, and a reader put back at the start must look again.
@@ -488,8 +493,9 @@ pub const LineReader = struct {
     /// `error.ControlByte`, `error.MissingSeparator` and `error.LineTooLong`
     /// do not desynchronize the stream: the offending line has been consumed
     /// in full, and calling `next` again continues with the one after it.
-    /// `error.ReadFailed` and `error.OutOfMemory` can arrive in the middle of
-    /// a line, and leave the stream wherever they found it.
+    /// After `error.OutOfMemory` it goes on with the line there was no memory
+    /// for, which is returned whole. `error.ReadFailed` can arrive in the
+    /// middle of a line, and leaves the stream wherever it found it.
     pub fn next(self: *LineReader) NextError!?RawLine {
         self.unfinished = false;
         if (self.discarding and !try self.finishDiscard()) {
@@ -497,7 +503,7 @@ pub const LineReader = struct {
             return null;
         }
         while (true) {
-            self.line_buf.writer.end = 0;
+            if (self.begun == .none) self.line_buf.writer.end = 0 else self.resumeLine();
 
             var record: []const u8 = undefined;
             var offset: u64 = undefined;
@@ -522,7 +528,7 @@ pub const LineReader = struct {
                     .ended => return null,
                 }
             } else {
-                record = (try self.readPhysical()) orelse return null;
+                record = (try self.readPhysical(0)) orelse return null;
                 if (self.options.skip_blank and isBlank(record)) continue;
                 offset = self.record_offset;
             }
@@ -541,6 +547,50 @@ pub const LineReader = struct {
     const Place = struct { number: u64, offset: u64 };
     fn lineAt(place: Place, record: []const u8) error{}!RawLine {
         return .{ .line = record, .number = place.number, .offset = place.offset };
+    }
+
+    /// What an `OutOfMemory` stopped. What was taken from `input` of the line
+    /// being read is in the line buffer, and nothing else of it is gone.
+    const Begun = union(enum) {
+        none,
+        /// `next`, in a line that begins the line buffer.
+        line,
+        /// `next` in separated mode, and what it knows of the line. The line
+        /// buffer has the front of the record.
+        separated: SeparatedLine,
+        /// `join`. The line it was joining begins at this place in the line
+        /// buffer, behind the record and its `\n`; a line buffer that ends
+        /// before it has nothing of the line, and not all of the record.
+        joined: usize,
+    };
+
+    /// Puts the reader where `next` goes on with the line an `OutOfMemory`
+    /// stopped. One that `join` was joining is a line of its own to `next`,
+    /// with a place of its own.
+    fn resumeLine(self: *LineReader) void {
+        switch (self.begun) {
+            .none, .line => {},
+            // `readSeparatedPhysical` takes it from there.
+            .separated => return,
+            .joined => |at| {
+                const held = self.line_buf.written();
+                const front = held[@min(at, held.len)..]; // at most `held.len`
+                self.record_offset = self.consumed - front.len;
+                self.record_number = self.number;
+                if (self.options.record_separator) {
+                    // No separator has been met on it: it is passed over as
+                    // far as it was read.
+                    var line: SeparatedLine = .init(self.options.oversized_member);
+                    line.passOver(front);
+                    self.line_buf.writer.end = 0;
+                    self.begun = .{ .separated = line };
+                    return;
+                }
+                @memmove(self.line_buf.writer.buffer[0..front.len], front);
+                self.line_buf.writer.end = front.len;
+            },
+        }
+        self.begun = .none;
     }
 
     /// Looks for a control byte in `record[from..]`. Returns true when the
@@ -603,26 +653,25 @@ pub const LineReader = struct {
     /// so the record it is met in is torn: `.damaged`, whatever `on_malformed`
     /// says, and the next `next` returns the record the separator begins.
     ///
+    /// After `error.OutOfMemory` the same call, `number` and `record` as they
+    /// were, goes on with the join; of `record` only its length is then
+    /// looked at where its bytes have moved. A `next` in its place gives the
+    /// record up, and returns the line that was to be joined to it.
+    ///
     /// Ownership: `.grown` is a slice of this reader's line buffer, gone at
     /// the next `next`, `join` or `deinit`.
     pub fn join(self: *LineReader, number: u64, record: []const u8) NextError!Joined {
-        if (self.borrowed) {
-            // The record so far is a slice of the input reader's buffer,
-            // and reading the line after it is what takes that buffer
-            // back: a record that is about to grow has to own its bytes.
-            self.line_buf.writer.end = 0;
-            self.line_buf.writer.writeAll(record) catch return error.OutOfMemory;
-            self.borrowed = false;
-        } else {
-            // A line copied out in separated mode has its `\r` behind it.
-            self.line_buf.writer.end = record.len;
-        }
-        const before = self.line_buf.writer.end;
-        // The newline belongs to the payload only if another physical line
-        // exists. Let physical framing decide that and count what it reads,
-        // even when the record so far is exactly at the bound.
-        self.line_buf.writer.writeByte('\n') catch return error.OutOfMemory;
-        const read = if (self.options.record_separator) self.joinSeparated() else self.joinPhysical();
+        const before = record.len;
+        const at = before + 1;
+        // Whether the line to be joined was begun by the call before.
+        const goes_on = self.begun == .joined and self.line_buf.writer.end >= at;
+        if (goes_on) aegis.assert.invariant(self.begun.joined == at, "a join goes on with the record it was given");
+        self.begun = .none;
+        if (!goes_on) self.startJoin(record) catch |err| {
+            self.begun = .{ .joined = at };
+            return err;
+        };
+        const read = if (self.options.record_separator) self.joinSeparated(at) else self.joinPhysical(at);
         const joined = switch (read catch |err| {
             if (err == error.LineTooLong) self.fault.framing(number);
             return err;
@@ -645,6 +694,26 @@ pub const LineReader = struct {
         return .{ .grown = joined };
     }
 
+    /// Puts `record` and a `\n` in the line buffer, for the line after it to
+    /// be read behind them.
+    fn startJoin(self: *LineReader, record: []const u8) error{OutOfMemory}!void {
+        if (self.borrowed) {
+            // The record so far is a slice of the input reader's buffer,
+            // and reading the line after it is what takes that buffer
+            // back: a record that is about to grow has to own its bytes.
+            self.line_buf.writer.end = 0;
+            self.line_buf.writer.writeAll(record) catch return error.OutOfMemory;
+            self.borrowed = false;
+        } else {
+            // A line copied out in separated mode has its `\r` behind it.
+            self.line_buf.writer.end = record.len;
+        }
+        // The newline belongs to the payload only if another physical line
+        // exists. Let physical framing decide that and count what it reads,
+        // even when the record so far is exactly at the bound.
+        self.line_buf.writer.writeByte('\n') catch return error.OutOfMemory;
+    }
+
     /// What the line after a record's last one is to it.
     const NextPhysical = union(enum) {
         /// Its next line: the record so far with it, in the line buffer.
@@ -655,22 +724,22 @@ pub const LineReader = struct {
         ended,
     };
 
-    fn joinPhysical(self: *LineReader) NextError!NextPhysical {
-        return if (try self.readPhysical()) |line| .{ .line = line } else .ended;
+    fn joinPhysical(self: *LineReader, at: usize) NextError!NextPhysical {
+        return if (try self.readPhysical(at)) |line| .{ .line = line } else .ended;
     }
 
     /// `joinPhysical` in separated mode: reads the next physical line onto
     /// the record in the line buffer, as far as a separator. The separator is
     /// left in `input`, where `readSeparatedPhysical` begins the record after
-    /// this one, and the line it is on is counted then.
-    fn joinSeparated(self: *LineReader) NextError!NextPhysical {
+    /// this one, and the line it is on is counted then. The line begins at
+    /// `prior` in the line buffer, which may hold its front already.
+    fn joinSeparated(self: *LineReader, prior: usize) NextError!NextPhysical {
         self.borrowed = false;
         self.cleared = false;
         const max = self.options.max_line_bytes;
         // A record of exactly the bound may still carry the `\r` half of
         // its terminator.
         const room = limit.withOne(max);
-        const prior = self.line_buf.writer.end;
         while (true) {
             const contents = self.input.peekGreedy(1) catch |err| switch (err) {
                 error.ReadFailed => return error.ReadFailed,
@@ -684,7 +753,10 @@ pub const LineReader = struct {
             const line_end = std.mem.findScalar(u8, contents, '\n') orelse contents.len;
             const at = std.mem.findScalar(u8, contents[0..line_end], separator) orelse line_end;
             if (self.line_buf.writer.end + at > room) return self.joinedTooLong(.discard);
-            self.line_buf.writer.writeAll(contents[0..at]) catch return error.OutOfMemory;
+            self.line_buf.writer.writeAll(contents[0..at]) catch {
+                self.begun = .{ .joined = prior };
+                return error.OutOfMemory;
+            };
             const stop: ?u8 = if (at == contents.len) null else contents[at];
             self.input.toss(at);
             self.consumed += at;
@@ -729,17 +801,22 @@ pub const LineReader = struct {
     /// already whole in `input`'s buffer is handed back as a slice of it.
     fn readSeparatedPhysical(self: *LineReader) NextError!SeparatedPhysical {
         var prefix: BomPrefix = .{};
-        const before_bom = self.consumed;
-        if (!self.bom_checked) {
-            self.bom_checked = true;
-            if (self.options.skip_bom) prefix = try self.skipBom();
-        }
-
-        self.record_offset = if (prefix.len == 0) self.consumed else before_bom;
-        self.record_number = self.number;
         self.borrowed = false;
         self.cleared = false;
-        var line: SeparatedLine = .{ .scan = if (self.options.oversized_member) |name| .init(name) else null };
+        var line: SeparatedLine = undefined;
+        if (self.begun == .separated) {
+            line = self.begun.separated;
+            self.begun = .none;
+        } else {
+            const before_bom = self.consumed;
+            if (!self.bom_checked) {
+                self.bom_checked = true;
+                if (self.options.skip_bom) prefix = try self.skipBom();
+            }
+            self.record_offset = if (prefix.len == 0) self.consumed else before_bom;
+            self.record_number = self.number;
+            line = .init(self.options.oversized_member);
+        }
         // A record of exactly the bound may still carry the `\r` half of
         // its terminator.
         const room = limit.withOne(self.options.max_line_bytes);
@@ -765,11 +842,21 @@ pub const LineReader = struct {
             if (line.record_at == null) {
                 line.passOver(segment);
             } else {
+                const whole = !line.over and at == line_end and newline_at != null and
+                    !from_prefix and self.line_buf.writer.end == 0 and segment.len <= room;
+                if (!whole and !line.over) {
+                    if (self.line_buf.writer.end + segment.len > room) {
+                        line.over = true;
+                        self.line_buf.writer.end = 0;
+                    } else self.line_buf.writer.writeAll(segment) catch {
+                        // Nothing of `segment` is taken or looked at yet.
+                        self.begun = .{ .separated = line };
+                        return error.OutOfMemory;
+                    };
+                }
                 if (line.scan) |*scan| scan.feed(segment);
                 line.tally.feed(&self.options, segment);
-                if (!line.over and at == line_end and newline_at != null and
-                    !from_prefix and self.line_buf.writer.end == 0 and segment.len <= room)
-                {
+                if (whole) {
                     // The whole record is in `input`'s buffer: it is handed
                     // back from there, and copied nowhere.
                     self.input.toss(at + 1);
@@ -777,12 +864,6 @@ pub const LineReader = struct {
                     self.number += 1;
                     self.borrowed = true;
                     return self.separatedRecord(segment, &line);
-                }
-                if (!line.over) {
-                    if (self.line_buf.writer.end + segment.len > room) {
-                        line.over = true;
-                        self.line_buf.writer.end = 0;
-                    } else self.line_buf.writer.writeAll(segment) catch return error.OutOfMemory;
                 }
             }
 
@@ -830,6 +911,12 @@ pub const LineReader = struct {
         scan: ?MemberScan,
         /// What is counted in the current record.
         tally: Tally = .{},
+
+        /// A line nothing has been read of, `member` to be looked for in
+        /// its records.
+        fn init(member: ?[]const u8) SeparatedLine {
+            return .{ .scan = if (member) |name| .init(name) else null };
+        }
 
         /// Notes bytes before the first separator, which are not kept.
         fn passOver(self: *SeparatedLine, bytes: []const u8) void {
@@ -926,8 +1013,9 @@ pub const LineReader = struct {
     /// reader is keeping up with, and a call and its prologue are a real
     /// part of what such a line costs. Everything else — the mark, the
     /// line that straddles a refill, the bound, the terminator that has
-    /// not arrived — is in `readStreamed`, out of the way.
-    inline fn readPhysical(self: *LineReader) NextError!?[]const u8 {
+    /// not arrived — is in `readStreamed`, out of the way. `at` is where the
+    /// line begins in the line buffer: 0, or behind the record it is joined to.
+    inline fn readPhysical(self: *LineReader, at: usize) NextError!?[]const u8 {
         if (self.bom_checked and self.line_buf.writer.end == 0) {
             // The first physical line of a record is where the record
             // begins, and where it begins is what `Line.offset` reports.
@@ -937,16 +1025,17 @@ pub const LineReader = struct {
                 return self.takeFrame(frame, self.options.max_line_bytes.raw());
             }
         }
-        return self.readStreamed();
+        return self.readStreamed(at);
     }
 
     /// `readPhysical` for every line the frame above did not take: the
     /// first line of a stream, a line that straddles a refill, a record
-    /// being joined to in `.pretty` mode, and the end of the stream.
-    fn readStreamed(self: *LineReader) NextError!?[]const u8 {
-        const prior = self.line_buf.writer.end;
+    /// being joined to in `.pretty` mode, and the end of the stream. The
+    /// line begins at `prior` in the line buffer, and what is behind that
+    /// already is its front, which an `OutOfMemory` stopped the reader after.
+    fn readStreamed(self: *LineReader, prior: usize) NextError!?[]const u8 {
         var prefix: BomPrefix = .{};
-        if (prior == 0) {
+        if (self.line_buf.writer.end == 0) {
             self.record_offset = self.consumed;
             self.record_number = self.number;
         }
@@ -954,13 +1043,14 @@ pub const LineReader = struct {
             self.bom_checked = true;
             if (self.options.skip_bom) prefix = try self.skipBom();
             if (prefix.len != 0)
-                self.line_buf.writer.writeAll(prefix.slice()) catch return error.OutOfMemory;
+                self.line_buf.writer.writeAll(prefix.slice()) catch aegis.assert.never("`skipBom` made room for it");
         }
 
-        const before = self.line_buf.writer.end;
+        const before = prior + prefix.len;
+        const held = self.line_buf.writer.end;
         // The first physical line of a record is where the record begins,
         // and where it begins is what `Line.offset` reports.
-        if (before == 0) {
+        if (held == 0) {
             self.record_offset = self.consumed;
             self.record_number = self.number;
         }
@@ -978,35 +1068,37 @@ pub const LineReader = struct {
         // this way costs one scan for the terminator and no copy. What
         // follows is for the line that straddles a refill, which is the
         // only one whose bytes are not all in one place.
-        if (before == 0) {
+        if (held == 0) {
             if (self.frameBuffered()) |frame| return self.takeFrame(frame, room.raw());
         }
         self.borrowed = false;
         self.cleared = false;
 
-        const n = self.input.streamDelimiterLimit(
-            &self.line_buf.writer,
-            '\n',
-            // One byte beyond the record bound may be the `\r` half of
-            // its terminator; the next byte distinguishes that from an
-            // over-long record.
-            .limited((room.add(.fromRaw(2)) catch @TypeOf(room).fromRaw(std.math.maxInt(usize))).raw()),
-        ) catch |err| switch (err) {
+        // One byte beyond the record bound may be the `\r` half of
+        // its terminator; the next byte distinguishes that from an
+        // over-long record. What is held of the line is taken off.
+        const most = room.add(.fromRaw(2)) catch @TypeOf(room).fromRaw(std.math.maxInt(usize));
+        const left = most.sub(.fromRaw(held - before)) catch @TypeOf(room).fromRaw(0);
+        const streamed = self.input.streamDelimiterLimit(&self.line_buf.writer, '\n', .limited(left.raw()));
+        // What went into the line buffer is what was taken from `input`,
+        // however the read ended.
+        self.consumed += self.line_buf.writer.end - held;
+        _ = streamed catch |err| switch (err) {
             error.ReadFailed => return error.ReadFailed,
             // The only writer is `line_buf`, which fails only to allocate.
-            error.WriteFailed => return error.OutOfMemory,
+            error.WriteFailed => {
+                self.begun = if (prior == 0) .line else .{ .joined = prior };
+                return error.OutOfMemory;
+            },
             error.StreamTooLong => {
                 self.number += 1;
                 self.fault.framing(self.number);
                 self.offset = self.record_offset;
-                // `before` was the writer's end before this read, which only appended to it
-                self.consumed += self.line_buf.writer.end - before;
                 try self.refuseOversized(.discard, self.line_buf.written());
                 self.unfinished = self.discarding;
                 return error.LineTooLong;
             },
         };
-        self.consumed += n;
 
         // `streamDelimiterLimit` stops before the delimiter, so what is
         // next is either it or the end of the stream — unless the stream
@@ -1025,8 +1117,8 @@ pub const LineReader = struct {
         if (!terminated) {
             // Nothing at all is the end of the stream; a final line with
             // no newline is a line unless the caller said otherwise.
-            if ((n == 0 and prefix.len == 0) or self.options.require_terminator) {
-                self.unfinished = n != 0 or prefix.len != 0 or prior != 0;
+            if (self.line_buf.writer.end == prior or self.options.require_terminator) {
+                self.unfinished = self.line_buf.writer.end != 0;
                 self.line_buf.writer.end = prior;
                 return null;
             }
@@ -1049,8 +1141,8 @@ pub const LineReader = struct {
 
         self.number += 1;
         // Tolerate CRLF: the `\r` belongs to the terminator, not the JSON.
-        if (self.options.crlf and self.line_buf.writer.end > before and
-            // `end > before >= 0` is checked first, and std's Writer keeps its end at most its buffer's length
+        if (self.options.crlf and self.line_buf.writer.end > prior and
+            // `end > prior >= 0` is checked first, and std's Writer keeps its end at most its buffer's length
             self.line_buf.writer.buffer[self.line_buf.writer.end - 1] == '\r')
         {
             self.line_buf.writer.end -= 1;
@@ -1140,7 +1232,8 @@ pub const LineReader = struct {
     /// `input`'s buffer or the stream is shorter than a mark, it is looked at
     /// a byte at a time, and only a byte of a mark is taken: what is returned
     /// is the front of one that the stream did not finish, which begins the
-    /// first line. The byte that ends a line is never among it.
+    /// first line, and for which the line buffer then has room. The byte that
+    /// ends a line is never among it.
     ///
     /// A stream with no byte on it yet has nothing to decide against, so
     /// the question is left open and asked again at the next read: a file
@@ -1169,6 +1262,11 @@ pub const LineReader = struct {
                 error.ReadFailed => return error.ReadFailed,
             };
             if (byte != bom[prefix.len]) return prefix;
+            if (prefix.len == 0) self.line_buf.ensureUnusedCapacity(bom.len) catch {
+                // None of it is taken: the mark is looked for again.
+                self.bom_checked = false;
+                return error.OutOfMemory;
+            };
             self.input.toss(1);
             self.consumed += 1;
             prefix.bytes[prefix.len] = byte;

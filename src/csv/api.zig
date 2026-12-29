@@ -215,8 +215,8 @@ pub fn Reader(comptime T: type) type {
         };
         /// `LineReader`'s errors, and `MalformedRow` for a row that is not a
         /// `T` (its error in `fault`) or a quoted field the stream ended in.
-        /// A row, or a header, there was no memory to parse is `OutOfMemory`,
-        /// and is what the next call reads.
+        /// A row, or a header, there was no memory to read or to parse is
+        /// `OutOfMemory`, and is what the next call reads.
         pub const NextError = LineReader.NextError || error{MalformedRow};
 
         lines: LineReader,
@@ -234,6 +234,9 @@ pub fn Reader(comptime T: type) type {
         rows: u64 = 0,
         /// A record there was no memory to parse, which the next call reads.
         held: ?Record = null,
+        /// A record there was no memory to join the next line to, good while
+        /// `lines` is stopped at that join: the next call goes on with it.
+        joining: ?Joining = null,
         /// What the last malformed row was refused for, and its line: an error
         /// of a codec's own is `CustomRejected`.
         fault: struct { line: u64 = 0, err: ?core.DecodeError = null } = .{},
@@ -269,6 +272,8 @@ pub fn Reader(comptime T: type) type {
         /// The next row's bytes, joined across the line breaks inside its
         /// quoted fields, without its own line ending.
         const Record = struct { bytes: []const u8, line: u64, offset: u64 };
+        /// A record as far as it is joined, and its quotes so far.
+        const Joining = struct { record: Record, quotes: fields.Quotes };
         fn record(self: *Self) NextError!?Record {
             if (self.held) |held| {
                 self.held = null;
@@ -324,23 +329,35 @@ pub fn Reader(comptime T: type) type {
             return true;
         }
         fn joined(self: *Self) NextError!?Record {
-            const first = (try self.lines.next()) orelse return null;
-            var bytes = first.line;
-            // A comment is its line, whatever quotes are in it.
-            if (bytes.len != 0 and self.isComment(bytes[0])) return .{ .bytes = "", .line = first.number, .offset = first.offset };
-            var quotes = self.newQuotes();
-            while (quotes.open(bytes)) {
-                switch (try self.lines.join(first.number, bytes)) {
-                    .grown => |grown| bytes = grown,
+            const stopped = if (self.lines.begun == .joined) self.joining else null;
+            self.joining = null;
+            var row: Joining = stopped orelse begun: {
+                const first = (try self.lines.next()) orelse return null;
+                // A comment is its line, whatever quotes are in it.
+                if (first.line.len != 0 and self.isComment(first.line[0])) return .{ .bytes = "", .line = first.number, .offset = first.offset };
+                break :begun .{
+                    .record = .{ .bytes = first.line, .line = first.number, .offset = first.offset },
+                    .quotes = self.newQuotes(),
+                };
+            };
+            // Asked again about a record it was asked about, `open` says the same.
+            while (row.quotes.open(row.record.bytes)) {
+                const outcome = self.lines.join(row.record.line, row.record.bytes) catch |err| {
+                    if (err == error.OutOfMemory) self.joining = row;
+                    return err;
+                };
+                switch (outcome) {
+                    .grown => |grown| row.record.bytes = grown,
                     .ended => {
-                        self.fault = .{ .line = first.number, .err = error.SyntaxError };
+                        self.fault = .{ .line = row.record.line, .err = error.SyntaxError };
                         return error.MalformedRow;
                     },
                     .damaged => unreachable, // unreachable: control bytes are not refused here
                 }
             }
-            if (bytes.len > 0 and bytes[bytes.len - 1] == '\r' and !quotes.escaped) bytes = bytes[0 .. bytes.len - 1];
-            return .{ .bytes = bytes, .line = first.number, .offset = first.offset };
+            const bytes = row.record.bytes;
+            if (bytes.len > 0 and bytes[bytes.len - 1] == '\r' and !row.quotes.escaped) row.record.bytes = bytes[0 .. bytes.len - 1];
+            return row.record;
         }
 
         /// The next row, or null at the end of the stream.

@@ -220,6 +220,45 @@ test "a row there was no memory for is not malformed, and is read by the next ca
     try std.testing.expect(at >= 2);
 }
 
+test "a row or a header of several lines there was no memory for is read whole by the next call" {
+    const One = struct { name: []const u8, note: u8 };
+    // Longer than the line buffer is at first, so that it grows inside the row.
+    const text = "multi\nq,z\n" ++ @as([300]u8, @splat('x')) ++ "\nend";
+    const input = "\"passed\nover\",name,note\n0,\"" ++ text ++ "\",1\n0,b,2\n";
+    for ([_]bool{ false, true }) |streamed| {
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = at, .resize_fail_index = 0 });
+            var buffer: [5]u8 = undefined;
+            var chunked: fixtures.Chunked = .init(input, &buffer, 3);
+            var fixed: std.Io.Reader = .fixed(input);
+            var rows: csv.Reader(One) = .init(failing.allocator(), if (streamed) &chunked.interface else &fixed, .{
+                .parse = .{ .ignore_unknown_fields = true },
+            });
+            defer rows.deinit();
+            var refused = false;
+            for ([_][]const u8{ text, "b" }, 1.., [_]u64{ 3, 7 }) |name, number, line| {
+                const row = rows.next() catch |err| again: {
+                    try std.testing.expectEqual(error.OutOfMemory, err);
+                    try std.testing.expect(!refused);
+                    refused = true;
+                    failing.fail_index = std.math.maxInt(usize);
+                    break :again try rows.next();
+                };
+                try std.testing.expectEqualStrings(name, row.?.value.name);
+                try std.testing.expectEqual(number, row.?.value.note);
+                try std.testing.expectEqual(line, row.?.line);
+                const first = std.mem.find(u8, input, "0,").?;
+                try std.testing.expectEqual(@as(u64, if (number == 1) first else first + "0,\"\",1\n".len + text.len), row.?.offset);
+            }
+            try std.testing.expectEqual(null, try rows.next());
+            if (!refused) break;
+        }
+        // The line buffer and the header's names are each allocated.
+        try std.testing.expect(at >= 2);
+    }
+}
+
 test "a row past the allocation limit is refused, and the reader reads on" {
     // Whether the field is exactly its digits is worked out in scratch, which
     // the limit counts and this many digits are past.

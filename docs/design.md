@@ -361,7 +361,9 @@ by parsing the line again with diagnostics on, so a good line pays nothing for
 them. A pretty record is parsed where it lies in the input's buffer when it can be
 (`json` reads a value from the front of some bytes and says where it ended);
 otherwise its lines are joined as far as a scan follows its value, then parsed
-once. `Tail` parses the same way backwards, and `Tail.last` copies the lines into
+once. A `LineReader` with no memory to grow keeps what it has taken of the line, and what it
+was doing with it, so the next call goes on in the middle of it; a joined record is kept by who joins it,
+since only that knows where the record ends. `Tail` parses the same way backwards, and `Tail.last` copies the lines into
 one owner and parses them there. `keep` on every reader is `core.clone`: checked,
 bounded and owned.
 

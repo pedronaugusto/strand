@@ -60,7 +60,7 @@ test "the W3C XML conformance suite" {
                 failures += 1;
             }
         } else if (!isSkipped(id)) {
-            if (well_formed == false) std.debug.print("{s} {s} ({s}): accepted\n", .{ id, kind, path });
+            if (!well_formed) std.debug.print("{s} {s} ({s}): accepted\n", .{ id, kind, path });
             failures += 1;
         }
     }

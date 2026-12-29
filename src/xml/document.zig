@@ -397,7 +397,7 @@ const Builder = struct {
         var i: usize = 0;
         var piece_start: usize = 0;
         while (std.mem.findScalarPos(u8, raw, i, '&')) |k| {
-            const ref = (dtd_reader.reference(raw, k) catch |err| return err).?; // the scanner checked it
+            const ref = (try dtd_reader.reference(raw, k)).?; // the scanner checked it
             switch (ref) {
                 .char => |cp| i = cp.end,
                 .entity => |e| {

@@ -893,6 +893,28 @@ test "YAML: the root of a document with nothing written in it is set on a line o
     }
 }
 
+test "YAML: a root that is indented is set at its column" {
+    const Pair = struct { a: u16, b: u16 };
+    const Nested = struct { a: struct { b: u16 } };
+    for ([_][]const u8{ "foo\n", "  foo\n", "  a: 1\n  b: 2\n", "---\n  - 1\n  - 2\n", "# note\n   {a: 1}\n" }) |input| {
+        inline for (.{ Pair{ .a = 3, .b = 4 }, Nested{ .a = .{ .b = 5 } }, [1][2]u16{.{ 6, 7 }} }) |value| {
+            errdefer std.debug.print("{s}\n", .{input});
+            var e = try yaml.Edit.init(gpa, input, .{});
+            defer e.deinit();
+            try e.set("", value);
+            var back = try yaml.parse(@TypeOf(value), gpa, e.bytes(), .{});
+            defer back.deinit();
+            try std.testing.expectEqualDeep(value, back.value);
+        }
+    }
+    var e = try yaml.Edit.init(gpa, "# note\n  foo # end\n", .{});
+    defer e.deinit();
+    try e.set("", Pair{ .a = 1, .b = 2 });
+    try std.testing.expectEqualStrings("# note\n  a: 1\n  b: 2 # end\n", e.bytes());
+    try e.set("", Nested{ .a = .{ .b = 1 } });
+    try std.testing.expectEqualStrings("# note\n  a:\n    b: 1 # end\n", e.bytes());
+}
+
 test "YAML: a value given to a `?` with no key keeps it the mark of one" {
     var e = try yaml.Edit.init(gpa, "{a: 1, ? }\n", .{});
     defer e.deinit();

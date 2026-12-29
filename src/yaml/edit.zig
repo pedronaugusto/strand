@@ -326,7 +326,10 @@ fn placed(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8) Err
         // Nothing written after `---` and its comments, or before `...`: the
         // value goes on a line of its own.
         if (s.start == s.end) return .{ .start = s.start, .end = s.end, .replacement = try newlineBefore(a, text, s.start, spelled) };
-        if (one_line or edit.blankBetween(text, layout.lineStart(text, s.start), s.start)) return .{ .start = s.start, .end = s.end, .replacement = body };
+        if (one_line or edit.blankBetween(text, layout.lineStart(text, s.start), s.start)) {
+            // In place at its column, which every line of a block starts at.
+            return .{ .start = s.start, .end = s.end, .replacement = try edit.indented(a, body, try spaces(a, column(text, s.start))) };
+        }
         // After `---` on its line: a block starts on the next.
         return .{ .start = s.start, .end = s.end, .replacement = try std.mem.concat(a, u8, &.{ "\n", body }) };
     }

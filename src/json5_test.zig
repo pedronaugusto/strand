@@ -126,6 +126,32 @@ test "JSON5 numbers: hexadecimal, signs, bare points, Infinity and NaN" {
     // As in JSON, a number past a float's range is out of it, not infinite.
     try std.testing.expectError(error.NumberOutOfRange, json.json5.parse(f64, gpa, "1e400", .{}));
     try std.testing.expectError(error.UnexpectedType, json.json5.parse(u8, gpa, "-0x0", .{ .integers = .digits }));
+    // Hexadecimal digits of any length are the nearest float, and halfway the
+    // even one.
+    inline for (.{
+        .{ f64, "0xFFFFFFFFFFFFF8000", 0xFFFFFFFFFFFFF8000 },
+        .{ f64, "-0XFFFFFFFFFFFFF8000", -0xFFFFFFFFFFFFF8000 },
+        .{ f64, "0x10000000000000800", 0x1p64 },
+        .{ f64, "0x10000000000000801", 0x1.0000000000001p64 },
+        .{ f64, "0x10000000000001800", 0x1.0000000000002p64 },
+        .{ f64, "0x00000000000000000000000000000001", 1 },
+        .{ f32, "0x100000100000000000000", 0x1p80 },
+        .{ f32, "0x100000100000000000001", 0x1.000002p80 },
+        .{ f128, "0x123456789ABCDEF0123456789ABCD0000", 0x123456789ABCDEF0123456789ABCD0000 },
+    }) |case| {
+        var nearest = try json.json5.parse(case[0], gpa, case[1], .{});
+        defer nearest.deinit();
+        try std.testing.expectEqual(@as(case[0], case[2]), nearest.value);
+    }
+    try std.testing.expectError(error.NumberOutOfRange, json.json5.parse(f16, gpa, "0xFFF0", .{}));
+    const Exact = struct {
+        x: f64,
+        pub const strand = .{ .fields = .{ .x = .{ .exact = true } } };
+    };
+    var exact = try json.json5.parse(Exact, gpa, "{x: 0xFFFFFFFFFFFFF8000}", .{});
+    defer exact.deinit();
+    try std.testing.expectEqual(@as(f64, 0xFFFFFFFFFFFFF8000), exact.value.x);
+    try std.testing.expectError(error.InexactNumber, json.json5.parse(Exact, gpa, "{x: 0x10000000000000C00}", .{}));
     for ([_][]const u8{ "01", "0x", ".", "+", "-.e1", "1e", "+-1", "Inf", "infinity", "nan", "0x1.8", "1.5.2", "0b1", "0o7" }) |input| {
         try std.testing.expectError(error.SyntaxError, json.json5.parse(json.Value, gpa, input, .{}));
         try std.testing.expectError(error.SyntaxError, json.json5.parse(json.Raw, gpa, input, .{}));

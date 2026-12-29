@@ -7,6 +7,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const xenoglyph = @import("xenoglyph");
 const core = @import("../core.zig");
+const radix = @import("../core/radix.zig");
 const strings = @import("text.zig");
 const numbers = @import("number.zig");
 
@@ -447,10 +448,10 @@ pub fn floating(comptime T: type, text: []const u8, exact: bool, c: *core.Contex
     }
     if (unsigned.len > 1 and (unsigned[1] == 'x' or unsigned[1] == 'X')) {
         try c.chargeWork(text.len);
-        const value = std.fmt.parseFloat(T, unsigned) catch return error.NumberOutOfRange;
-        if (!std.math.isFinite(value)) return error.NumberOutOfRange;
-        if (exact and !try hexadecimalExact(T, unsigned[2..])) return error.InexactNumber;
-        return if (negative) -value else value;
+        const nearest = try radix.float(T, unsigned[2..], 4, 0);
+        if (!std.math.isFinite(nearest.value)) return error.NumberOutOfRange;
+        if (exact and !nearest.exact) return error.InexactNumber;
+        return if (negative) -nearest.value else nearest.value;
     }
     return numbers.floating(T, if (text[0] == '+') text[1..] else text, exact, c);
 }
@@ -538,18 +539,6 @@ const Decimal = struct {
         }
     }
 };
-
-/// Whether the integer hexadecimal `digits` spell, within `T`'s range, has
-/// no more significant bits than a `T` keeps. A byte that is no hexadecimal
-/// digit is a syntax error.
-fn hexadecimalExact(comptime T: type, digits: []const u8) error{SyntaxError}!bool {
-    const first = std.mem.findNone(u8, digits, "0") orelse return true;
-    const last = std.mem.findLastNone(u8, digits, "0").?;
-    const lead: u8 = std.fmt.charToDigit(digits[first], 16) catch return error.SyntaxError;
-    const tail: u8 = std.fmt.charToDigit(digits[last], 16) catch return error.SyntaxError;
-    const width = (last - first) * 4 + (8 - @clz(lead)) - @ctz(tail);
-    return width <= std.math.floatFractionalBits(T) + 1;
-}
 
 test space {
     try std.testing.expectEqual(@as(usize, 8), space(" \t\x0b\x0c\r\n\xc2\xa0", 0));

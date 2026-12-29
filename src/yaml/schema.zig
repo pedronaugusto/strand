@@ -5,6 +5,7 @@
 //! boolean where a type asks for one (`asked`).
 const std = @import("std");
 const core = @import("../core.zig");
+const radix = @import("../core/radix.zig");
 const json = @import("../json/number.zig");
 
 pub const Kind = enum { null, boolean, integer, float, string };
@@ -47,8 +48,8 @@ fn eqlAny(text: []const u8, comptime spellings: []const []const u8) bool {
 pub fn number(text: []const u8) ?Kind {
     if (text.len == 0) return null;
     if (text.len > 2 and text[0] == '0' and (text[1] == 'x' or text[1] == 'o')) {
-        const radix: u8 = if (text[1] == 'x') 16 else 8;
-        for (text[2..]) |b| _ = std.fmt.charToDigit(b, radix) catch return null;
+        const base: u8 = if (text[1] == 'x') 16 else 8;
+        for (text[2..]) |b| _ = std.fmt.charToDigit(b, base) catch return null;
         return .integer;
     }
     const body = if (text[0] == '-' or text[0] == '+') text[1..] else text;
@@ -93,33 +94,43 @@ pub fn integer(comptime T: type, spelling: []const u8) ?T {
     return std.fmt.parseInt(T, spelling, 10) catch null;
 }
 
+/// A `0x` or `0o` spelling, which `number` has checked, as the nearest `T`,
+/// infinite past its range; null where the spelling is another's.
+fn power(comptime T: type, spelling: []const u8) error{SyntaxError}!?radix.Rounded(T) {
+    if (spelling.len <= 2 or spelling[0] != '0') return null;
+    return switch (spelling[1]) {
+        'x' => try radix.float(T, spelling[2..], 4, 0),
+        'o' => try radix.float(T, spelling[2..], 3, 0),
+        else => null,
+    };
+}
+
 /// A number's spelling as the nearest `f64`, null past its range.
 pub fn float(spelling: []const u8) ?f64 {
     const negative = spelling[0] == '-';
     const body = if (negative or spelling[0] == '+') spelling[1..] else spelling;
     if (body.len == 4 and body[0] == '.' and std.ascii.toLower(body[1]) == 'i') return if (negative) -std.math.inf(f64) else std.math.inf(f64);
     if (body.len == 4 and body[0] == '.' and std.ascii.toLower(body[1]) == 'n') return std.math.nan(f64);
+    if (power(f64, spelling) catch return null) |nearest| return if (std.math.isFinite(nearest.value)) nearest.value else null;
     if (integer(u128, spelling)) |n| return @floatFromInt(n);
     const v = std.fmt.parseFloat(f64, body) catch return null;
     if (!std.math.isFinite(v)) return null;
     return if (negative) -v else v;
 }
 
-/// A number's spelling as a `T`: a float's rounded once from its decimal
-/// digits, an integer's exact or refused when `exact` asks.
+/// A number's spelling as a `T`, rounded once from its digits, whatever their
+/// base and however many. Where `exact` asks, one `T` does not hold is refused.
 pub fn parseFloat(comptime T: type, spelling: []const u8, exact: bool, c: *core.Context) core.DecodeError!T {
     try c.chargeWork(spelling.len);
-    const kind = number(spelling) orelse return error.SyntaxError;
+    if (number(spelling) == null) return error.SyntaxError;
     const negative = spelling[0] == '-';
     const body = if (negative or spelling[0] == '+') spelling[1..] else spelling;
     if (body.len == 4 and body[0] == '.' and std.ascii.toLower(body[1]) == 'i') return if (negative) -std.math.inf(T) else std.math.inf(T);
     if (body.len == 4 and body[0] == '.' and std.ascii.toLower(body[1]) == 'n') return std.math.nan(T);
-    if (kind == .integer and spelling.len > 2 and spelling[0] == '0' and (spelling[1] == 'x' or spelling[1] == 'o')) {
-        const value = integer(u128, spelling) orelse return error.NumberOutOfRange;
-        const result: T = @floatFromInt(value);
-        if (!std.math.isFinite(result)) return error.NumberOutOfRange;
-        if (exact and (result >= 0x1p128 or @as(u128, @intFromFloat(result)) != value)) return error.InexactNumber;
-        return result;
+    if (try power(T, spelling)) |nearest| {
+        if (!std.math.isFinite(nearest.value)) return error.NumberOutOfRange;
+        if (exact and !nearest.exact) return error.InexactNumber;
+        return nearest.value;
     }
     // A decimal spelling, signed by `-` alone, is what JSON's kernel reads.
     return json.floating(T, if (spelling[0] == '+') spelling[1..] else spelling, exact, c);
@@ -157,4 +168,23 @@ test "a spelling as an integer and as a float" {
     try std.testing.expect(std.math.isNegativeInf(try parseFloat(f64, "-.inf", false, &c)));
     try std.testing.expect(std.math.isNan(try parseFloat(f32, ".NaN", false, &c)));
     try std.testing.expectError(error.InexactNumber, parseFloat(f32, "16777217", true, &c));
+}
+
+test "hexadecimal and octal digits past any integer are the nearest float" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: core.Context = .init(arena.allocator(), .{}, .borrowed);
+    const zeros: [256]u8 = @splat('0');
+    // One bit above halfway between 2^128 and the f64 after it, and halfway.
+    const above = "0x1" ++ zeros[0..13] ++ "8" ++ zeros[0..17] ++ "1";
+    const halfway = "0x1" ++ zeros[0..13] ++ "8" ++ zeros[0..18];
+    try std.testing.expectEqual(0x1.0000000000001p128, try parseFloat(f64, above, false, &c));
+    try std.testing.expectEqual(0x1p128, try parseFloat(f64, halfway, false, &c));
+    try std.testing.expectError(error.InexactNumber, parseFloat(f64, halfway, true, &c));
+    try std.testing.expectEqual(0x1p129, try parseFloat(f64, "0x2" ++ zeros[0..32], true, &c));
+    try std.testing.expectEqual(0x1p129, try parseFloat(f64, "0o1" ++ zeros[0..43], true, &c));
+    try std.testing.expectError(error.NumberOutOfRange, parseFloat(f32, "0x1" ++ zeros[0..32], false, &c));
+    try std.testing.expectEqual(0x1.0000000000001p128, float(above).?);
+    try std.testing.expectEqual(0x1p129, float("0o1" ++ zeros[0..43]).?);
+    try std.testing.expectEqual(@as(?f64, null), float("0x1" ++ zeros));
 }

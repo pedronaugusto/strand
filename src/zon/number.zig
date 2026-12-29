@@ -6,6 +6,8 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
+const radix = @import("../core/radix.zig");
+const json = @import("../json/number.zig");
 const literal = std.zig.number_literal;
 
 /// Whether `body`, which begins with a digit, is a number literal Zig reads,
@@ -118,7 +120,7 @@ fn integralDecimal(comptime W: type, body: []const u8) core.DecodeError!W {
     while (factors > 0) : (factors -= 1) value = (aegis.int.Checked(W).init(value).mul(10) catch return error.NumberOutOfRange).raw();
     return value;
 }
-/// A literal's exponent, its `e` first; none is zero.
+/// A literal's exponent, its `e` or `p` first; none is zero.
 fn exponentOf(spelled: []const u8) i64 {
     if (spelled.len == 0) return 0;
     const signed_at_one = spelled[1] == '+' or spelled[1] == '-'; // an exponent has a digit, so a byte after its `e`
@@ -131,36 +133,86 @@ fn exponentOf(spelled: []const u8) i64 {
     return if (spelled[1] == '-') -magnitude else magnitude;
 }
 
+/// A hexadecimal literal with a point or an exponent, if its value is whole:
+/// digits and a power of two, never a rounded float.
 fn integralHex(comptime W: type, body: []const u8) core.DecodeError!W {
-    const value = std.fmt.parseFloat(f128, body) catch return error.SyntaxError;
-    if (!std.math.isFinite(value) or value != @floor(value)) return error.InexactNumber;
-    if (value >= std.math.ldexp(@as(f128, 1), @typeInfo(W).int.bits)) return error.NumberOutOfRange;
-    return @intFromFloat(value);
+    const end = std.mem.findAny(u8, body, "pP") orelse body.len;
+    var count: i64 = 0;
+    var fraction: i64 = 0;
+    var in_fraction = false;
+    for (body[2..end]) |byte| switch (byte) {
+        '_' => {},
+        '.' => in_fraction = true,
+        else => {
+            count += 1;
+            if (in_fraction) fraction += 1;
+        },
+    };
+    if (count == 0) return error.SyntaxError;
+    // The power of two the last digit counts, and then the one each does.
+    const scale = exponentOf(body[end..]) - 4 * fraction;
+    var power = scale + 4 * count;
+    var value: W = 0;
+    for (body[2..end]) |byte| {
+        if (byte == '_' or byte == '.') continue;
+        const digit = std.fmt.charToDigit(byte, 16) catch return error.SyntaxError;
+        power -= 4;
+        // The bits of this digit that are a fraction: zeros in a whole number.
+        const below: u3 = @intCast(std.math.clamp(-power, 0, 4)); // safe: clamped to the four bits of a digit.
+        const under = @as(u8, 1) << below;
+        if (digit % under != 0) return error.InexactNumber;
+        value = (aegis.int.Checked(W).init(value).mul(16 / under) catch return error.NumberOutOfRange).raw();
+        value = (aegis.int.Checked(W).init(value).add(digit / under) catch return error.NumberOutOfRange).raw();
+    }
+    if (value == 0) return 0;
+    if (scale <= 0) return value;
+    if (scale > @clz(value)) return error.NumberOutOfRange;
+    return value << @intCast(scale); // safe: no more than the zeros above a value that is not zero.
 }
 
 /// A float from a literal, correctly rounded to `T` once. An integer literal is
-/// a float, as in std. `exact` refuses a value `T` cannot hold; it is decided
-/// in `f128`, so a decimal with more digits than `f128` keeps is refused.
+/// a float, as in std. `exact` refuses a value `T` cannot hold, however many
+/// digits it has.
 pub fn floating(comptime T: type, spelling: []const u8, exact: bool, c: *core.Context) core.DecodeError!T {
-    try c.chargeWork(spelling.len);
     const negative = spelling.len != 0 and spelling[0] == '-';
     const body = if (negative) spelling[1..] else spelling;
     if (body.len == 0 or !std.ascii.isDigit(body[0])) return error.SyntaxError;
-    const kind = literal.parseNumberLiteral(body);
-    if (negative and kind == .int and kind.int == 0) return error.SyntaxError;
+    const nearest: radix.Rounded(T) = switch (literal.parseNumberLiteral(body)) {
+        .failure => return error.SyntaxError,
+        .int => |small| whole: {
+            if (negative and small == 0) return error.SyntaxError;
+            const value: T = @floatFromInt(small);
+            break :whole .{ .value = value, .exact = @as(f128, value) == @as(f128, @floatFromInt(small)) };
+        },
+        .big_int => |base| switch (base) {
+            .decimal => return decimal(T, body, negative, exact, c),
+            .binary => try radix.float(T, body[2..], 1, 0),
+            .octal => try radix.float(T, body[2..], 3, 0),
+            .hex => try radix.float(T, body[2..], 4, 0),
+        },
+        .float => |base| switch (base) {
+            .decimal => return decimal(T, body, negative, exact, c),
+            .hex => hex: {
+                const end = std.mem.findAny(u8, body, "pP") orelse body.len;
+                break :hex try radix.float(T, body[2..end], 4, exponentOf(body[end..]));
+            },
+        },
+    };
+    try c.chargeWork(spelling.len);
+    if (!std.math.isFinite(nearest.value)) return error.NumberOutOfRange;
+    if (exact and !nearest.exact) return error.InexactNumber;
+    return if (negative) -nearest.value else nearest.value;
+}
+
+/// A decimal literal as a float: its digits are JSON's, once its `_`s are out.
+fn decimal(comptime T: type, body: []const u8, negative: bool, exact: bool, c: *core.Context) core.DecodeError!T {
     // std's float reader overflows on some literals with an underscore (`0.0_05e94`) and
     // misreads others (`1.0_05e94` as 1.00e94), so it is given the digits alone.
     var buffer: [1024]u8 = undefined;
     var room: std.heap.BufferFirstAllocator = .init(&buffer, c.allocator());
-    const plain = if (kind == .float or (kind == .big_int and kind.big_int == .decimal)) try withoutUnderscores(room.allocator(), body, c) else body;
+    const plain = try withoutUnderscores(room.allocator(), body, c);
     defer if (plain.ptr != body.ptr) room.allocator().free(plain);
-    const value: T = switch (kind) {
-        .failure => return error.SyntaxError,
-        .float => std.fmt.parseFloat(T, plain) catch return error.SyntaxError,
-        .int, .big_int => try wholeAsFloat(T, kind, plain),
-    };
-    if (!std.math.isFinite(value)) return error.NumberOutOfRange;
-    if (exact and !try isExact(T, value, kind, plain)) return error.InexactNumber;
+    const value = try json.floating(T, plain, exact, c);
     return if (negative) -value else value;
 }
 
@@ -175,48 +227,4 @@ fn withoutUnderscores(allocator: std.mem.Allocator, body: []const u8, c: *const 
         at += 1;
     };
     return out;
-}
-
-/// A whole number's literal as the nearest `T`, rounded once; a decimal one
-/// past 64 bits without its underscores.
-fn wholeAsFloat(comptime T: type, kind: literal.Result, body: []const u8) core.DecodeError!T {
-    return switch (kind) {
-        .int => |small| @floatFromInt(small),
-        .big_int => |base| switch (base) {
-            .decimal => std.fmt.parseFloat(T, body) catch error.SyntaxError,
-            .binary => bitsAsFloat(T, body[2..], 1),
-            .octal => bitsAsFloat(T, body[2..], 3),
-            .hex => bitsAsFloat(T, body[2..], 4),
-        },
-        else => unreachable,
-    };
-}
-
-/// Digits of `width` bits each. The first 120 bits or more are kept, past what
-/// any float holds, and the lowest of them says whether any after them was
-/// set: what a rounding looks at, however long the number is.
-fn bitsAsFloat(comptime T: type, spelled: []const u8, comptime width: u3) core.DecodeError!T {
-    var kept: u128 = 0;
-    var dropped: i32 = 0;
-    for (spelled) |byte| {
-        if (byte == '_') continue;
-        const digit = std.fmt.charToDigit(byte, 1 << @as(u8, width)) catch return error.SyntaxError;
-        if (kept >> 120 == 0) {
-            kept = (kept << width) | digit;
-        } else {
-            if (digit != 0) kept |= 1;
-            dropped +|= width;
-        }
-    }
-    return std.math.ldexp(@as(T, @floatFromInt(kept)), dropped);
-}
-
-fn isExact(comptime T: type, value: T, kind: literal.Result, body: []const u8) core.DecodeError!bool {
-    const reference: f128 = switch (kind) {
-        .float => std.fmt.parseFloat(f128, body) catch return error.SyntaxError,
-        .int => |small| @floatFromInt(small),
-        .big_int => @as(f128, try wholeAsFloat(f128, kind, body)),
-        .failure => unreachable,
-    };
-    return @as(f128, value) == reference;
 }

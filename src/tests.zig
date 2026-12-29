@@ -36,6 +36,7 @@ test {
         _ = @import("core/edit.zig");
         _ = @import("core/key_index.zig");
         _ = @import("core/keys.zig");
+        _ = @import("core/radix.zig");
     }
     // JSON and its dialects, and JSON-RPC's messages.
     if (comptime holds("json")) {

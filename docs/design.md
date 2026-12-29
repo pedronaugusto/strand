@@ -266,7 +266,8 @@ terminator after the backslash continues the string and stands for nothing. A nu
 grammar adds a sign of either kind, hexadecimal digits, a bare point, `Infinity` and
 `NaN`; it stays a lexeme, and the dialect's own `parseInteger` and `parseFloat` read the
 new spellings exactly (hexadecimal into an integer by checked arithmetic, into a float to
-the nearest, held to `exact` by its significant bits) and hand the rest to JSON's kernels.
+the nearest of any length by `core/radix.zig`, which ZON and YAML read theirs with, and
+held to `exact` by its bits) and hand the rest to JSON's kernels.
 White space adds the vertical tab, the form feed, U+00A0, U+FEFF, U+2028, U+2029 and the
 space separators, spelled out as their UTF-8 and held to xenoglyph's `Zs` by a test over
 every code point; a line comment ends at any ECMAScript line terminator. What JSON5's
@@ -739,8 +740,8 @@ tuple of numbers is not one and a string with bytes that are not UTF-8 needs
 `.as = .bytes` (or `.as = .text_or_bytes`: a string when UTF-8, else the tuple of its byte
 values, read in either form); a `union` without a tag type, nested optionals and names (`NamedUnit`, `Newtype`,
 `NamedTuple`) have no representation and are refused when the type is compiled. A
-float is rounded to its width once, from its decimal digits, where `std.zon` rounds to
-`f128` first. What strand accepts and `std.zon` does not: integers of any width, and
+float is rounded to its width once, from its digits in whatever base, where `std.zon`
+rounds to `f128` first. What strand accepts and `std.zon` does not: integers of any width, and
 a document of any size, within the limits.
 
 ## URL-encoded forms

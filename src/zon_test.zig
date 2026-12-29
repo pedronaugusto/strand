@@ -638,6 +638,58 @@ test "a whole number of any length is rounded to a float once" {
     try testing.expectError(error.InexactNumber, zon.parse(Exact, gpa, ".{ .x = 1267650600228229401496703205377 }", .{}));
 }
 
+test "a hexadecimal literal of any length is the nearest float, and an integer where it is whole" {
+    const gpa = testing.allocator;
+    const zeros = "0000000000000000000000000000000000000000";
+    inline for (.{
+        // Halfway, and a bit past it, in a fraction and in a whole part.
+        .{ f64, "0x1." ++ zeros[0..13] ++ "8", 1 },
+        .{ f64, "0x1." ++ zeros[0..13] ++ "8" ++ zeros ++ "1", 0x1.0000000000001p0 },
+        .{ f64, "0x1.fffffffffffff8p0", 2 },
+        .{ f64, "0x1" ++ zeros[0..13] ++ "8." ++ zeros ++ "1p-56", 0x1.0000000000001p0 },
+        .{ f64, "-0x0." ++ zeros ++ "18p164", -0x1.8p0 },
+        .{ f32, "0x1.0000_0100_0000_0000_0001p0", 0x1.000002p0 },
+        // The least of an f64, and half of it.
+        .{ f64, "0x1p-1074", 0x1p-1074 },
+        .{ f64, "0x1p-1075", 0 },
+        .{ f64, "0x1." ++ zeros ++ "1p-1075", 0x1p-1074 },
+    }) |case| {
+        var parsed = try zon.parse(case[0], gpa, case[1], .{});
+        defer parsed.deinit();
+        try testing.expectEqual(@as(case[0], case[2]), parsed.value);
+    }
+    try testing.expectError(error.NumberOutOfRange, zon.parse(f64, gpa, "0x1.fffffffffffff8p1023", .{}));
+    try testing.expectError(error.NumberOutOfRange, zon.parse(f64, gpa, "0x1p99999999999999999999", .{}));
+    // Exact, past what an f128 keeps too.
+    const Exact = struct {
+        x: f64,
+        pub const strand = .{ .fields = .{ .x = .{ .exact = true } } };
+    };
+    var exact = try zon.parse(Exact, gpa, ".{ .x = 0x1.8" ++ zeros ++ "p4 }", .{});
+    defer exact.deinit();
+    try testing.expectEqual(@as(f64, 24), exact.value.x);
+    try testing.expectError(error.InexactNumber, zon.parse(Exact, gpa, ".{ .x = 0x1.8" ++ zeros ++ "1p4 }", .{}));
+    try testing.expectError(error.InexactNumber, zon.parse(Exact, gpa, ".{ .x = 1.5" ++ zeros ++ "1 }", .{}));
+
+    // A whole value as an integer, of every bit it has.
+    inline for (.{
+        .{ u8, "0x1.8p1", 3 },
+        .{ u8, "0xF.Fp4", 255 },
+        .{ u8, "0x3.8p1", 7 },
+        .{ u8, "0xFF" ++ zeros ++ "p-160", 255 },
+        .{ u8, "0x0p99999999999999999999", 0 },
+        .{ i8, "-0x8p4", -128 },
+        .{ u128, "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.Fp4", std.math.maxInt(u128) },
+        .{ u256, "0x123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF.0p0", 0x123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF },
+    }) |case| {
+        var parsed = try zon.parse(case[0], gpa, case[1], .{});
+        defer parsed.deinit();
+        try testing.expectEqual(@as(case[0], case[2]), parsed.value);
+    }
+    for ([_][]const u8{ "0x1.8", "0x1p-1", "0x3.4p1", "0x1.08p4" }) |input| try testing.expectError(error.InexactNumber, zon.parse(u8, gpa, input, .{}));
+    for ([_][]const u8{ "0x1p8", "0xFF.8p1", "0x1p99999999999999999999", "-0x1p0" }) |input| try testing.expectError(error.NumberOutOfRange, zon.parse(u8, gpa, input, .{}));
+}
+
 test "ZON takes the shared policy: names, aliases, defaults, unknown fields, bytes, scalars" {
     const Config = struct {
         id: u32,

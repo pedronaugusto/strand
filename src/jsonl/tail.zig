@@ -128,7 +128,8 @@ const shared = struct {
     /// reader its place: the offending line has been passed over whole
     /// and `prev` can be called again for the one before it. The rest are
     /// about the file or the allocator, and the next `prev` goes on from
-    /// where such a failure stopped, with what was read of the line.
+    /// where such a failure stopped, with what was read of the line: one
+    /// there was no memory to parse is what it returns.
     ///
     /// | Error | Meaning |
     /// |---|---|
@@ -337,6 +338,9 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         /// Private: Set once the file's own last byte has been looked at,
         /// which is where a final newline is dropped.
         trimmed: bool = false,
+        /// Private: A line read whole there was no memory to parse, which the
+        /// next call reads. Nothing is read over it until then.
+        unparsed: ?strand.RawLine = null,
         /// Private: What parsing the current line allocated, reset per line.
         arena: std.heap.ArenaAllocator,
 
@@ -402,9 +406,16 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
             while (true) {
                 const raw = (try self.prevRaw()) orelse return null;
                 _ = self.arena.reset(.retain_capacity);
-                const value = (try self.parseRaw(self.arena.allocator(), raw)) orelse continue;
+                const value = (self.parseRaw(self.arena.allocator(), raw) catch |err| return self.unread(raw, err)) orelse continue;
                 return .{ .value = value, .line = raw.line, .number = raw.number, .offset = raw.offset };
             }
+        }
+
+        /// What a call ends with that has not read `raw`: where that is for
+        /// want of memory, the next call reads it.
+        fn unread(self: *Self, raw: strand.RawLine, err: NextError) NextError {
+            if (err == error.OutOfMemory) self.unparsed = raw;
+            return err;
         }
 
         /// The value on `raw`, allocated on `arena`, or `null` for a line
@@ -433,6 +444,10 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         pub fn prevRaw(self: *Self) NextError!?strand.RawLine {
             aegis.assert.invariant(self.buf.start <= self.buf.end and self.buf.end <= self.buf.bytes.len, "the window is inside the buffer");
             defer aegis.assert.invariant(self.buf.start <= self.buf.end and self.buf.end <= self.buf.bytes.len, "the window is inside the buffer");
+            if (self.unparsed) |raw| {
+                self.unparsed = null;
+                return raw;
+            }
             while (true) {
                 var raw = if (self.options.record_separator)
                     (self.prevSeparated() catch |err| switch (err) {
@@ -489,7 +504,8 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
         ///
         /// Ownership: the lines' bytes are copied into the owner and parsed
         /// there, so nothing in the result borrows the reader; `deinit`
-        /// releases all of it, and a failure releases the partial batch.
+        /// releases all of it, and a failure releases the partial batch: the
+        /// next call goes on where that one stopped, as after `prev`.
         /// Fewer than `n` values means the file ran out; under
         /// `on_malformed = .skip` a skipped line is not one of the `n`.
         ///
@@ -507,18 +523,25 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
             defer values.deinit(gpa);
             try values.ensureTotalCapacity(gpa, @min(n, 1024));
             while (values.items.len < n) {
-                var raw = (try self.prevRaw()) orelse break;
-                if (self.options.on_malformed == .skip) {
-                    _ = self.arena.reset(.retain_capacity);
-                    if (try self.parseRaw(self.arena.allocator(), raw) == null) continue;
-                }
-                raw.line = try arena.allocator().dupe(u8, raw.line);
-                const value = (try self.parseRaw(arena.allocator(), raw)) orelse continue;
-                try values.append(gpa, value);
+                const raw = (try self.prevRaw()) orelse break;
+                const value = (self.parseKept(arena.allocator(), raw) catch |err| return self.unread(raw, err)) orelse continue;
+                values.append(gpa, value) catch |err| return self.unread(raw, err);
             }
             std.mem.reverse(T, values.items);
             const owned = try arena.allocator().dupe(T, values.items);
             return core.adopt([]T, gpa, &arena.inner, owned);
+        }
+        /// The value on `raw`, with the line it borrows from copied into
+        /// `arena`, or `null` for a line passed over, of which `arena` then
+        /// holds nothing.
+        fn parseKept(self: *Self, arena: Allocator, raw: strand.RawLine) NextError!?T {
+            if (self.options.on_malformed == .skip) {
+                _ = self.arena.reset(.retain_capacity);
+                if (try self.parseRaw(self.arena.allocator(), raw) == null) return null;
+            }
+            var kept = raw;
+            kept.line = try arena.dupe(u8, raw.line);
+            return self.parseRaw(arena, kept);
         }
 
         /// Frames a separated line while scanning back to its beginning.

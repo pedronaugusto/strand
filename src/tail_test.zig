@@ -678,3 +678,68 @@ test "a block read that failed is taken up where it stopped" {
         try testing.expect(n > case.input.len / 4);
     }
 }
+
+test "a line there was no memory to read or to parse is what the next backward read returns" {
+    // Escaped, so that each value takes memory of its own, and more each line.
+    const long: [5000]u8 = @splat('c');
+    const kinds = [_][]const u8{ "a", "bb" ++ @as([700]u8, @splat('b')), "c" ++ long };
+    for ([_]bool{ false, true }) |separated| {
+        var written: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer written.deinit();
+        for (0..kinds.len) |i| {
+            const kind = kinds[kinds.len - 1 - i];
+            if (separated) try written.writer.writeByte(line_mod.separator);
+            try written.writer.print("{{\"kind\":\"\\u{x:0>4}{s}\"}}\n", .{ kind[0], kind[1..] });
+        }
+        var fixture = try Fixture.init(written.written(), 64);
+        defer fixture.deinit();
+        const options: Tail(Event).Options = .{ .record_separator = separated, .block_bytes = .fromRaw(256) };
+
+        var stopped: usize = 0;
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+            var source = fixture.file.reader(testing.io, &.{});
+            var tail: Tail(Event) = try .init(failing.allocator(), &source, options);
+            defer tail.deinit();
+            var refused = false;
+            for (kinds, 1..) |kind, number| {
+                const line = (tail.prev() catch |err| again: {
+                    try testing.expectEqual(error.OutOfMemory, err);
+                    refused = true;
+                    if (tail.unparsed != null) stopped += 1;
+                    failing.fail_index = std.math.maxInt(usize);
+                    break :again try tail.prev();
+                }).?;
+                try testing.expectEqualStrings(kind, line.value.kind);
+                try testing.expectEqual(@as(u64, number), line.number);
+                try testing.expectEqual(tail.offset, line.offset);
+            }
+            try testing.expect(try tail.prev() == null);
+            if (!refused) break;
+        }
+        try testing.expect(stopped > 0);
+
+        // A batch there is no memory for is given up, and not the line it
+        // stopped at.
+        at = 0;
+        while (true) : (at += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+            var source = fixture.file.reader(testing.io, &.{});
+            var tail: Tail(Event) = try .init(testing.allocator, &source, options);
+            defer tail.deinit();
+            if (tail.last(failing.allocator(), kinds.len)) |batch| {
+                var owned = batch;
+                defer owned.deinit();
+                try testing.expectEqual(kinds.len, owned.value.len);
+                break;
+            } else |err| try testing.expectEqual(error.OutOfMemory, err);
+            const reached = tail.number;
+            if (try tail.prev()) |line| {
+                try testing.expectEqual(@max(reached, 1), line.number);
+                try testing.expectEqualStrings(kinds[@intCast(line.number - 1)], line.value.kind);
+            } else try testing.expectEqual(@as(u64, kinds.len), reached);
+        }
+        try testing.expect(at > 0);
+    }
+}

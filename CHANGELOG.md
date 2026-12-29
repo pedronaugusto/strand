@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - What `as` takes, `Representation`, has three more values, `base64`, `base64url` and `hex`: a `switch` over it names them.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`.
+- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`.
 
 ### Added
 
@@ -41,7 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- After `error.OutOfMemory` no part of a line is lost: `csv.Reader.next` goes on with the row or the header there was no memory to read, over however many lines it is, `jsonl.Reader(T).next` with the record, a pretty one included, and `jsonl.LineReader.next` with the line. `jsonl.LineReader.join` with the same arguments goes on with the join; `next` in its place returns the line that was to be joined.
+- After `error.OutOfMemory` no part of a line is lost: `csv.Reader.next` goes on with the row or the header there was no memory to read, over however many lines it is, `jsonl.Reader(T).next` with the record, a pretty one included, and `jsonl.LineReader.next` with the line. `jsonl.Tail(T).prev`, `prevRaw` and `last` go on with the line there was no memory to read or to parse. `jsonl.LineReader.join` with the same arguments goes on with the join; `next` in its place returns the line that was to be joined.
 - `yaml.Edit.set` with an empty pointer: a mapping or a sequence put in place of a root that is indented starts every line at the root's column, so it reads back as the value given.
 - `jsonl.Tail` with `record_separator` leaves a byte-order mark at the start of the file out of the line it is on, as `jsonl.Reader` does: `skipped` does not count it as a torn record and `fault` does not name its line.
 - A read that fails before a byte-order mark is read whole leaves the mark for the next call of `jsonl.LineReader.next`, `jsonl.Reader(T).next`, `jsonl.Follower(T).next` and `csv.Reader(T).next`: it is no part of the first line.

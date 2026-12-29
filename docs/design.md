@@ -363,7 +363,7 @@ them. A pretty record is parsed where it lies in the input's buffer when it can 
 otherwise its lines are joined as far as a scan follows its value, then parsed
 once. A `LineReader` with no memory to grow keeps what it has taken of the line, and what it
 was doing with it, so the next call goes on in the middle of it; a joined record is kept by who joins it,
-since only that knows where the record ends. `Tail` parses the same way backwards, and `Tail.last` copies the lines into
+since only that knows where the record ends. `Tail` parses the same way backwards, keeping its place at a line there was no memory to parse, and `Tail.last` copies the lines into
 one owner and parses them there. `keep` on every reader is `core.clone`: checked,
 bounded and owned.
 

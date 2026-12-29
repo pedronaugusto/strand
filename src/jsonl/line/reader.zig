@@ -96,8 +96,12 @@ pub const LineReader = struct {
     /// for.
     cleared: bool = false,
     /// Private: Whether the stream has been looked at for a byte-order mark,
-    /// which happens once and before anything else is read.
+    /// which is settled once and before anything else is read.
     bom_checked: bool = false,
+    /// Private: How many bytes of a byte-order mark are taken from `input`
+    /// while it is not settled whether there is a whole one. They are kept
+    /// here where a read fails between them, for the next call to go on with.
+    marked: u2 = 0,
     /// Private: Bytes taken from `input` so far, terminators and a
     /// byte-order mark included. `offset` is a snapshot of this.
     consumed: u64 = 0,
@@ -337,6 +341,7 @@ pub const LineReader = struct {
         // begins anywhere else must not eat three bytes of a line looking for
         // one, and a reader put back at the start must look again.
         self.bom_checked = start.offset != 0;
+        self.marked = 0;
     }
 
     /// The value of `options.oversized_member` on the line `next` or `join`
@@ -800,7 +805,7 @@ pub const LineReader = struct {
     /// only the record itself is held to `max_line_bytes`. A record that is
     /// already whole in `input`'s buffer is handed back as a slice of it.
     fn readSeparatedPhysical(self: *LineReader) NextError!SeparatedPhysical {
-        var prefix: BomPrefix = .{};
+        var prefix: []const u8 = "";
         self.borrowed = false;
         self.cleared = false;
         var line: SeparatedLine = undefined;
@@ -808,19 +813,16 @@ pub const LineReader = struct {
             line = self.begun.separated;
             self.begun = .none;
         } else {
-            const before_bom = self.consumed;
-            if (!self.bom_checked) {
-                self.bom_checked = true;
-                if (self.options.skip_bom) prefix = try self.skipBom();
-            }
-            self.record_offset = if (prefix.len == 0) self.consumed else before_bom;
+            self.record_offset = self.consumed - self.marked;
             self.record_number = self.number;
+            if (!self.bom_checked) prefix = try self.skipBom();
+            if (prefix.len == 0) self.record_offset = self.consumed;
             line = .init(self.options.oversized_member);
         }
         // A record of exactly the bound may still carry the `\r` half of
         // its terminator.
         const room = limit.withOne(self.options.max_line_bytes);
-        var pending = prefix.slice();
+        var pending = prefix;
         while (true) {
             const from_prefix = pending.len != 0;
             const contents = if (from_prefix) pending else self.input.buffered();
@@ -1034,16 +1036,15 @@ pub const LineReader = struct {
     /// line begins at `prior` in the line buffer, and what is behind that
     /// already is its front, which an `OutOfMemory` stopped the reader after.
     fn readStreamed(self: *LineReader, prior: usize) NextError!?[]const u8 {
-        var prefix: BomPrefix = .{};
+        var prefix: []const u8 = "";
         if (self.line_buf.writer.end == 0) {
-            self.record_offset = self.consumed;
+            self.record_offset = self.consumed - self.marked;
             self.record_number = self.number;
         }
         if (!self.bom_checked) {
-            self.bom_checked = true;
-            if (self.options.skip_bom) prefix = try self.skipBom();
+            prefix = try self.skipBom();
             if (prefix.len != 0)
-                self.line_buf.writer.writeAll(prefix.slice()) catch aegis.assert.never("`skipBom` made room for it");
+                self.line_buf.writer.writeAll(prefix) catch aegis.assert.never("`skipBom` made room for it");
         }
 
         const before = prior + prefix.len;
@@ -1217,17 +1218,6 @@ pub const LineReader = struct {
         return record;
     }
 
-    /// The front of a byte-order mark that turned out not to be one: bytes
-    /// already taken from `input`, which begin the first line.
-    const BomPrefix = struct {
-        bytes: [bom.len]u8 = undefined,
-        len: usize = 0,
-
-        fn slice(self: *const BomPrefix) []const u8 {
-            return self.bytes[0..self.len];
-        }
-    };
-
     /// Consumes a UTF-8 byte-order mark if the stream opens with one. Where
     /// `input`'s buffer or the stream is shorter than a mark, it is looked at
     /// a byte at a time, and only a byte of a mark is taken: what is returned
@@ -1238,41 +1228,45 @@ pub const LineReader = struct {
     /// A stream with no byte on it yet has nothing to decide against, so
     /// the question is left open and asked again at the next read: a file
     /// that is empty when it is first read and is then written to, mark
-    /// first, is read without the mark.
-    fn skipBom(self: *LineReader) NextError!BomPrefix {
-        if (self.input.buffer.len >= bom.len) {
+    /// first, is read without the mark. It is left open by a read that fails
+    /// too, and what was taken of a mark by then is kept in `marked`.
+    fn skipBom(self: *LineReader) NextError![]const u8 {
+        if (!self.options.skip_bom) {
+            self.bom_checked = true;
+            return "";
+        }
+        if (self.marked == 0 and self.input.buffer.len >= bom.len) {
             if (self.input.peek(bom.len)) |head| {
-                if (!std.mem.eql(u8, head, bom)) return .{};
+                self.bom_checked = true;
+                if (!std.mem.eql(u8, head, bom)) return "";
                 self.input.toss(bom.len);
                 self.consumed += bom.len;
-                return .{};
+                return "";
             } else |err| switch (err) {
                 error.EndOfStream => {},
                 error.ReadFailed => return error.ReadFailed,
             }
         }
 
-        var prefix: BomPrefix = .{};
-        while (prefix.len < bom.len) {
+        const prefix: []const u8 = while (self.marked < bom.len) {
+            const front = bom[0..self.marked];
             const byte = self.input.peekByte() catch |err| switch (err) {
                 error.EndOfStream => {
-                    if (prefix.len == 0) self.bom_checked = false;
-                    return prefix;
+                    if (front.len == 0) return "";
+                    break front;
                 },
                 error.ReadFailed => return error.ReadFailed,
             };
-            if (byte != bom[prefix.len]) return prefix;
-            if (prefix.len == 0) self.line_buf.ensureUnusedCapacity(bom.len) catch {
-                // None of it is taken: the mark is looked for again.
-                self.bom_checked = false;
-                return error.OutOfMemory;
-            };
+            if (byte != bom[front.len]) break front;
+            // None of it is taken where there is no memory: the mark is
+            // looked for again.
+            if (front.len == 0) self.line_buf.ensureUnusedCapacity(bom.len) catch return error.OutOfMemory;
             self.input.toss(1);
             self.consumed += 1;
-            prefix.bytes[prefix.len] = byte;
-            prefix.len += 1;
-        }
-        prefix.len = 0;
+            self.marked += 1;
+        } else "";
+        self.bom_checked = true;
+        self.marked = 0;
         return prefix;
     }
 

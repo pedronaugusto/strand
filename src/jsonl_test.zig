@@ -3766,3 +3766,54 @@ test "a pretty record there was no memory to join is read whole by the next call
     }
     try testing.expect(stopped > 0);
 }
+
+test "a read that fails while a byte-order mark is looked for leaves the mark for the next call" {
+    const mark = "\xef\xbb\xbf";
+    for ([_]bool{ false, true }) |separated| {
+        const input: []const u8 = if (separated) mark ++ "\x1e{\"kind\":\"a\"}\n" else mark ++ "{\"kind\":\"a\"}\n";
+        // How many reads there are up to the first past the mark, by the buffer.
+        for ([_]struct { buffer: usize, reads: u32 }{
+            .{ .buffer = 1, .reads = 4 },
+            .{ .buffer = 2, .reads = 2 },
+            .{ .buffer = 4, .reads = 1 },
+            .{ .buffer = 64, .reads = 1 },
+        }) |case| {
+            var n: u32 = 1;
+            while (n <= case.reads) : (n += 1) {
+                var fixture = try fixtures.Fixture.init(input, case.buffer);
+                defer fixture.deinit();
+                const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{
+                    .at = .{ .nth = .{ .call = .fileReadPositional, .n = n } },
+                    .fault = .{ .fail = error.InputOutput },
+                }} });
+                defer fio.deinit();
+                var source = fixture.file.reader(fio.io(), fixture.buffer);
+                var reader: jsonl.Reader(Event) = .init(testing.allocator, &source.interface, .{ .record_separator = separated });
+                defer reader.deinit();
+                try testing.expectError(error.ReadFailed, reader.next());
+                const line = (try reader.next()).?;
+                try testing.expectEqualStrings("a", line.value.kind);
+                try testing.expectEqual(@as(u64, 1), line.number);
+                try testing.expectEqual(@as(u64, mark.len), line.offset);
+                try testing.expectEqual(@as(u64, 0), reader.lines.skipped);
+                try testing.expect(try reader.next() == null);
+            }
+        }
+    }
+    // The front of a mark that is not one begins the line, taken before the
+    // read that fails or not.
+    var fixture = try fixtures.Fixture.init("\xef\xbb{}\n", 1);
+    defer fixture.deinit();
+    const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{
+        .at = .{ .nth = .{ .call = .fileReadPositional, .n = 3 } },
+        .fault = .{ .fail = error.InputOutput },
+    }} });
+    defer fio.deinit();
+    var source = fixture.file.reader(fio.io(), fixture.buffer);
+    var lines: jsonl.LineReader = .init(testing.allocator, &source.interface, .{});
+    defer lines.deinit();
+    try testing.expectError(error.ReadFailed, lines.next());
+    const line = (try lines.next()).?;
+    try testing.expectEqualStrings("\xef\xbb{}", line.line);
+    try testing.expectEqual(@as(u64, 0), line.offset);
+}

@@ -1354,7 +1354,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             var values = try self.context.allocPointer(T, 0);
             var initialized: usize = 0;
             while (!try self.atEnd()) {
-                if (initialized >= policy.max_len or initialized >= self.context.limits.container_items) return error.LengthLimit;
+                if (initialized >= policy.max_len) return error.LengthLimit;
+                if (initialized >= self.context.limits.container_items) return error.ItemLimit;
                 try self.context.count(1);
                 if (initialized == values.len) {
                     const capacity = try capacityAfter(values.len, hint, @min(policy.max_len, self.context.limits.container_items));

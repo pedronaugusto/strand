@@ -43,6 +43,23 @@ test "S2 JSON core write and union" {
     try std.testing.expectError(error.NumberOutOfRange, json.parse(u8, std.testing.allocator, "1.5", .{}));
 }
 
+test "a list past the operation's limit of items is ItemLimit, and past its field's length LengthLimit" {
+    const gpa = std.testing.allocator;
+    const three: core.Limits = .{ .container_items = 3 };
+    const two: core.Limits = .{ .container_items = 2 };
+    var fits = try json.parse([]const u32, gpa, "[1,2,3]", .{ .limits = three });
+    defer fits.deinit();
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, fits.value);
+    try std.testing.expectError(error.ItemLimit, json.parse([]const u32, gpa, "[1,2,3]", .{ .limits = two }));
+    try std.testing.expectError(error.ItemLimit, json.parse([]const []const u8, gpa, "[\"a\",\"b\",\"c\"]", .{ .limits = two }));
+    const Bounded = struct {
+        ids: []const u32,
+        pub const strand = .{ .fields = .{ .ids = .{ .max_len = 2 } } };
+    };
+    try std.testing.expectError(error.LengthLimit, json.parse(Bounded, gpa, "{\"ids\":[1,2,3]}", .{}));
+    try std.testing.expectError(error.LengthLimit, json.parse(Bounded, gpa, "{\"ids\":[1,2,3]}", .{ .limits = two }));
+}
+
 test "zero is an integer whatever its exponent" {
     for ([_][]const u8{ "0e99999999999999999999", "0E-99999999999999999999", "0.00e+99999999999999999999", "-0e99999999999999999999", "0.0e-9223372036854775808", "0e400" }) |input| {
         inline for (.{ i64, u8, u128 }) |T| {

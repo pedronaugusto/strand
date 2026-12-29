@@ -575,6 +575,15 @@ test "a deterministic profile refuses a raw item, whatever its bytes" {
     try std.testing.expectEqualSlices(u8, &bytesOf("a2616102616201"), out);
 }
 
+test "an array of no stated length past the limit of items is ItemLimit, as one that states it is" {
+    for ([_][]const u8{ &bytesOf("83010203"), &bytesOf("9f010203ff") }) |bytes| {
+        try std.testing.expectError(error.ItemLimit, cbor.parse([]const u32, gpa, bytes, .{ .limits = .{ .container_items = 2 } }));
+        var fits = try cbor.parse([]const u32, gpa, bytes, .{ .limits = .{ .container_items = 3 } });
+        defer fits.deinit();
+        try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, fits.value);
+    }
+}
+
 test "a value passed over is held to the limits a value read is" {
     const Named = struct { n: u8 = 0 };
     inline for (.{

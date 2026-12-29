@@ -930,6 +930,8 @@ test "a merge key gives a mapping the members it lacks" {
         .{ "- {<<: {}, c: 3}\n- {<<: {}}\n- {<<: []}", "[{c: 3}, {}, {}]" },
         // Quoted or tagged a string it is a key, and an alias of one that merged is its text.
         .{ "{\"<<\": 1, a: {!!str <<: 2}, b: {&k <<: {c: 3}}, d: *k}", "{\"<<\": 1, a: {\"<<\": 2}, b: {c: 3}, d: \"<<\"}" },
+        // A string `<<` is a member beside the `<<` that merges, its own or a merged one.
+        .{ "- &a {\"<<\": 1, x: 2}\n- {<<: *a, y: 3}\n- {<<: *a, \"<<\": 4}\n- {'<<': 5, <<: {x: 6}}", "[{\"<<\": 1, x: 2}, {y: 3, \"<<\": 1, x: 2}, {\"<<\": 4, x: 2}, {\"<<\": 5, x: 6}]" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
@@ -963,6 +965,7 @@ test "a merge key names mappings, once, and what it makes is held to the limits"
         .{ "{<<: }", error.UnexpectedType },
         .{ "{<<: [{a: 1}, 2]}", error.UnexpectedType },
         .{ "{<<: {a: 1}, <<: {b: 1}}", error.DuplicateField },
+        .{ "{<<: {a: 1}, '<<': 1, \"<<\": 2}", error.DuplicateField },
         // Inside the mapping it names, which would hold itself.
         .{ "&a {<<: *a}", error.SyntaxError },
         .{ "&a {b: {<<: *a}}", error.SyntaxError },

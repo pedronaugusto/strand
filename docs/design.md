@@ -1002,7 +1002,8 @@ and the `<<` is marked to be passed over, so every reader of the walk sees one m
 no value is copied. A merged member is a node like any other, held to the item limits and
 charged when it is made, with the whole of what it repeats in the stream's expansion; many
 small mappings that merge a large one end there. A `<<` that names no mapping, or is given
-twice, is refused.
+twice, is refused; a quoted `<<` or a `!!str <<` is a string, a member like any other,
+beside one that merges too.
 
 What the core schema lacks is refused as the stream is read. A tag must be one of its
 own, `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map`, however it is

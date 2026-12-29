@@ -246,9 +246,14 @@ fn BuilderOf(comptime recording: bool) type {
             if (self.open.items.len == 0) return position;
             const top = &self.open.items[self.open.items.len - 1];
             if (self.nodes.items[top.node].kind != .mapping or top.members % 2 == 0) return position;
-            if (try self.holds(top.keys, position)) return self.fail(node.at, error.DuplicateField);
+            // A `<<` that merges is no key of the mapping's: a string `<<` may
+            // stand beside it.
             if (self.merge_keys and node.kind == .scalar and node.style == .plain and node.tag == .none and
-                std.mem.eql(u8, self.textOf(node), "<<")) top.merge = position;
+                std.mem.eql(u8, self.textOf(node), "<<"))
+            {
+                if (top.merge != none) return self.fail(node.at, error.DuplicateField);
+                top.merge = position;
+            } else if (try self.holds(top.keys, position)) return self.fail(node.at, error.DuplicateField);
             return position;
         }
         /// Appends `node` as the next member, whatever the members before it.

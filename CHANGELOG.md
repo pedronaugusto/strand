@@ -36,7 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.lookup`: the value at a JSON Pointer (RFC 6901) in a document's bytes, as a `json.Raw`, read and checked up to its end with nothing allocated.
 - `json.Value.get`, `json.Value.pointer` and `json.Value.eql`, which compares numbers by value whatever their spelling. `toml.Value.pointer`, `yaml.Value.pointer`, `cbor.Value.get`, `cbor.Value.pointer`, `msgpack.Value.get` and `msgpack.Value.pointer`.
 - `json.Reader`, one JSON document read off a `*std.Io.Reader` as it arrives: by token, by member and element, or a value at a time as a type, with only that value held. `json.Writer`, one document written the same way, minified or indented.
-- `yaml.ParseOptions.merge_keys`: a mapping's `<<` gives it the members it lacks of the mapping, or mappings, it names. What is merged counts against the limits as written members do.
+- `yaml.ParseOptions.merge_keys`: a mapping's `<<` gives it the members it lacks of the mapping, or mappings, it names. A quoted `<<` is a string, a member as any other is, in a mapping that merges and in one that is merged. What is merged counts against the limits as written members do.
 - YAML's `yes`, `no`, `on` and `off` are read where the type is a `bool`, and are strings anywhere else.
 - `yaml.WriteOptions.block_text`, on by default: see Changed.
 - `core.edit.valueAt`, `core.edit.elementAt` and `core.edit.Token.byte`, to walk a value of the caller's own by a pointer, and `core.sameEntries`, to compare two lists of `core.Pair` in any order.

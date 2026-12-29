@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
 ### Breaking
 
 - `as` on a field that it cannot spell, `.as = .text` on an integer or `.as = .bytes` on a record, is refused when it is compiled, and `core.describe` says why. It was passed over. Take it off the field.
@@ -14,11 +16,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A tuple's `comptime` field is read, in every format, as the element it is written as and `json.schema.of` says it is: `struct { comptime u8 = 1, bool }` is `[1,true]`, where it was read from `[true]`. An element that is not the constant is `error.UnexpectedType`.
 - A list longer than `core.Limits.container_items` is `error.ItemLimit` from every parse, `json.parse` and `cbor.parse` of an array of no stated length among them, which gave `error.LengthLimit`: that is a field's own `max_len`.
 - What `as` takes, `Representation`, has three more values, `base64`, `base64url` and `hex`: a `switch` over it names them.
-- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`.
-- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`.
-- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`.
-- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`.
-- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`, and `jsonl.Decoder(T)`, `unparsed`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`, and `jsonl.Decoder(T)` two, `unparsed` and `recovered`.
 
 ### Added
@@ -69,6 +66,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.write`, `yaml.writeStream` and `yaml.Edit` quote the strings and keys `yes`, `no`, `on` and `off`, in the three cases YAML 1.1 has them in, which were written plain: they are read as a boolean where one is asked for.
 - `dotenv.write` puts a value with a `$` in single quotes, where it was unquoted or in double quotes: a reader that expands variables reads it as it is. It is in double quotes still where it has a carriage return.
 - Upgrading from 0.17, which 0.18.0's section left out: `json.Accept.duplicates` is `json.ParseOptions.duplicates`, a `json.Duplicates` (it was a `?core.Duplicates`), so give a variable that holds one the new type; `.reject`, `.first` and `.last` are written as before. No options have `json.Accept.nulls`, so leave `.nulls = .refuse` out.
+- Pins aegis 0.7.0, airlock 0.11.0, xenoglyph 0.8.0 and almanac 0.3.0.
 
 ## [0.18.0] - 2026-12-25
 
@@ -1311,7 +1309,8 @@ First release: the line layer over `std.json`, and nothing else.
   awkward inputs, with the line numbering checked against an index scan that
   shares no code with the package.
 
-[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/pedronaugusto/strand/compare/v0.18.0...v0.19.0
 [0.15.0]: https://github.com/pedronaugusto/strand/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/pedronaugusto/strand/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/pedronaugusto/strand/compare/v0.10.0...v0.13.1

@@ -417,10 +417,19 @@ fn integer(comptime min: anytype, comptime max: anytype) []const u8 {
     return std.fmt.comptimePrint("{{\"type\":\"integer\",\"minimum\":{d},\"maximum\":{d}}}", .{ min, max });
 }
 
-/// A number field held to its `range`, which lies within its type.
+/// A number field held to its `range`, which lies within its type. A bound
+/// that is infinite holds back no number JSON has, and has no spelling in it.
 fn numberIn(comptime F: type, comptime range: anytype) []const u8 {
-    if (@typeInfo(F) == .float) return std.fmt.comptimePrint("{{\"type\":\"number\",\"minimum\":{d},\"maximum\":{d}}}", .{ range.min, range.max });
+    if (@typeInfo(F) == .float) {
+        const least = if (finite(range.min)) std.fmt.comptimePrint(",\"minimum\":{d}", .{range.min}) else "";
+        const most = if (finite(range.max)) std.fmt.comptimePrint(",\"maximum\":{d}", .{range.max}) else "";
+        return "{\"type\":\"number\"" ++ least ++ most ++ "}";
+    }
     return integer(@max(range.min, std.math.minInt(F)), @min(range.max, std.math.maxInt(F)));
+}
+
+fn finite(comptime bound: anytype) bool {
+    return @typeInfo(@TypeOf(bound)) != .float or std.math.isFinite(bound);
 }
 
 fn bounds(comptime R: type) []const u8 {

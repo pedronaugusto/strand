@@ -310,6 +310,31 @@ test "a tuple's constant is an element with its one value, read as it is written
     try testing.expectEqual(true, back.value[1]);
 }
 
+test "a range that is open at an end has no bound there" {
+    const infinity = std.math.inf(f64);
+    const Weights = struct {
+        least: f64,
+        most: f32,
+        any: f64,
+        both: f64,
+        pub const strand = .{ .fields = .{
+            .least = .{ .range = .{ .min = 0, .max = infinity } },
+            .most = .{ .range = .{ .min = -std.math.inf(f32), .max = 1.5 } },
+            .any = .{ .range = .{ .min = -infinity, .max = infinity } },
+            .both = .{ .range = .{ .min = -1, .max = 1 } },
+        } };
+    };
+    try expectSchema(Weights, bare, "{\"type\":\"object\",\"properties\":{" ++
+        "\"least\":{\"type\":\"number\",\"minimum\":0}," ++
+        "\"most\":{\"type\":\"number\",\"maximum\":1.5}," ++
+        "\"any\":{\"type\":\"number\"}," ++
+        "\"both\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1}}," ++
+        "\"required\":[\"least\",\"most\",\"any\",\"both\"],\"additionalProperties\":false}");
+    try agree(Weights, "{\"least\":0,\"most\":1.5,\"any\":-1e300,\"both\":1}", true);
+    try agree(Weights, "{\"least\":-1,\"most\":1.5,\"any\":0,\"both\":1}", false);
+    try agree(Weights, "{\"least\":0,\"most\":2,\"any\":0,\"both\":1}", false);
+}
+
 /// Every value strand writes for `T` matches both schemas derived for it:
 /// what is written, and what is read (what is written is read back).
 fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {

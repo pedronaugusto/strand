@@ -520,6 +520,11 @@ test "separated forward and backward framing agree at every payload boundary" {
         "",                      "\n",                                              " \t\r\n",                 line_mod.bom ++ " \t\n",   "\xef\xbb \n",
         "no separator at all\n", "torn\x1e{}\r\n",                                  "\x1e{}",                  "\x1e\n",                  "torn\x1e \r\n",
         "\x1e{}\x1e{}\n",        "\x1e" ++ @as([512]u8, @splat('x')) ++ "\x1e{}\n", "\x1e{\"k\":\"to\x1e{}\n", "torn\x1e{\x1e\x1e{}\r\n",
+    } ++ [_][]const u8{
+        // A whole mark is no part of the line, the front of one is.
+        line_mod.bom ++ "\x1e{}\n",     line_mod.bom ++ " \x1e{\x1e{}\n",
+        line_mod.bom ++ "torn\x1e{}\n", " " ++ line_mod.bom ++ "\x1e{}\n",
+        "\xef\xbb\x1e{}\n",
     }) |input| {
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -558,6 +563,9 @@ test "separated forward and backward framing agree at every payload boundary" {
                                 try testing.expectEqual(line.offset, actual.?.offset);
                             } else try testing.expect(actual == null);
                         } else |err| try testing.expectError(err, backward);
+                        // Each input is one line, so both number it alike.
+                        try testing.expectEqual(forward.skipped, tail.skipped);
+                        try testing.expectEqual(forward.fault, tail.fault);
                         passed = true;
                     }
                 }

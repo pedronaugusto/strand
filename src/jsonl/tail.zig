@@ -197,6 +197,36 @@ const Window = struct {
     }
 };
 
+/// What stands in front of a separated line's first separator: the tail of a
+/// record that was torn, or nothing.
+const Front = struct {
+    /// Whether anything but white space and bytes of a mark is in it.
+    content: bool = false,
+    /// Bytes of a byte-order mark, each at its place at the start of the file.
+    marked: u2 = 0,
+
+    fn add(front: *Front, bytes: []const u8, offset: u64, skip_bom: bool) void {
+        if (front.content) return;
+        for (bytes, 0..) |byte, at| {
+            if (byte == ' ' or byte == '\t' or byte == '\r') continue;
+            if (skip_bom and isMarkByte(offset + at, byte)) {
+                front.marked += 1;
+                continue;
+            }
+            front.content = true;
+            return;
+        }
+    }
+    /// A whole mark is no part of the line; the front of one is content.
+    fn isTorn(front: *const Front) bool {
+        return front.content or (front.marked != 0 and front.marked != line_mod.bom.len);
+    }
+};
+/// Whether `byte` is what a byte-order mark has at `position` in the file.
+fn isMarkByte(position: u64, byte: u8) bool {
+    return position < line_mod.bom.len and byte == line_mod.bom[@intCast(position)];
+}
+
 /// A line of a separated stream as it is put together from its last chunk to its
 /// first: where its record is, and what else is on it.
 const Separated = struct {
@@ -210,10 +240,9 @@ const Separated = struct {
     marked_bytes: u2 = 0,
     trailing_cr: bool = false,
     /// Every separator starts a record, so each one before the last on the
-    /// line starts a torn record, and so does anything but whitespace in front
-    /// of the first (`prefix_torn`).
+    /// line starts a torn record, and so does what is in `front` of the first.
     torn: u64 = 0,
-    prefix_torn: bool = false,
+    front: Front = .{},
 
     /// Looks at the bytes before those looked at, which start at `offset` in
     /// the file.
@@ -227,19 +256,17 @@ const Separated = struct {
                 line.separator_offset = offset + at;
                 line.torn += std.mem.countScalar(u8, chunk[0..at], strand.separator);
                 const first = std.mem.findScalar(u8, chunk, strand.separator).?;
-                line.prefix_torn = hasContent(chunk[0..first]);
+                line.front.add(chunk[0..first], offset, options.skip_bom);
             }
         } else if (std.mem.findScalar(u8, chunk, strand.separator)) |first| {
             line.torn += std.mem.countScalar(u8, chunk, strand.separator);
-            line.prefix_torn = hasContent(chunk[0..first]);
-        } else line.prefix_torn = line.prefix_torn or hasContent(chunk);
+            line.front = .{};
+            line.front.add(chunk[0..first], offset, options.skip_bom);
+        } else line.front.add(chunk, offset, options.skip_bom);
         if (line.blank) for (chunk, 0..) |byte, at| {
-            const position = offset + at;
             if (byte == ' ' or byte == '\t') continue;
             if (line.suffix_bytes == 0 and at + 1 == chunk.len and line.trailing_cr) continue;
-            if (options.skip_bom and position < line_mod.bom.len and
-                byte == line_mod.bom[@intCast(position)])
-            {
+            if (options.skip_bom and isMarkByte(offset + at, byte)) {
                 line.marked_bytes += 1;
                 continue;
             }
@@ -541,7 +568,7 @@ pub fn Tail(comptime T: type, comptime shape: json.Shape) type {
                     self.fault.framing(self.number);
                     return error.MissingSeparator;
                 };
-                const torn = whole.torn + @intFromBool(whole.prefix_torn);
+                const torn = whole.torn + @intFromBool(whole.front.isTorn());
                 if (torn != 0) {
                     self.skipped += torn;
                     self.fault.framing(self.number);
@@ -710,19 +737,4 @@ test lastNewline {
             }
         }
     }
-}
-
-//=========================================================================
-// Tests. A file has to exist for any of this, so each one writes its bytes
-// into a temporary directory and reads them back.
-//=========================================================================
-
-/// Whether `bytes`, passed over in front of a line's first separator, hold
-/// anything but whitespace: the tail of a record that was torn.
-fn hasContent(bytes: []const u8) bool {
-    for (bytes) |byte| switch (byte) {
-        ' ', '\t', '\r' => {},
-        else => return true,
-    };
-    return false;
 }

@@ -42,6 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - After `error.OutOfMemory` no part of a line is lost: `csv.Reader.next` goes on with the row or the header there was no memory to read, over however many lines it is, `jsonl.Reader(T).next` with the record, a pretty one included, and `jsonl.LineReader.next` with the line. `jsonl.LineReader.join` with the same arguments goes on with the join; `next` in its place returns the line that was to be joined.
 - `yaml.Edit.set` with an empty pointer: a mapping or a sequence put in place of a root that is indented starts every line at the root's column, so it reads back as the value given.
+- `jsonl.Tail` with `record_separator` leaves a byte-order mark at the start of the file out of the line it is on, as `jsonl.Reader` does: `skipped` does not count it as a torn record and `fault` does not name its line.
 - An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed

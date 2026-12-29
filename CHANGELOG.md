@@ -15,6 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`.
+- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`.
 
 ### Added
 
@@ -46,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Edit.set` with an empty pointer: a mapping or a sequence put in place of a root that is indented starts every line at the root's column, so it reads back as the value given.
 - `jsonl.Tail` with `record_separator` leaves a byte-order mark at the start of the file out of the line it is on, as `jsonl.Reader` does: `skipped` does not count it as a torn record and `fault` does not name its line.
 - A read that fails before a byte-order mark is read whole leaves the mark for the next call of `jsonl.LineReader.next`, `jsonl.Reader(T).next`, `jsonl.Follower(T).next` and `csv.Reader(T).next`: it is no part of the first line.
+- After a read that is canceled or fails, `jsonl.Follower(T).next` goes back to the start of the line that read was in and gives it whole, in its place, counting a torn or refused record once. `jsonl.Follower(T).checkpoint` taken then is that line's start, and so is `jsonl.LineReader.recordStart`.
 - An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed

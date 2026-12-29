@@ -478,7 +478,8 @@ pub const LineReader = struct {
     /// returned `null` under `require_terminator`, it is the place of the
     /// record the stream ended in the middle of: the offset to put the
     /// stream back at, and the start to `reset` to, to read that record
-    /// again once it is finished.
+    /// again once it is finished. After `error.ReadFailed` it is the place of
+    /// the record that read was in, for a stream that can be put back there.
     pub fn recordStart(self: *const LineReader) Start {
         return .{ .offset = self.record_offset, .lines_before = self.record_number };
     }
@@ -828,7 +829,11 @@ pub const LineReader = struct {
             const contents = if (from_prefix) pending else self.input.buffered();
             if (contents.len == 0) {
                 _ = self.input.peekByte() catch |err| switch (err) {
-                    error.ReadFailed => return error.ReadFailed,
+                    error.ReadFailed => {
+                        // What was torn before its separator is counted.
+                        if (line.record_at) |offset| self.record_offset = offset;
+                        return error.ReadFailed;
+                    },
                     error.EndOfStream => return self.separatedEnd(&line),
                 };
                 continue;
@@ -1306,13 +1311,15 @@ pub const LineReader = struct {
 
     /// Discards what is left of a refused line the stream ended inside.
     /// False when the stream ends again first; the reader then stands where
-    /// the discard stopped, which is what `recordStart` says.
+    /// the discard stopped, and so where a read of it failed, which is what
+    /// `recordStart` says.
     fn finishDiscard(self: *LineReader) error{ReadFailed}!bool {
+        defer if (self.discarding) {
+            self.record_offset = self.consumed;
+            self.record_number = self.number;
+        };
         try self.discardLine(null);
-        if (!self.discarding) return true;
-        self.record_offset = self.consumed;
-        self.record_number = self.number;
-        return false;
+        return !self.discarding;
     }
 };
 

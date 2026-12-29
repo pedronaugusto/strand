@@ -281,8 +281,8 @@ const shared = struct {
     ///
     /// Everything `Reader.next` can report, and three more. `Canceled` is
     /// the `std.Io` saying stop, and it is the ordinary way a follower
-    /// ends. `SeekFailed` means the file refused the rewind over a
-    /// half-written line; ask `source.seek_err`. `Truncated` means the
+    /// ends. `SeekFailed` means the file refused the rewind over a line that
+    /// is half-written or half-read; ask `source.seek_err`. `Truncated` means the
     /// file got shorter than what has already been read from it, which is
     /// rotation seen from the inside: see `restart`. It is not reported
     /// at all when `Options.reopen` is set, because then a truncation is
@@ -381,6 +381,10 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         /// waited. A file that has not grown between two waits has stopped,
         /// and that is when the path is worth looking at again.
         size_seen: ?u64 = null,
+        /// Private: The file stands inside the record `recordStart` names,
+        /// which a read that failed or was canceled left half-read: the next
+        /// `next` rewinds to it first.
+        behind: bool = false,
 
         const Self = @This();
 
@@ -401,15 +405,21 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         ///
         /// Take it after `next` has returned a line and before the next call:
         /// that is when the file position is a line boundary, which is what
-        /// makes the offset in it one a reader can be started at.
+        /// makes the offset in it one a reader can be started at. After a
+        /// read that failed or was canceled it is where the line that read
+        /// was in begins.
         pub fn checkpoint(self: *Self, io: std.Io) CheckpointError!Checkpoint {
+            const at: strand.Reader(T, shape).Start = if (self.behind) self.reader.lines.recordStart() else .{
+                .offset = self.source.logicalPos(),
+                .lines_before = self.reader.lines.number,
+            };
             return .{
                 .file = self.heldIdentity(io) catch |err| switch (err) {
                     error.Canceled => return error.Canceled,
                     else => return error.ReopenFailed,
                 },
-                .offset = self.source.logicalPos(),
-                .number = self.reader.lines.number,
+                .offset = at.offset,
+                .number = at.lines_before,
                 .rotations = self.rotations,
             };
         }
@@ -516,6 +526,9 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         /// cancellation point even on a file that is growing fast enough that
         /// it never waits.
         ///
+        /// No part of a line is lost to a read that fails or is canceled: the
+        /// next call goes back to where that line begins and reads it whole.
+        ///
         /// Ownership: exactly `Reader.next`'s. The returned `Line` borrows the
         /// reader's line buffer and arena, and the next call takes both back.
         pub fn next(self: *Self, io: std.Io) NextError!Line(T) {
@@ -529,11 +542,15 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
                     else => return error.ReopenFailed,
                 };
             }
+            if (self.behind) try self.rewind();
             while (true) {
                 if (self.reader.next()) |maybe_line| {
                     if (maybe_line) |line| return line;
                 } else |err| switch (err) {
-                    error.ReadFailed => return self.readFault(),
+                    error.ReadFailed => {
+                        self.behind = true;
+                        return self.readFault();
+                    },
                     else => |other| return other,
                 }
 
@@ -543,14 +560,23 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
                 // record rewound to the top of the file is where a
                 // byte-order mark may still arrive, and `reset` looks for
                 // one again there.
-                const unfinished = self.reader.lines.recordStart();
-                self.source.seekTo(unfinished.offset) catch |err| switch (err) {
-                    error.Canceled => return error.Canceled,
-                    else => return error.SeekFailed,
-                };
-                self.reader.lines.reset(unfinished);
-                try self.waitForGrowth(io, unfinished.offset);
+                const position = self.reader.lines.recordStart().offset;
+                try self.rewind();
+                try self.waitForGrowth(io, position);
             }
+        }
+
+        /// Puts the file and the line layer back to where the current record
+        /// begins, or leaves that to the next `next` where the file refuses.
+        fn rewind(self: *Self) RestartError!void {
+            const start = self.reader.lines.recordStart();
+            self.behind = true;
+            self.source.seekTo(start.offset) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => return error.SeekFailed,
+            };
+            self.reader.lines.reset(start);
+            self.behind = false;
         }
 
         /// Whether the file has become shorter than what has been read from
@@ -717,6 +743,7 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         fn atStart(self: *Self) void {
             aegis.assert.invariant(self.source.logicalPos() == 0, "the source is at the top of the file");
             self.reader.lines.reset(.{});
+            self.behind = false;
             self.size_seen = null;
             self.held = null;
         }

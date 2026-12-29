@@ -1041,3 +1041,127 @@ test "the identity policy names the volume-qualified file id" {
 test "the old inode identity policy is refused" {
     try testing.expectError(error.UnknownVariant, json.parseLeaky(Identity, testing.allocator, "{\"inode\":{}}", .{}));
 }
+
+/// What a follower gives in turn: the first letter of a record's kind, or
+/// `!` for a line refused for its length, and where it was.
+const Given = struct { kind: u8, number: u64, offset: u64 };
+const Followed = struct {
+    given: [4]Given,
+    skipped: u64,
+    fault: @FieldType(jsonl.LineReader, "fault"),
+    /// Whether a read was stopped.
+    stopped: bool,
+};
+
+/// The first four answers of a follower over `input` whose `n`th read of it
+/// is canceled or fails, and which is asked again after that.
+fn followedOver(fixture: *Fixture, input: []const u8, options: Follower(Event).Options, n: u32, cancel: bool) !Followed {
+    const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{
+        .at = .{ .nth = .{ .call = .fileReadPositional, .n = n } },
+        .fault = if (cancel) .cancel else .{ .fail = error.InputOutput },
+    }} });
+    defer fio.deinit();
+    const io = fio.io();
+    var source = fixture.file.reader(io, fixture.buffer);
+    var follower: Follower(Event) = .init(testing.allocator, &source, options);
+    defer follower.deinit(io);
+    var given: [4]Given = undefined;
+    var len: usize = 0;
+    var stopped = false;
+    while (len < given.len) {
+        if (follower.next(io)) |line| {
+            given[len] = .{ .kind = line.value.kind[0], .number = line.number, .offset = line.offset };
+            len += 1;
+        } else |err| if (err == error.LineTooLong) {
+            given[len] = .{ .kind = '!', .number = follower.reader.lines.number, .offset = follower.reader.lines.offset };
+            len += 1;
+        } else {
+            try testing.expect(!stopped);
+            stopped = true;
+            if (cancel) try testing.expectEqual(error.Canceled, err) else try testing.expectEqual(error.ReadFailed, err);
+            // Another follower may start where this one stands.
+            const at: usize = @intCast((try follower.checkpoint(testing.io)).offset);
+            try testing.expect(at == 0 or at == "\xef\xbb\xbf".len or input[at - 1] == '\n' or input[at] == jsonl.separator);
+        }
+    }
+    return .{ .given = given, .skipped = follower.reader.lines.skipped, .fault = follower.reader.lines.fault, .stopped = stopped };
+}
+
+test "a follower goes on at the start of the line a read was stopped in" {
+    const mark = "\xef\xbb\xbf";
+    const long = "{\"kind\":\"" ++ @as([60]u8, @splat('x')) ++ "\"}\n";
+    const cases = [_]struct { input: []const u8, reader: @FieldType(Follower(Event).Options, "reader") }{
+        .{
+            .input = mark ++ "{\"kind\":\"a\"}\n\nnot json\n{\"kind\":\"c\"}\r\n" ++ long ++ "{\"kind\":\"b\"}\n",
+            .reader = .{},
+        },
+        .{
+            // A torn record on a line is counted once, however often the
+            // record after it is read.
+            .input = mark ++ "\x1e{\"kind\":\"a\"}\n\nto\x1e{\"ki\x1e{\"kind\":\"c\"}\n\x1e" ++ long ++ "\x1e{\"kind\":\"b\"}\n",
+            .reader = .{ .record_separator = true },
+        },
+        .{
+            .input = mark ++ "{\n\"kind\":\n\"a\"\n}\n\nnot json\n{\n\"kind\":\"c\"}\n" ++ long ++ "{\"kind\":\"b\"\n}\n",
+            .reader = .{ .format = .pretty },
+        },
+    };
+    for (cases) |case| {
+        var options: Follower(Event).Options = .{ .reader = case.reader };
+        options.reader.max_line_bytes = .fromRaw(24);
+        options.reader.on_malformed = .skip;
+        for ([_]usize{ 1, 4, 64 }) |buffer| {
+            var fixture = try Fixture.init(case.input, buffer);
+            defer fixture.deinit();
+            const want = try followedOver(&fixture, case.input, options, std.math.maxInt(u32), false);
+            try testing.expect(!want.stopped);
+            for ("ac!b", want.given) |kind, one| try testing.expectEqual(kind, one.kind);
+            for ([_]bool{ false, true }) |cancel| {
+                // Each read in its turn, until there is none so far in.
+                var n: u32 = 1;
+                while (true) : (n += 1) {
+                    const got = try followedOver(&fixture, case.input, options, n, cancel);
+                    try testing.expectEqualSlices(Given, &want.given, &got.given);
+                    try testing.expectEqual(want.skipped, got.skipped);
+                    try testing.expectEqual(want.fault, got.fault);
+                    if (!got.stopped) break;
+                }
+                try testing.expect(n > case.input.len / buffer);
+            }
+        }
+    }
+}
+
+test "a line refused as too long before it was finished is refused once, over reads that are stopped" {
+    var n: u32 = 1;
+    while (true) : (n += 1) {
+        var fixture = try Fixture.init(torn_long_head, 4);
+        defer fixture.deinit();
+        const fio = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{.{
+            .at = .{ .nth = .{ .call = .fileReadPositional, .n = n } },
+            .fault = .cancel,
+        }} });
+        defer fio.deinit();
+        const io = fio.io();
+        var source = fixture.file.reader(io, fixture.buffer);
+        var follower: Follower(Event) = .init(testing.allocator, &source, .{ .reader = .{ .max_line_bytes = .fromRaw(16) } });
+        defer follower.deinit(io);
+        var refused: usize = 0;
+        var stopped = false;
+        const line = while (true) {
+            if (follower.next(io)) |line| break line else |err| if (err == error.LineTooLong) {
+                refused += 1;
+                try fixture.write_file.writePositionalAll(testing.io, torn_long_tail, torn_long_head.len);
+            } else {
+                try testing.expectEqual(error.Canceled, err);
+                stopped = true;
+            }
+        };
+        try testing.expectEqual(@as(usize, 1), refused);
+        try testing.expectEqualStrings("b", line.value.kind);
+        try testing.expectEqual(@as(u64, 2), line.number);
+        try testing.expectEqual(@as(u64, torn_long_head.len + "aaa\"}\n".len), line.offset);
+        if (!stopped) break;
+    }
+    try testing.expect(n > torn_long_head.len / 4);
+}

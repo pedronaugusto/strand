@@ -3729,10 +3729,11 @@ test "a line there was no memory to join is joined by the same call, or read by 
     }
 }
 
-test "a pretty record there was no memory to join is read whole by the next call" {
+test "a pretty record there was no memory to join or to parse is read whole by the next call" {
     const note: [300]u8 = @splat('x');
-    const input = "{\n\"kind\": \"a\",\n\"note\": \"" ++ note ++ "\",\n\"span\":\n{\"id\": 7}\n}\n{\"kind\": \"b\"}\n";
+    const input = "{\n\"kind\": \"a\",\n\"note\": \"\\t" ++ note ++ "\",\n\"span\":\n{\"id\": 7}\n}\n{\"kind\": \"\\tb\"}\n";
     var stopped: usize = 0;
+    var unparsed: usize = 0;
     var at: usize = 0;
     while (true) : (at += 1) {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
@@ -3741,30 +3742,115 @@ test "a pretty record there was no memory to join is read whole by the next call
         var reader: jsonl.Reader(Event) = .init(failing.allocator(), &chunked.interface, .{ .format = .pretty });
         defer reader.deinit();
         var refused = false;
-        const a = (reader.next() catch |err| again: {
-            try testing.expectEqual(error.OutOfMemory, err);
-            refused = true;
-            failing.fail_index = std.math.maxInt(usize);
-            // Read whole, and no memory to parse it.
-            if (reader.lines.begun == .none) continue;
-            if (reader.lines.begun == .joined) stopped += 1;
-            break :again try reader.next();
-        }).?;
-        try testing.expectEqualStrings("a", a.value.kind);
-        try testing.expectEqualStrings(&note, a.value.note.?);
-        try testing.expectEqual(@as(u32, 7), a.value.span.id);
-        try testing.expectEqual(@as(u64, 1), a.number);
-        try testing.expectEqual(@as(u64, 0), a.offset);
-        const b = (reader.next() catch |err| {
-            try testing.expectEqual(error.OutOfMemory, err);
-            try testing.expect(!refused);
-            continue;
-        }).?;
-        try testing.expectEqualStrings("b", b.value.kind);
-        try testing.expectEqual(@as(u64, 7), b.number);
+        for ([_]struct { kind: []const u8, note: ?[]const u8, span: u32, number: u64, offset: u64 }{
+            .{ .kind = "a", .note = "\t" ++ note, .span = 7, .number = 1, .offset = 0 },
+            .{ .kind = "\tb", .note = null, .span = 0, .number = 7, .offset = input.len - "{\"kind\": \"\\tb\"}\n".len },
+        }) |want| {
+            const record = (reader.next() catch |err| again: {
+                try testing.expectEqual(error.OutOfMemory, err);
+                try testing.expect(!refused);
+                refused = true;
+                failing.fail_index = std.math.maxInt(usize);
+                if (reader.lines.begun == .joined) stopped += 1;
+                if (reader.lines.begun == .whole) unparsed += 1;
+                break :again try reader.next();
+            }).?;
+            try testing.expectEqualStrings(want.kind, record.value.kind);
+            try testing.expectEqualDeep(want.note, record.value.note);
+            try testing.expectEqual(want.span, record.value.span.id);
+            try testing.expectEqual(want.number, record.number);
+            try testing.expectEqual(want.offset, record.offset);
+        }
+        try testing.expect((try reader.next()) == null);
+        try testing.expectEqual(@as(u64, 0), reader.lines.skipped);
         if (!refused) break;
     }
     try testing.expect(stopped > 0);
+    try testing.expect(unparsed > 0);
+}
+
+test "a record there was no memory to parse is returned by next, by nextRaw and by parse" {
+    // With text that is unescaped, so that every record needs memory.
+    const Text = struct { a: []const u8 };
+    const Way = enum { next, next_raw, parse };
+    for ([_]struct { input: []const u8, options: jsonl.Reader(Text).Options, whole: []const u8 }{
+        .{ .input = "{\"a\":\"\\tb\"}\n{\"a\":\"\\tc\"}\n", .options = .{}, .whole = "{\"a\":\"\\tb\"}" },
+        .{ .input = "\x1e{\"a\":\"\\tb\"}\n\x1e{\"a\":\"\\tc\"}\n", .options = .{ .record_separator = true }, .whole = "{\"a\":\"\\tb\"}" },
+        .{ .input = "{\"a\":\"\\tb\"}\n{\"a\":\"\\tc\"}\n", .options = .{ .format = .pretty }, .whole = "{\"a\":\"\\tb\"}" },
+        .{ .input = "{\n\"a\":\"\\tb\"}\n{\"a\":\"\\tc\"}\n", .options = .{ .format = .pretty }, .whole = "{\n\"a\":\"\\tb\"}" },
+    }) |case| for ([_]usize{ 1, 64 }) |size| for ([_]Way{ .next, .next_raw, .parse }) |way| {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+        var buffer: [64]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(case.input, buffer[0..size], size);
+        var reader: jsonl.Reader(Text) = .init(failing.allocator(), &chunked.interface, case.options);
+        defer reader.deinit();
+        // The line buffer has room, so that the parse is what is refused.
+        try reader.lines.line_buf.ensureTotalCapacity(256);
+        failing.fail_index = failing.alloc_index;
+        const raw = (try reader.nextRaw()).?;
+        for (0..2) |_| try testing.expectError(error.OutOfMemory, reader.parse(raw));
+        try testing.expectError(error.OutOfMemory, reader.next());
+        failing.fail_index = std.math.maxInt(usize);
+        const line = (switch (way) {
+            .next => try reader.next(),
+            .next_raw => again: {
+                const whole = (try reader.nextRaw()).?;
+                try testing.expectEqualStrings(case.whole, whole.line);
+                break :again try reader.parse(whole);
+            },
+            .parse => try reader.parse(raw),
+        }).?;
+        try testing.expectEqualStrings("\tb", line.value.a);
+        try testing.expectEqualStrings(case.whole, line.line);
+        try testing.expectEqual(@as(u64, 1), line.number);
+        try testing.expectEqual(@as(u64, 0), line.offset);
+        try testing.expectEqualStrings("\tc", (try reader.next()).?.value.a);
+        try testing.expect((try reader.next()) == null);
+    };
+}
+
+test "a pretty record a blank line ended is refused once, over a parse there was no memory for" {
+    const input = "{\"a\":\"\\tb\",\n\n{\"a\":\"\\tc\"}\n";
+    const Text = struct { a: []const u8 };
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+        var buffer: [1]u8 = undefined;
+        var chunked: fixtures.Chunked = .init(input, &buffer, 1);
+        var reader: jsonl.Reader(Text) = .init(failing.allocator(), &chunked.interface, .{ .format = .pretty, .on_malformed = .skip });
+        defer reader.deinit();
+        var refused = false;
+        const line = (reader.next() catch |err| again: {
+            try testing.expectEqual(error.OutOfMemory, err);
+            refused = true;
+            failing.fail_index = std.math.maxInt(usize);
+            break :again try reader.next();
+        }).?;
+        try testing.expectEqualStrings("\tc", line.value.a);
+        try testing.expectEqual(@as(u64, 3), line.number);
+        try testing.expectEqual(@as(u64, 1), reader.lines.skipped);
+        try testing.expectEqual(@as(u64, 1), reader.lines.fault.line);
+        if (!refused) break;
+    }
+}
+
+test "a line given back is what next returns, and gone after a reset" {
+    const input = "one\ntwo\nthree\n";
+    var source: std.Io.Reader = .fixed(input);
+    var lines: jsonl.LineReader = .init(testing.allocator, &source, .{});
+    defer lines.deinit();
+    const one = (try lines.next()).?;
+    lines.giveBack(one);
+    try testing.expectEqualDeep(one, (try lines.next()).?);
+    try testing.expectEqual(null, lines.takeBack());
+    lines.giveBack(one);
+    try testing.expectEqualDeep(one, lines.takeBack().?);
+    const two = (try lines.next()).?;
+    try testing.expectEqualStrings("two", two.line);
+    lines.giveBack(two);
+    source.seek = 0;
+    lines.reset(.{});
+    try testing.expectEqualStrings("one", (try lines.next()).?.line);
 }
 
 test "a line there was no memory to push or to parse is what the next push or finish goes on with" {

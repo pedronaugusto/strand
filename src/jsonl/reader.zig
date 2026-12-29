@@ -186,17 +186,16 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// `error.LineTooLong` do not desynchronize the stream: the offending
         /// line has been consumed in full, and calling `next` again continues
         /// with the one after it. After `error.OutOfMemory` it goes on with the
-        /// record there was no memory to read, or with the line after one that
-        /// was read whole and there was no memory to parse. `error.ReadFailed`
-        /// can arrive in the middle of a line, and leaves the stream wherever
-        /// it found it.
+        /// record there was no memory to read or to parse, and returns it whole.
+        /// `error.ReadFailed` can arrive in the middle of a line, and leaves
+        /// the stream wherever it found it.
         pub fn next(self: *Self) NextError!?Line(T) {
             if (self.options.format == .pretty) return self.nextPretty();
             while (true) {
                 // The frame and the value come back in this call's result,
                 // each layer still doing its own work.
                 const raw = (try @call(.always_inline, LineReader.next, .{&self.lines})) orelse return null;
-                if (try @call(.always_inline, Self.parse, .{ self, raw })) |line| return line;
+                if (try @call(.always_inline, Self.read, .{ self, raw })) |line| return line;
                 // The record was passed over under `.skip`; the next one.
             }
         }
@@ -216,6 +215,9 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// In `.pretty` mode a record is known to be finished only when it
         /// parses, so what this hands back there is one physical line and not
         /// a record. Routing a `.pretty` stream means parsing it.
+        ///
+        /// A record there was no memory to parse is returned again, a `.pretty`
+        /// one with the lines joined to it.
         pub fn nextRaw(self: *Self) NextError!?RawLine {
             return self.lines.next();
         }
@@ -233,17 +235,28 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         /// `raw` must be the line the reader last handed back. In `.pretty`
         /// mode a record that is only a prefix of a value is joined to the
         /// lines after it here, which means reading them. Where there was no
-        /// memory to, `parse` with the same `raw`, or `next`, goes on with it.
+        /// memory to, or none to parse it, `parse` with the same `raw`, or
+        /// `next`, goes on with it.
         pub fn parse(self: *Self, raw: RawLine) NextError!?Line(T) {
             if (self.options.format == .pretty) {
                 if (self.stopped()) |at| return self.join(at.record, at.end);
             }
+            // The record that was given back is `raw`, and the lines joined to it.
+            return self.read(self.lines.takeBack() orelse raw);
+        }
+
+        /// The value on the record `raw`, which is given back to `lines` where
+        /// there is no memory for it.
+        fn read(self: *Self, raw: RawLine) NextError!?Line(T) {
             _ = self.arena.reset(.retain_capacity);
             if (Json.parseLeaky(T, self.arena.allocator(), raw.line, self.options.parse)) |value| {
                 return .{ .value = value, .line = raw.line, .number = raw.number, .offset = raw.offset };
             } else |err| {
                 @branchHint(.unlikely);
-                if (err == error.OutOfMemory) return error.OutOfMemory;
+                if (err == error.OutOfMemory) {
+                    self.lines.giveBack(raw);
+                    return error.OutOfMemory;
+                }
                 if (self.options.format != .pretty) return self.malformed(raw.number, raw.line, err);
                 return self.joined(raw, err);
             }
@@ -261,7 +274,7 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
                     if (self.lines.bufferedFrom(raw)) |rest| {
                         if (self.inPlace(raw, rest)) |line| return line;
                     }
-                    if (try self.parse(raw)) |line| return line;
+                    if (try self.read(raw)) |line| return line;
                 }
                 if (self.lines.unfinished) return null;
             }
@@ -315,6 +328,8 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
         noinline fn joined(self: *Self, raw: RawLine, failed: anytype) NextError!?Line(T) {
             var end: ValueEnd = .{};
             if (end.follow(raw.line)) |_| return self.malformed(raw.number, raw.line, failed);
+            // Joined and given back before, and ended by a blank line then.
+            if (std.mem.endsWith(u8, raw.line, "\n")) return self.malformed(raw.number, raw.line, failed);
             return self.join(raw, end);
         }
 
@@ -347,7 +362,10 @@ pub fn Reader(comptime T: type, comptime shape: json.Shape) type {
             }
             _ = self.arena.reset(.retain_capacity);
             const value = Json.parseLeaky(T, self.arena.allocator(), record, self.options.parse) catch |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
+                if (err == error.OutOfMemory) {
+                    self.lines.giveBack(.{ .line = record, .number = raw.number, .offset = raw.offset });
+                    return error.OutOfMemory;
+                }
                 return self.malformed(raw.number, record, err);
             };
             return .{ .value = value, .line = record, .number = raw.number, .offset = raw.offset };

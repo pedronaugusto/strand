@@ -123,8 +123,8 @@ pub const LineReader = struct {
     /// Private: What was counted in the line last refused as too long; see
     /// `oversizedCount`.
     oversized_tally: Tally = .{},
-    /// Private: What an `OutOfMemory` stopped, for the next call to go on
-    /// with.
+    /// Private: What an `OutOfMemory` stopped, here or in who reads the lines,
+    /// for the next call to go on with.
     begun: Begun = .none,
 
     /// The longest `oversized_member` value kept, in bytes.
@@ -509,7 +509,7 @@ pub const LineReader = struct {
             return null;
         }
         while (true) {
-            if (self.begun == .none) self.line_buf.writer.end = 0 else self.resumeLine();
+            if (self.begun == .none) self.line_buf.writer.end = 0 else if (self.resumeLine()) |held| return held;
 
             var record: []const u8 = undefined;
             var offset: u64 = undefined;
@@ -555,10 +555,30 @@ pub const LineReader = struct {
         return .{ .line = record, .number = place.number, .offset = place.offset };
     }
 
+    /// Gives back `record`, the line `next` last returned or what `join` made
+    /// of it, for a caller that had no memory for what it does with it: the
+    /// next `next` returns it again, and `join` and `reset` let go of it. Its
+    /// bytes are where they were until then.
+    pub fn giveBack(self: *LineReader, record: RawLine) void {
+        aegis.assert.invariant(self.begun == .none, "a line is given back once `next` or `join` has returned it");
+        self.begun = .{ .whole = record };
+    }
+
+    /// The record `giveBack` was given, which is then `next`'s no longer, or
+    /// `null` where there is none.
+    pub fn takeBack(self: *LineReader) ?RawLine {
+        if (self.begun != .whole) return null;
+        const record = self.begun.whole;
+        self.begun = .none;
+        return record;
+    }
+
     /// What an `OutOfMemory` stopped. What was taken from `input` of the line
     /// being read is in the line buffer, and nothing else of it is gone.
     const Begun = union(enum) {
         none,
+        /// What a caller does with a record, which it gave back.
+        whole: RawLine,
         /// `next`, in a line that begins the line buffer.
         line,
         /// `next` in separated mode, and what it knows of the line. The line
@@ -571,13 +591,14 @@ pub const LineReader = struct {
     };
 
     /// Puts the reader where `next` goes on with the line an `OutOfMemory`
-    /// stopped. One that `join` was joining is a line of its own to `next`,
-    /// with a place of its own.
-    fn resumeLine(self: *LineReader) void {
+    /// stopped, or returns one that is whole. One that `join` was joining is a
+    /// line of its own to `next`, with a place of its own.
+    fn resumeLine(self: *LineReader) ?RawLine {
         switch (self.begun) {
             .none, .line => {},
+            .whole => return self.takeBack(),
             // `readSeparatedPhysical` takes it from there.
-            .separated => return,
+            .separated => return null,
             .joined => |at| {
                 const held = self.line_buf.written();
                 const front = held[@min(at, held.len)..]; // at most `held.len`
@@ -590,13 +611,14 @@ pub const LineReader = struct {
                     line.passOver(front);
                     self.line_buf.writer.end = 0;
                     self.begun = .{ .separated = line };
-                    return;
+                    return null;
                 }
                 @memmove(self.line_buf.writer.buffer[0..front.len], front);
                 self.line_buf.writer.end = front.len;
             },
         }
         self.begun = .none;
+        return null;
     }
 
     /// Looks for a control byte in `record[from..]`. Returns true when the

@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`.
 - `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`, and `jsonl.Decoder(T)`, `unparsed`.
+- `jsonl.LineReader` counts in one private field, `strand.jsonl.LineReader.oversized_tally`, in place of the private field `strand.jsonl.LineReader.oversized_counted`. It has two more, `strand.jsonl.LineReader.begun` and `strand.jsonl.LineReader.marked`, and `jsonl.Reader(T)` and `csv.Reader(T)` one each, `joining`. `jsonl.Tail(T)` has one more, `unparsed`, and `jsonl.Follower(T)` too, `behind`, and `jsonl.Decoder(T)` two, `unparsed` and `recovered`.
 
 ### Added
 
@@ -58,6 +59,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.schema.of`, for what is read, names the aliases of an enum constant beside its name.
 - `json.schema.of` leaves out the bound of a float's `range` that is infinite, which JSON has no number for.
 - `core.Diagnostics` of an XML document in UTF-16 with half of a surrogate pair or an odd number of bytes say where that is, which was the start of the document.
+- `jsonl.Decoder(T).Options.recovery_bytes` bounds what is passed over of one line, over all the pushes it comes in: `error.RecoveryLimit` comes after as many bytes however the input is cut.
 - An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed

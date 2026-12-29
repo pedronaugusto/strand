@@ -21,6 +21,9 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
         number: u64 = 0,
         skipped: u64 = 0,
         discarding: bool = false,
+        /// Private: What was passed over of the line being discarded, since it
+        /// was refused or since `RecoveryLimit` was last returned.
+        recovered: usize = 0,
         ready: bool = false,
         /// Private: A whole line there was no memory to parse, in `buffer`:
         /// what the next `push` or `finish` goes on with.
@@ -32,6 +35,10 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
         pub const Error = Json.ParseError(T) || error{ LineTooLong, RecoveryLimit, TruncatedRecord, Finished };
         pub const Options = struct {
             max_line_bytes: aegis.units.Bytes(usize) = .literal("1MiB"),
+            /// How much of a line refused as too long is passed over, however
+            /// it is cut into pushes, before `push` returns
+            /// `error.RecoveryLimit`; a caller that pushes on has as much
+            /// passed over again. At zero nothing is.
             recovery_bytes: aegis.units.Bytes(usize) = .literal("16MiB"),
             skip_blank: bool = true,
             skip_bom: bool = true,
@@ -163,7 +170,8 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
         /// bytes are good until the next `push`, `finish` or `deinit`.
         ///
         /// A line that is refused is passed over, and the call after goes on
-        /// with the one after it. `error.OutOfMemory` refuses none: the next
+        /// with the one after it, one too long by as much at a time as
+        /// `Options.recovery_bytes` says. `error.OutOfMemory` refuses none: the next
         /// call, with whatever is left to give it, an empty `chunk` too, goes
         /// on with the line there was no memory for.
         pub fn push(self: *Self, chunk: []const u8) Result {
@@ -182,18 +190,19 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
             if (self.again(backing, arena)) |status| if (status != .need_input) return .{ .consumed = 0, .status = status };
             self.advance(arena);
             var at: usize = 0;
-            var recovery: usize = 0;
             while (at < chunk.len) {
-                // unreachable: discarding stops once recovery reaches its limit
-                const part = framing.part(chunk[at..], if (self.discarding) (limit.left(self.options.recovery_bytes, recovery) orelse unreachable).raw() else chunk.len - at);
+                const part = framing.part(chunk[at..], if (self.discarding) (limit.left(self.options.recovery_bytes, self.recovered) orelse aegis.assert.never("what was passed over begins at zero again once it is all of the limit")).raw() else chunk.len - at);
                 if (self.discarding) {
                     at += part.consumed;
                     self.consumed += part.consumed;
-                    recovery += part.consumed;
+                    self.recovered += part.consumed;
                     if (part.terminated) {
                         self.discarding = false;
                         self.record_offset = self.consumed;
-                    } else if (aegis.units.Bytes(usize).fromRaw(recovery).eql(self.options.recovery_bytes)) return .{ .consumed = at, .status = .{ .failure = error.RecoveryLimit } };
+                    } else if (aegis.units.Bytes(usize).fromRaw(self.recovered).eql(self.options.recovery_bytes)) {
+                        self.recovered = 0;
+                        return .{ .consumed = at, .status = .{ .failure = error.RecoveryLimit } };
+                    }
                     continue;
                 }
                 const payload = chunk[at..][0 .. part.consumed - @intFromBool(part.terminated)];
@@ -204,6 +213,7 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
                     if (err == error.OutOfMemory) return .{ .consumed = at, .status = .{ .failure = err } };
                     if (err == error.AllocationLimit) self.release(arena) else self.used = 0;
                     self.discarding = true;
+                    self.recovered = 0;
                     self.number += 1;
                     self.fault = err;
                     return .{ .consumed = at, .status = .{ .failure = err } };

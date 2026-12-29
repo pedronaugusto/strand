@@ -386,7 +386,8 @@ API frames physical LF records. BOM acceptance is restricted to stream offset
 zero even after oversized-record recovery.
 `push` reports consumption even for errors. Oversize enters drain state and
 cannot reinterpret a suffix as another record, including across calls. Recovery
-is capped independently of payload; zero is a zero-byte budget. Records expire
+is capped independently of payload, over the whole of a line however many calls it comes
+in; zero is a zero-byte budget. Records expire
 at the next advancing call. A line there was no memory to parse is held in the buffer,
 and the next `push` or `finish` begins with it. `keep` acquires an independent owner. `finish`
 accepts, requires, or drops an unterminated final record according to policy.

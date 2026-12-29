@@ -170,6 +170,31 @@ test "S2 JSONL drain cap across calls and final policy" {
     }
     try std.testing.expectEqual(@as(u8, 7), result.status.record.value);
     try std.testing.expectEqual(@as(u64, 2), result.status.record.number);
+    // The same bytes passed over to each refusal, however they are cut.
+    for (1..input.len + 1) |chunk| {
+        var cut = jsonl.Decoder(u8).init(std.testing.allocator, .{ .max_line_bytes = .fromRaw(2), .recovery_bytes = .fromRaw(3) });
+        defer cut.deinit();
+        var begun: usize = 0;
+        var refusals: usize = 0;
+        at = 0;
+        const record = while (at < input.len) {
+            const pushed_to = cut.push(input[at..@min(input.len, at + chunk)]);
+            at += pushed_to.consumed;
+            switch (pushed_to.status) {
+                .need_input => {},
+                .record => |record| break record,
+                .failure => |err| {
+                    if (err == error.RecoveryLimit) {
+                        try std.testing.expectEqual(begun + 3, at);
+                        refusals += 1;
+                    } else try std.testing.expectEqual(error.LineTooLong, err);
+                    begun = at;
+                },
+            }
+        } else return error.TestUnexpectedResult;
+        try std.testing.expectEqual(@as(u8, 7), record.value);
+        try std.testing.expect(refusals != 0);
+    }
     var required = jsonl.Decoder(u8).init(std.testing.allocator, .{ .final_record = .require_terminator });
     defer required.deinit();
     _ = required.push("7");

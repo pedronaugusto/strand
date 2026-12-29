@@ -143,10 +143,10 @@ pub fn text(self: *Self, value: []const u8, c: *core.Context) Error!void {
 }
 /// `value` as a basic string, in the tree's storage.
 fn quote(self: *Self, value: []const u8) Error![]const u8 {
-    const out = self.arena.allocator().alloc(u8, strings.quotedLength(value)) catch |err| return fail(err);
-    var writer: std.Io.Writer = .fixed(out);
-    strings.quoted(&writer, value) catch unreachable; // glint-ignore: Z026 -- `out` is the length it writes
-    return out;
+    var out = std.Io.Writer.Allocating.initCapacity(self.arena.allocator(), strings.quotedLength(value)) catch |err| return fail(err);
+    // Memory is all this writer can want.
+    strings.quoted(&out.writer, value) catch return error.OutOfMemory;
+    return out.written();
 }
 pub fn bytes(_: *Self, _: []const u8, _: *core.Context) Error!void {
     return error.UnsupportedValue;

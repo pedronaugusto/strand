@@ -22,6 +22,9 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
         skipped: u64 = 0,
         discarding: bool = false,
         ready: bool = false,
+        /// Private: A whole line there was no memory to parse, in `buffer`:
+        /// what the next `push` or `finish` goes on with.
+        unparsed: ?[]const u8 = null,
         finished: bool = false,
         bom_checked: bool = false,
         fault: ?Error = null,
@@ -123,13 +126,23 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
                 return .{ .failure = error.LineTooLong };
             }
             if (self.options.skip_blank and line.isBlank(bytes)) return .need_input;
+            return self.parse(bytes, backing, arena);
+        }
+        /// The line `bytes`, whole in `buffer`, as a record. One there is no
+        /// memory for is kept for the next call, and is not at fault.
+        fn parse(self: *Self, bytes: []const u8, backing: *const core.Backing, arena: *core.Arena) Status {
+            self.unparsed = null;
             var options = self.options.parse;
             options.limits.allocation_bytes = self.allocationLeft();
             const value = Json.parseLeaky(T, arena.allocator(), bytes, options) catch |failure| {
                 const err = if (failure == error.OutOfMemory and backing.limited) error.AllocationLimit else failure;
+                if (err == error.OutOfMemory) {
+                    self.unparsed = bytes;
+                    return .{ .failure = err };
+                }
                 self.fault = err;
                 if (err == error.AllocationLimit) self.release(arena);
-                if (self.options.on_malformed == .skip and err != error.OutOfMemory and err != error.AllocationLimit) {
+                if (self.options.on_malformed == .skip and err != error.AllocationLimit) {
                     self.skipped += 1;
                     return .need_input;
                 }
@@ -137,6 +150,22 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
             };
             return .{ .record = .{ .value = value, .line = bytes, .number = self.number, .offset = self.record_offset } };
         }
+        /// The line there was no memory to parse, parsed now, or null where
+        /// there is none.
+        fn again(self: *Self, backing: *const core.Backing, arena: *core.Arena) ?Status {
+            const bytes = self.unparsed orelse return null;
+            _ = arena.reset(.retain_capacity);
+            return self.parse(bytes, backing, arena);
+        }
+        /// Takes bytes of `chunk` up to the end of the next record, or all of
+        /// them where none ends: `consumed` says how many, whatever the status,
+        /// and the next call is given what is after them. A record's value and
+        /// bytes are good until the next `push`, `finish` or `deinit`.
+        ///
+        /// A line that is refused is passed over, and the call after goes on
+        /// with the one after it. `error.OutOfMemory` refuses none: the next
+        /// call, with whatever is left to give it, an empty `chunk` too, goes
+        /// on with the line there was no memory for.
         pub fn push(self: *Self, chunk: []const u8) Result {
             var backing: core.Backing = .{ .gpa = self.gpa, .limit = self.allocationLeft().raw(), .live = self.arena_resident_bytes };
             // The arena for this call: its nodes are counted, and its state is
@@ -150,6 +179,7 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
         }
         fn pushWith(self: *Self, chunk: []const u8, backing: *core.Backing, arena: *core.Arena) Result {
             if (self.finished) return .{ .consumed = 0, .status = .{ .failure = error.Finished } };
+            if (self.again(backing, arena)) |status| if (status != .need_input) return .{ .consumed = 0, .status = status };
             self.advance(arena);
             var at: usize = 0;
             var recovery: usize = 0;
@@ -188,8 +218,12 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
             }
             return .{ .consumed = at, .status = .need_input };
         }
+        /// Ends the input: a line it left without a terminator is what
+        /// `Options.final_record` says, and `push` is `error.Finished` from here
+        /// on. After `error.OutOfMemory`, from the last `push` or from this,
+        /// `finish` returns the record there was no memory for.
         pub fn finish(self: *Self) Result {
-            if (self.finished) return .{ .consumed = 0, .status = .need_input };
+            if (self.finished and self.unparsed == null) return .{ .consumed = 0, .status = .need_input };
             var backing: core.Backing = .{ .gpa = self.gpa, .limit = self.allocationLeft().raw(), .live = self.arena_resident_bytes };
             // The arena for this call: its nodes are counted, and its state is
             // the decoder's again when the call ends.
@@ -198,8 +232,10 @@ pub fn Decoder(comptime T: type, comptime shape: json.Shape) type {
                 self.arena.state = arena.inner.state;
                 self.arena_resident_bytes = backing.live;
             }
-            self.advance(&arena);
             self.finished = true;
+            // A line kept is whole, and nothing was taken after it.
+            if (self.again(&backing, &arena)) |status| return .{ .consumed = 0, .status = status };
+            self.advance(&arena);
             if (self.discarding or self.used == 0) return .{ .consumed = 0, .status = .need_input };
             return .{ .consumed = 0, .status = switch (self.options.final_record) {
                 .accept => self.record(false, &backing, &arena),

@@ -3767,6 +3767,78 @@ test "a pretty record there was no memory to join is read whole by the next call
     try testing.expect(stopped > 0);
 }
 
+test "a line there was no memory to push or to parse is what the next push or finish goes on with" {
+    const Text = struct { a: []const u8 };
+    const long = "{\"a\":\"\\n" ++ @as([300]u8, @splat('x')) ++ "\"}";
+    const lines = "\xef\xbb\xbf" ++ long ++ "\n\n[\n{\"a\":\"\\tb\"}\n{\"a\":\"\\tc\"}";
+    const expected = [_]struct { text: []const u8, number: u64, offset: u64 }{
+        .{ .text = "\n" ++ @as([300]u8, @splat('x')), .number = 1, .offset = 3 },
+        .{ .text = "\tb", .number = 4, .offset = 3 + long.len + "\n\n[\n".len },
+        .{ .text = "\tc", .number = 5, .offset = 3 + long.len + "\n\n[\n{\"a\":\"\\tb\"}\n".len },
+    };
+    // The last line with its terminator, held by a push, and without, by finish.
+    for ([_][]const u8{ lines, lines ++ "\n" }) |input| for ([_]usize{ 1, 7, 100, input.len }) |chunk| {
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+            var decoder: jsonl.Decoder(Text) = .init(failing.allocator(), .{ .on_malformed = .skip });
+            defer decoder.deinit();
+            var refused = false;
+            var read: usize = 0;
+            var taken: usize = 0;
+            while (true) {
+                const ending = taken == input.len;
+                const result = if (ending) decoder.finish() else decoder.push(input[taken..@min(input.len, taken + chunk)]);
+                taken += result.consumed;
+                switch (result.status) {
+                    .need_input => if (ending) break,
+                    .failure => |err| {
+                        try testing.expectEqual(error.OutOfMemory, err);
+                        try testing.expect(!refused);
+                        refused = true;
+                        failing.fail_index = std.math.maxInt(usize);
+                    },
+                    .record => |record| {
+                        try testing.expect(read < expected.len);
+                        try testing.expectEqualStrings(expected[read].text, record.value.a);
+                        try testing.expectEqual(expected[read].number, record.number);
+                        try testing.expectEqual(expected[read].offset, record.offset);
+                        read += 1;
+                    },
+                }
+            }
+            try testing.expectEqual(expected.len, read);
+            try testing.expectEqual(@as(u64, 1), decoder.skipped);
+            try testing.expectEqual(error.Finished, decoder.push("{}").status.failure);
+            if (!refused) break;
+        }
+        // The line buffer, and what each line's text is unescaped into.
+        try testing.expect(at >= 2);
+    };
+}
+
+test "a pushed line there is never memory for is held through every call" {
+    const Text = struct { a: []const u8 };
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+    var decoder: jsonl.Decoder(Text) = .init(failing.allocator(), .{});
+    defer decoder.deinit();
+    const input = "{\"a\":\"\\nb\"}\n";
+    for (input[0 .. input.len - 1]) |*byte| try testing.expect(decoder.push(byte[0..1]).status == .need_input);
+    failing.fail_index = failing.alloc_index;
+    const first = decoder.push("\n{}\n");
+    try testing.expectEqual(@as(usize, 1), first.consumed);
+    try testing.expectEqual(error.OutOfMemory, first.status.failure);
+    for ([_][]const u8{ "{}\n", "" }) |more| {
+        const result = decoder.push(more);
+        try testing.expectEqual(@as(usize, 0), result.consumed);
+        try testing.expectEqual(error.OutOfMemory, result.status.failure);
+    }
+    for (0..2) |_| try testing.expectEqual(error.OutOfMemory, decoder.finish().status.failure);
+    failing.fail_index = std.math.maxInt(usize);
+    try testing.expectEqualStrings("\nb", decoder.finish().status.record.value.a);
+    try testing.expect(decoder.finish().status == .need_input);
+}
+
 test "a read that fails while a byte-order mark is looked for leaves the mark for the next call" {
     const mark = "\xef\xbb\xbf";
     for ([_]bool{ false, true }) |separated| {

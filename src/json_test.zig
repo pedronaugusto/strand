@@ -43,6 +43,22 @@ test "S2 JSON core write and union" {
     try std.testing.expectError(error.NumberOutOfRange, json.parse(u8, std.testing.allocator, "1.5", .{}));
 }
 
+test "zero is an integer whatever its exponent" {
+    for ([_][]const u8{ "0e99999999999999999999", "0E-99999999999999999999", "0.00e+99999999999999999999", "-0e99999999999999999999", "0.0e-9223372036854775808", "0e400" }) |input| {
+        inline for (.{ i64, u8, u128 }) |T| {
+            var zero = try json.parse(T, std.testing.allocator, input, .{});
+            defer zero.deinit();
+            try std.testing.expectEqual(@as(T, 0), zero.value);
+            var too = try json.json5.parse(T, std.testing.allocator, input, .{});
+            defer too.deinit();
+            try std.testing.expectEqual(@as(T, 0), too.value);
+        }
+    }
+    for ([_][]const u8{ "1e99999999999999999999", "1e-99999999999999999999" }) |input| {
+        try std.testing.expectError(error.NumberOutOfRange, json.parse(i64, std.testing.allocator, input, .{}));
+    }
+}
+
 test "S2 native Value lexemes, truncations and exact policies" {
     const input = "{\"a\":[1e9999,true,null,\"x\\n\"]}";
     var value = try json.parse(json.Value, std.testing.allocator, input, .{});

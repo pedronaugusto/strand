@@ -3,9 +3,10 @@ const std = @import("std");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
 const work = @import("../core/work.zig");
-/// A number as a `T`: any number whose value is whole and in range, or under
-/// `Integers.digits` only one written as an integer (digits, a minus only for
-/// a signed type), anything else `UnexpectedType`.
+/// A number as a `T`: any number whose value is whole and in range, and any
+/// other is `NumberOutOfRange`. Under `Integers.digits` only one written as an
+/// integer (digits, a minus only for a signed type), and one written in
+/// another way is `UnexpectedType`.
 pub inline fn integer(comptime T: type, text: []const u8, c: *core.Context) core.DecodeError!T {
     try c.chargeWork(text.len);
     if (plain(T, text)) |value| {
@@ -66,11 +67,6 @@ fn spelled(comptime T: type, text: []const u8) core.DecodeError!T {
     const exponent_at = std.mem.findAny(u8, text, "eE") orelse text.len;
     const dot = std.mem.findScalar(u8, text[0..exponent_at], '.');
     const fraction = if (dot) |at| exponent_at - at - 1 else 0;
-    var exponent: i64 = 0;
-    if (exponent_at != text.len) {
-        exponent = std.fmt.parseInt(i64, text[exponent_at + 1 ..], 10) catch return error.NumberOutOfRange;
-    }
-    const shift = aegis.int.Checked(i64).init(exponent).sub(std.math.cast(i64, fraction) orelse return error.NumberOutOfRange) catch return error.NumberOutOfRange;
     const digits = exponent_at - start - @intFromBool(dot != null);
     var trailing: usize = 0;
     var at = exponent_at;
@@ -80,7 +76,13 @@ fn spelled(comptime T: type, text: []const u8) core.DecodeError!T {
         if (text[at] != '0') break;
         trailing += 1;
     }
+    // Zero is zero whatever its exponent.
     if (trailing == digits) return 0;
+    var exponent: i64 = 0;
+    if (exponent_at != text.len) {
+        exponent = std.fmt.parseInt(i64, text[exponent_at + 1 ..], 10) catch return error.NumberOutOfRange;
+    }
+    const shift = aegis.int.Checked(i64).init(exponent).sub(std.math.cast(i64, fraction) orelse return error.NumberOutOfRange) catch return error.NumberOutOfRange;
     const trim: usize = if (shift.compare(.init(0)) == .lt) aegis.int.cast(usize, (shift.mul(-1) catch return error.NumberOutOfRange).raw()) catch return error.NumberOutOfRange else 0;
     if (trim > trailing) return error.NumberOutOfRange;
     const magnitude_type = @Int(.unsigned, @max(@typeInfo(T).int.bits, 4)); // wide enough for the ten each digit is scaled by; the range of `T` is checked at the end

@@ -1132,6 +1132,82 @@ test "a follower goes on at the start of the line a read was stopped in" {
     }
 }
 
+/// The next answer of `follower`, a line refused for its length included.
+fn give(follower: *Follower(Event)) !Given {
+    if (follower.next(testing.io)) |line| {
+        return .{ .kind = line.value.kind[0], .number = line.number, .offset = line.offset };
+    } else |err| if (err == error.LineTooLong) {
+        return .{ .kind = '!', .number = follower.reader.lines.number, .offset = follower.reader.lines.offset };
+    } else return err;
+}
+
+test "a follower goes on at the start of the record there was no memory for" {
+    // Each kind has an escape, so that each record needs memory of its own.
+    const long = "{\"kind\":\"" ++ @as([60]u8, @splat('x')) ++ "\"}\n";
+    const cases = [_]struct { input: []const u8, reader: @FieldType(Follower(Event).Options, "reader") }{
+        .{
+            .input = "{\"kind\":\"a\\t\"}\n\nnot json\n{\"kind\":\"c\\t\"}\r\n" ++ long ++ "{\"kind\":\"b\\t\"}\n",
+            .reader = .{},
+        },
+        .{
+            .input = "\x1e{\"kind\":\"a\\t\"}\n\nto\x1e{\"ki\x1e{\"kind\":\"c\\t\"}\n\x1e" ++ long ++ "\x1e{\"kind\":\"b\\t\"}\n",
+            .reader = .{ .record_separator = true },
+        },
+        .{
+            .input = "{\n\"kind\":\n\"a\\t\"\n}\n\nnot json\n{\n\"kind\":\"c\\t\"}\n" ++ long ++ "{\"kind\":\"b\\t\"\n}\n",
+            .reader = .{ .format = .pretty },
+        },
+    };
+    for (cases) |case| {
+        var options: Follower(Event).Options = .{ .reader = case.reader };
+        options.reader.max_line_bytes = .fromRaw(24);
+        options.reader.on_malformed = .skip;
+        for ([_]usize{ 1, 64 }) |buffer| {
+            var fixture = try Fixture.init(case.input, buffer);
+            defer fixture.deinit();
+            var want: [4]Given = undefined;
+            var skipped: u64 = undefined;
+            {
+                var source = fixture.file.reader(testing.io, fixture.buffer);
+                var follower: Follower(Event) = .init(testing.allocator, &source, options);
+                defer follower.deinit(testing.io);
+                for (&want, "ac!b") |*one, kind| {
+                    one.* = try give(&follower);
+                    try testing.expectEqual(kind, one.kind);
+                }
+                skipped = follower.reader.lines.skipped;
+            }
+            var at: usize = 0;
+            while (true) : (at += 1) {
+                var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at, .resize_fail_index = 0 });
+                var source = fixture.file.reader(testing.io, fixture.buffer);
+                var follower: Follower(Event) = .init(failing.allocator(), &source, options);
+                defer follower.deinit(testing.io);
+                var refused = false;
+                for (want) |one| {
+                    const got = give(&follower) catch |err| again: {
+                        try testing.expectEqual(error.OutOfMemory, err);
+                        try testing.expect(!refused);
+                        refused = true;
+                        failing.fail_index = std.math.maxInt(usize);
+                        // Another follower may start where this one stands.
+                        var other_buffer: [64]u8 = undefined;
+                        var other_source = fixture.file.reader(testing.io, &other_buffer);
+                        var other: Follower(Event) = try .resumeFrom(testing.allocator, testing.io, &other_source, try follower.checkpoint(testing.io), options);
+                        defer other.deinit(testing.io);
+                        try testing.expectEqual(one, try give(&other));
+                        break :again try give(&follower);
+                    };
+                    try testing.expectEqual(one, got);
+                }
+                try testing.expectEqual(skipped, follower.reader.lines.skipped);
+                if (!refused) break;
+            }
+            try testing.expect(at != 0);
+        }
+    }
+}
+
 test "a line refused as too long before it was finished is refused once, over reads that are stopped" {
     var n: u32 = 1;
     while (true) : (n += 1) {

@@ -381,9 +381,9 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         /// waited. A file that has not grown between two waits has stopped,
         /// and that is when the path is worth looking at again.
         size_seen: ?u64 = null,
-        /// Private: The file stands inside the record `recordStart` names,
-        /// which a read that failed or was canceled left half-read: the next
-        /// `next` rewinds to it first.
+        /// Private: The file stands inside the record `recordStart` names, or
+        /// behind it, which a read that failed or was canceled left half-read
+        /// or there was no memory for: the next `next` rewinds to it first.
         behind: bool = false,
 
         const Self = @This();
@@ -407,7 +407,8 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         /// that is when the file position is a line boundary, which is what
         /// makes the offset in it one a reader can be started at. After a
         /// read that failed or was canceled it is where the line that read
-        /// was in begins.
+        /// was in begins, and after `error.OutOfMemory` where the record there
+        /// was no memory for does.
         pub fn checkpoint(self: *Self, io: std.Io) CheckpointError!Checkpoint {
             const at: strand.Reader(T, shape).Start = if (self.behind) self.reader.lines.recordStart() else .{
                 .offset = self.source.logicalPos(),
@@ -526,8 +527,9 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
         /// cancellation point even on a file that is growing fast enough that
         /// it never waits.
         ///
-        /// No part of a line is lost to a read that fails or is canceled: the
-        /// next call goes back to where that line begins and reads it whole.
+        /// No part of a line is lost to a read that fails or is canceled, or to
+        /// memory there is none of: the next call goes back to where that line
+        /// begins and reads it whole.
         ///
         /// Ownership: exactly `Reader.next`'s. The returned `Line` borrows the
         /// reader's line buffer and arena, and the next call takes both back.
@@ -550,6 +552,10 @@ pub fn Follower(comptime T: type, comptime shape: json.Shape) type {
                     error.ReadFailed => {
                         self.behind = true;
                         return self.readFault();
+                    },
+                    error.OutOfMemory => {
+                        self.behind = true;
+                        return error.OutOfMemory;
                     },
                     else => |other| return other,
                 }

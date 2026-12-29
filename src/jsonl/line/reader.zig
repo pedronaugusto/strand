@@ -478,8 +478,9 @@ pub const LineReader = struct {
     /// returned `null` under `require_terminator`, it is the place of the
     /// record the stream ended in the middle of: the offset to put the
     /// stream back at, and the start to `reset` to, to read that record
-    /// again once it is finished. After `error.ReadFailed` it is the place of
-    /// the record that read was in, for a stream that can be put back there.
+    /// again once it is finished. After `error.ReadFailed` and
+    /// `error.OutOfMemory` it is the place of the record that call was in, for
+    /// a stream that can be put back there.
     pub fn recordStart(self: *const LineReader) Start {
         return .{ .offset = self.record_offset, .lines_before = self.record_number };
     }
@@ -878,7 +879,9 @@ pub const LineReader = struct {
                         line.over = true;
                         self.line_buf.writer.end = 0;
                     } else self.line_buf.writer.writeAll(segment) catch {
-                        // Nothing of `segment` is taken or looked at yet.
+                        // Nothing of `segment` is taken or looked at yet, and
+                        // what was torn before its separator is counted.
+                        self.record_offset = line.record_at.?;
                         self.begun = .{ .separated = line };
                         return error.OutOfMemory;
                     };

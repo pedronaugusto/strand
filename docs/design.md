@@ -366,7 +366,7 @@ once. A `LineReader` with no memory to grow keeps what it has taken of the line,
 was doing with it, so the next call goes on in the middle of it; a whole record there was no memory to
 parse is given back to it, and is the next one again; a joined record is kept by who joins it,
 since only that knows where the record ends. `Tail` parses the same way backwards, keeping its place at a line there was no memory to parse, and `Tail.last` copies the lines into
-one owner and parses them there. A `Follower` has a file it can seek, so after a read that failed it goes
+one owner and parses them there. A `Follower` has a file it can seek, so after a read that failed, or a record there was no memory for, it goes
 back to where the line that read was in begins. `keep` on every reader is `core.clone`: checked,
 bounded and owned.
 

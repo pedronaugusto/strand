@@ -52,6 +52,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A ZON hexadecimal literal with a point or an exponent is read into an integer by its digits, so that one of more than 113 bits is the number written.
 - An `xml.Element` field whose element begins with text or an attribute is `error.UnexpectedType`, where it was an element named `$text` or `@name`, which `xml.write` refuses.
 - A zero is read into an integer whatever its exponent, in JSON, JSON5 and the formats that read numbers as JSON does: `0e99999999999999999999` was `error.NumberOutOfRange`.
+- `json.schema.of`, for what is read, names the aliases of an enum constant beside its name.
 - An array of bytes with `.as = .text` is read in CSV, INI, .env, urlencoded and XML, which refused it with `error.UnexpectedType`, and in YAML where its text looks like a number.
 
 ### Changed

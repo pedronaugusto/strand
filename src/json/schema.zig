@@ -186,7 +186,7 @@ const Gen = struct {
     fn tuple(comptime g: Gen, comptime T: type, comptime path: []const u8) []const u8 {
         const i = @typeInfo(T).@"struct";
         var items: []const u8 = "";
-        for (i.field_types, i.field_attrs, 0..) |F, attrs, k| items = items ++ (if (k == 0) "" else ",") ++ (constant(F, if (attrs.@"comptime") attrs.defaultValue(F) else null) orelse g.schema(F, .{}, std.fmt.comptimePrint("{s}[{d}]", .{ path, k })));
+        for (i.field_types, i.field_attrs, 0..) |F, attrs, k| items = items ++ (if (k == 0) "" else ",") ++ (constant(F, if (attrs.@"comptime") attrs.defaultValue(F) else null, g.options.direction) orelse g.schema(F, .{}, std.fmt.comptimePrint("{s}[{d}]", .{ path, k })));
         return std.fmt.comptimePrint("{{\"type\":\"array\",\"prefixItems\":[{s}],\"items\":false,\"minItems\":{d},\"maxItems\":{d}}}", .{ items, i.field_types.len, i.field_types.len });
     }
 
@@ -246,7 +246,7 @@ const Gen = struct {
                 "true"
             else if (@hasField(@TypeOf(declared), "codec"))
                 (if (@hasDecl(declared.codec, "strand_json_schema")) declared.codec.strand_json_schema else @compileError(path ++ "." ++ name ++ ": a field codec declares its schema as `strand_json_schema`"))
-            else if (constant(F, if (m.constant) descriptor.default(m.Owner, name) else null)) |one|
+            else if (constant(F, if (m.constant) descriptor.default(m.Owner, name) else null, g.options.direction)) |one|
                 one
             else if (@hasField(@TypeOf(declared), "range"))
                 numberIn(F, declared.range)
@@ -340,15 +340,19 @@ const Gen = struct {
 };
 
 /// The schema of a comptime field, whose value `only` is part of its type: that value
-/// alone, where it is one a word, a number or a string spells; null for the
-/// type's own schema.
-fn constant(comptime F: type, comptime only: ?F) ?[]const u8 {
+/// alone, where it is one a word, a number or a string spells, an enum's by
+/// each of its names where it is read; null for the type's own schema.
+fn constant(comptime F: type, comptime only: ?F, comptime direction: Direction) ?[]const u8 {
     if (descriptor.has(F, "strand_json_schema") or descriptor.has(F, "strandSerialize")) return null;
     const value = only orelse return null;
     const spelled: []const u8 = switch (@typeInfo(F)) {
         .bool => if (value) "true" else "false",
         .int, .comptime_int, .comptime_float => std.fmt.comptimePrint("{d}", .{value}),
-        .@"enum" => string(descriptor.variant(F, @tagName(value)).name),
+        .@"enum" => blk: {
+            const v = descriptor.variant(F, @tagName(value));
+            if (direction == .decode and v.aliases.len != 0) return "{\"enum\":[" ++ list(&[_][]const u8{v.name} ++ v.aliases) ++ "]}";
+            break :blk string(v.name);
+        },
         else => return null,
     };
     return "{\"const\":" ++ spelled ++ "}";

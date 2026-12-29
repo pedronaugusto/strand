@@ -273,6 +273,22 @@ test "a field that is passed over when it is read may be anything" {
     try agree(Stamped, "{\"id\":1,\"width\":1}", false);
 }
 
+test "an enum constant is read by each of its names and written by one" {
+    const Kind = enum {
+        log,
+        metric,
+        pub const strand = .{ .variants = .{ .log = .{ .aliases = &.{"journal"} } } };
+    };
+    const Line = struct {
+        comptime kind: Kind = .log,
+        seq: u32,
+    };
+    try agree(Line, "{\"kind\":\"log\",\"seq\":1}", true);
+    try agree(Line, "{\"kind\":\"journal\",\"seq\":1}", true);
+    try agree(Line, "{\"kind\":\"metric\",\"seq\":1}", false);
+    try expectSchema(Line, .{ .dialect = false, .direction = .encode }, "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"log\"},\"seq\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}},\"required\":[\"kind\",\"seq\"],\"additionalProperties\":false}");
+}
+
 /// Every value strand writes for `T` matches both schemas derived for it:
 /// what is written, and what is read (what is written is read back).
 fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {

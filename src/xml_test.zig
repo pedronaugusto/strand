@@ -663,6 +663,29 @@ test "what is refused is placed in the input as it was given, its byte-order mar
     }
 }
 
+test "UTF-16 that is no text is refused where it stops being it" {
+    const Case = struct { units: []const u16, tail: []const u8 = "", at: usize };
+    for ([_]Case{
+        // Half of a pair: a first alone, at the end, and a second alone.
+        .{ .units = &.{ '<', 'a', '>', 0xD83D, '<', '/', 'a', '>' }, .at = 8 },
+        .{ .units = &.{ '<', 'a', '>', 0xD83D, 0xDE00, 0xD83D }, .at = 12 },
+        .{ .units = &.{ '<', 'a', '>', 0xDE00, '<', '/', 'a', '>' }, .at = 8 },
+        // Half of a unit.
+        .{ .units = &.{ '<', 'a', '/', '>' }, .tail = " ", .at = 10 },
+    }) |case| for ([_]std.lang.Endian{ .little, .big }) |endian| {
+        var input: std.Io.Writer.Allocating = .init(gpa);
+        defer input.deinit();
+        try input.writer.writeInt(u16, 0xFEFF, endian);
+        for (case.units) |unit| try input.writer.writeInt(u16, unit, endian);
+        try input.writer.writeAll(case.tail);
+        var d: core.Diagnostics = .{};
+        try std.testing.expectError(error.InvalidUtf8, xml.parse(xml.Element, gpa, input.written(), .{ .diagnostics = &d }));
+        try std.testing.expectEqual(case.at, d.offset);
+        try std.testing.expectEqual(@as(usize, 1), d.line);
+        try std.testing.expectEqual(case.at + 1, d.column);
+    };
+}
+
 fn sweep(a: std.mem.Allocator) !void {
     const input = "<!DOCTYPE r [<!ENTITY e \"&#x41;<b>x</b>\">]><r k=\"v&amp;\">t&e;<c><d/></c>&lt;</r>";
     var parsed = try xml.parseOwned(xml.Element, a, input, .{});

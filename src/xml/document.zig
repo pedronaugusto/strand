@@ -587,7 +587,11 @@ pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, o
     if (doc.mark == .utf8) {
         doc.source = input[3..];
     } else if (doc.mark.endian()) |endian| {
-        doc.transcoded = try transcode(c, allocator, input[2..], endian);
+        doc.transcoded = transcode(c, allocator, input[2..], endian, failed_at) catch |err| {
+            // Past the byte-order mark.
+            failed_at.* += 2;
+            return err;
+        };
         doc.source = doc.transcoded.?;
         doc.borrowed = false;
     }
@@ -609,15 +613,36 @@ pub fn read(c: *core.Context, allocator: std.mem.Allocator, input: []const u8, o
     return doc;
 }
 
-/// A UTF-16 document's units, after its byte-order mark, as UTF-8.
-fn transcode(c: *core.Context, allocator: std.mem.Allocator, body: []const u8, endian: std.lang.Endian) Error![]u8 {
-    if (body.len % 2 != 0) return error.InvalidUtf8;
-    const units = try allocator.alloc(u16, body.len / 2);
+/// A UTF-16 document's units, after its byte-order mark, as UTF-8. Where they
+/// are not text, `failed_at` is the byte of `body` they stop being it at.
+fn transcode(c: *core.Context, allocator: std.mem.Allocator, body: []const u8, endian: std.lang.Endian, failed_at: *usize) Error![]u8 {
+    failed_at.* = 0;
+    if (body.len % 2 != 0) {
+        failed_at.* = body.len - 1;
+        return error.InvalidUtf8;
+    }
+    const units = allocator.alloc(u16, body.len / 2) catch return if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory;
     defer allocator.free(units);
     for (units, 0..) |*u, i| u.* = std.mem.nativeToLittle(u16, std.mem.readInt(u16, body[i * 2 ..][0..2], endian));
     try c.chargeWork(body.len);
     return std.unicode.utf16LeToUtf8Alloc(allocator, units) catch |err| return switch (err) {
         error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
-        else => error.InvalidUtf8,
+        else => {
+            failed_at.* = unpaired(units) * 2;
+            return error.InvalidUtf8;
+        },
     };
+}
+/// Which of `units`, little-endian ones that are not UTF-16, is the first that
+/// is half of a pair without the other.
+fn unpaired(units: []const u16) usize {
+    var i: usize = 0;
+    while (i < units.len) : (i += 1) {
+        const unit = std.mem.littleToNative(u16, units[i]);
+        if (std.unicode.utf16IsLowSurrogate(unit)) return i;
+        if (!std.unicode.utf16IsHighSurrogate(unit)) continue;
+        if (i + 1 == units.len or !std.unicode.utf16IsLowSurrogate(std.mem.littleToNative(u16, units[i + 1]))) return i;
+        i += 1;
+    }
+    return units.len;
 }

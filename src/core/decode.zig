@@ -750,20 +750,20 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     if (i.is_tuple) {
                         const header = try self.start(.tuple);
                         defer self.context.leave();
-                        var count: usize = 0;
-                        inline for (i.field_attrs) |attrs| if (!attrs.@"comptime") {
-                            count += 1;
-                        };
-                        if (header.len) |n| if (n != count) return error.UnexpectedType;
+                        if (header.len) |n| if (n != i.field_names.len) return error.UnexpectedType;
                         var value: T = undefined;
-                        comptime var position = 0;
-                        inline for (i.field_names, i.field_attrs) |name, attrs| {
-                            if (attrs.@"comptime") continue;
+                        inline for (i.field_names, i.field_attrs, 0..) |name, attrs, position| {
                             const F = @FieldType(T, name);
                             const mark = self.enterElement(position);
-                            @field(value, name) = if (try self.keptByNull(F, comptime descriptor.field(T, name).value())) try self.zero(F) else try self.readField(T, name);
+                            if (comptime attrs.@"comptime") {
+                                // A constant of the type: the element holds that
+                                // value, as it is written, or the tuple is not one.
+                                const found = try self.read(F, comptime descriptor.field(T, name).value());
+                                if (!descriptor.same(F, found, @field(@as(T, undefined), name))) return error.UnexpectedType;
+                            } else {
+                                @field(value, name) = if (try self.keptByNull(F, comptime descriptor.field(T, name).value())) try self.zero(F) else try self.readField(T, name);
+                            }
                             self.leaveElement(mark);
-                            position += 1;
                         }
                         try self.end();
                         return value;

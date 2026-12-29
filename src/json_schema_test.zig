@@ -289,6 +289,27 @@ test "an enum constant is read by each of its names and written by one" {
     try expectSchema(Line, .{ .dialect = false, .direction = .encode }, "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"log\"},\"seq\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}},\"required\":[\"kind\",\"seq\"],\"additionalProperties\":false}");
 }
 
+test "a tuple's constant is an element with its one value, read as it is written" {
+    const Kind = enum {
+        log,
+        metric,
+        pub const strand = .{ .variants = .{ .log = .{ .aliases = &.{"journal"} } } };
+    };
+    const Line = struct { comptime Kind = .log, bool, comptime u8 = 3 };
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try json.write(&out.writer, Line{ .log, true, 3 }, .{});
+    try testing.expectEqualStrings("[\"log\",true,3]", out.written());
+    try agree(Line, out.written(), true);
+    try agree(Line, "[\"journal\",false,3]", true);
+    try agree(Line, "[\"metric\",true,3]", false);
+    try agree(Line, "[\"log\",true,4]", false);
+    try agree(Line, "[true]", false);
+    var back = try json.parse(Line, testing.allocator, out.written(), .{});
+    defer back.deinit();
+    try testing.expectEqual(true, back.value[1]);
+}
+
 /// Every value strand writes for `T` matches both schemas derived for it:
 /// what is written, and what is read (what is written is read back).
 fn written(comptime T: type) fn (void, *shake.Case) anyerror!void {

@@ -423,6 +423,9 @@ const example_sources = [_][]const u8{
     "examples/settings.zig",
     "examples/json5.zig",
     "examples/environment.zig",
+    "examples/types.zig",
+    "examples/pick.zig",
+    "examples/rpc.zig",
 };
 
 // Build-only tooling belongs to a root invocation, never a consumer's dependency graph.

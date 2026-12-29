@@ -59,5 +59,23 @@ pub fn main() !void {
     std.debug.assert(std.mem.eql(u8, out.written(), "NAME=relay\nMOTD='Hello, world #1'\nNOTE=\"two\\nlines\"\n"));
     // --- README:dotenv ---
 
+    var environ_map: std.process.Environ.Map = .init(gpa);
+    defer environ_map.deinit();
+    try environ_map.put("HOME", "/home/ada");
+    try expanded(gpa, &environ_map);
     std.log.info("dotenv:\n{s}", .{out.written()});
+}
+
+const Env = struct { BASE: []const u8, LOG: []const u8, PORT: u16, PRICE: []const u8 };
+
+fn expanded(gpa: std.mem.Allocator, environ_map: *const std.process.Environ.Map) !void {
+    // --- README:variables ---
+    const text = "BASE=${HOME}/relay\nLOG=${BASE}/log\nPORT=${PORT:-8080}\nPRICE='${5}'\n";
+    var env = try strand.dotenv.parse(Env, gpa, text, .{ .variables = .{ .environment = environ_map } });
+    defer env.deinit();
+    // BASE=/home/ada/relay, LOG=/home/ada/relay/log, PORT=8080, PRICE=${5}
+    // --- README:variables ---
+    std.debug.assert(std.mem.eql(u8, env.value.LOG, "/home/ada/relay/log"));
+    std.debug.assert(env.value.PORT == 8080);
+    std.debug.assert(std.mem.eql(u8, env.value.PRICE, "${5}"));
 }

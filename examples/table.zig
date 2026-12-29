@@ -46,5 +46,25 @@ pub fn main() !void {
     }
     // --- README:csv ---
 
+    try exported(gpa);
     std.log.info("csv: {s}", .{out.written()});
+}
+
+/// A file RFC 4180 does not describe.
+fn exported(gpa: std.mem.Allocator) !void {
+    // --- README:dialect ---
+    const table =
+        "# exported 2026-12-28\n" ++
+        "station , celsius , note\n" ++
+        "Lisbon  , 21.5    , \"calm, \\\"dry\\\"\"\n" ++
+        "Oslo\n";
+    const Station = struct { station: []const u8, celsius: ?f64 = null, note: []const u8 = "" };
+    var stations = try strand.csv.parse([]const Station, gpa, table, .{
+        .dialect = .{ .comment = '#', .trim = true, .escape = '\\', .uneven = true },
+    });
+    defer stations.deinit();
+    // Lisbon, 21.5, `calm, "dry"`; Oslo with its defaults
+    // --- README:dialect ---
+    std.debug.assert(std.mem.eql(u8, stations.value[0].note, "calm, \"dry\""));
+    std.debug.assert(std.mem.eql(u8, stations.value[1].station, "Oslo") and stations.value[1].celsius == null);
 }

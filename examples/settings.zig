@@ -58,5 +58,27 @@ pub fn main() !void {
     std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(mysqld, "user").?, "%(name)s"));
     // --- README:ini ---
 
+    try referring(gpa);
     std.log.info("ini:\n{s}", .{out.written()});
+}
+
+/// Values that refer to each other, and a section the others fall back on.
+fn referring(gpa: std.mem.Allocator) !void {
+    // --- README:interpolation ---
+    var parsed = try strand.ini.parse(strand.ini.Value, gpa,
+        \\[DEFAULT]
+        \\home = /srv
+        \\
+        \\[relay]
+        \\data = %(home)s/relay
+        \\full = 90%%
+        \\
+    , .{ .dialect = .{ .interpolation = .basic, .default_section = "DEFAULT" } });
+    defer parsed.deinit();
+    const relay = parsed.value.section("relay").?;
+    // data = /srv/relay, full = 90%, home = /srv
+    // --- README:interpolation ---
+    std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(relay, "data").?, "/srv/relay"));
+    std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(relay, "full").?, "90%"));
+    std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(relay, "home").?, "/srv"));
 }

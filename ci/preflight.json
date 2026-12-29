@@ -89,6 +89,66 @@
       "imports": [
         "strand"
       ]
+    },
+    "zig build docs -- text-form": {
+      "source": "examples/types.zig",
+      "region": "text-form",
+      "imports": []
+    },
+    "zig build docs -- maps": {
+      "source": "examples/types.zig",
+      "region": "maps",
+      "imports": []
+    },
+    "zig build docs -- flatten": {
+      "source": "examples/types.zig",
+      "region": "flatten",
+      "imports": []
+    },
+    "zig build docs -- untagged": {
+      "source": "examples/types.zig",
+      "region": "untagged",
+      "imports": []
+    },
+    "zig build docs -- reader": {
+      "source": "examples/pick.zig",
+      "region": "reader",
+      "imports": []
+    },
+    "zig build docs -- go": {
+      "source": "examples/pick.zig",
+      "region": "go",
+      "imports": []
+    },
+    "zig build docs -- members": {
+      "source": "examples/pick.zig",
+      "region": "members",
+      "imports": []
+    },
+    "zig build docs -- pointer": {
+      "source": "examples/pick.zig",
+      "region": "pointer",
+      "imports": []
+    },
+    "zig build docs -- jsonrpc": {
+      "source": "examples/rpc.zig",
+      "region": "jsonrpc",
+      "imports": []
+    },
+    "zig build docs -- dialect": {
+      "source": "examples/table.zig",
+      "region": "dialect",
+      "imports": []
+    },
+    "zig build docs -- interpolation": {
+      "source": "examples/settings.zig",
+      "region": "interpolation",
+      "imports": []
+    },
+    "zig build docs -- variables": {
+      "source": "examples/environment.zig",
+      "region": "variables",
+      "imports": []
     }
   }
 }

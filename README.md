@@ -151,6 +151,7 @@ A type with a text of its own, a date or a version, is read and written as that 
 format, through its own `parse(text)` and `format(self, writer)`. It says so once by declaring
 `text_form`, or the field that holds it says `.as = .text`, which a type from elsewhere needs:
 
+<!-- BEGIN GENERATED zig build docs -- text-form -->
 ```zig
 const Date = struct {
     year: u16,
@@ -159,8 +160,17 @@ const Date = struct {
 
     /// `max_len`: the longest text `parse` is handed.
     pub const text_form = .{ .max_len = 10 };
-    pub fn parse(text: []const u8) error{InvalidDate}!Date { ... }
-    pub fn format(d: Date, w: *std.Io.Writer) std.Io.Writer.Error!void { ... }
+    pub fn parse(text: []const u8) error{InvalidDate}!Date {
+        if (text.len != 10 or text[4] != '-' or text[7] != '-') return error.InvalidDate;
+        return .{
+            .year = std.fmt.parseInt(u16, text[0..4], 10) catch return error.InvalidDate,
+            .month = std.fmt.parseInt(u8, text[5..7], 10) catch return error.InvalidDate,
+            .day = std.fmt.parseInt(u8, text[8..10], 10) catch return error.InvalidDate,
+        };
+    }
+    pub fn format(d: Date, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day });
+    }
 };
 const Release = struct {
     day: Date, // "2026-12-28"
@@ -168,6 +178,7 @@ const Release = struct {
     pub const strand = .{ .fields = .{ .version = .{ .as = .text } } };
 };
 ```
+<!-- END GENERATED -->
 
 What `parse` refuses is `error.SyntaxError`. The spelling goes through an optional, a list or
 a map to what it holds.
@@ -175,12 +186,14 @@ a map to what it holds.
 A map of any names is one of std's unmanaged hash maps, or `strand.core.Pairs(K, V)`, which
 keeps the entries as a slice in the order they came:
 
+<!-- BEGIN GENERATED zig build docs -- maps -->
 ```zig
 const Config = struct {
     ports: std.StringHashMapUnmanaged(u16) = .empty,
     limits: std.array_hash_map.Auto(Level, u32) = .empty, // keyed by an enum
 };
 ```
+<!-- END GENERATED -->
 
 A key is text, an enum's name, an integer's digits or the text of a type that spells itself;
 CBOR, MessagePack and YAML take a key of any scalar as it is. The map's memory is the parsed
@@ -193,16 +206,19 @@ which such keys do not slow.
 parent's, which is how several records share a part; a map keeps every member no field names,
 instead of refusing or losing it:
 
+<!-- BEGIN GENERATED zig build docs -- flatten -->
 ```zig
 const Page = struct { limit: u16 = 20, after: ?[]const u8 = null };
+const Rest = strand.core.Pairs([]const u8, strand.json.Value);
 const Query = struct {
     name: []const u8,
     page: Page = .{},
-    rest: strand.core.Pairs([]const u8, strand.json.Value),
+    rest: Rest,
     pub const strand = .{ .fields = .{ .page = .{ .flatten = true }, .rest = .{ .flatten = true } } };
 };
 // {"name":"x","limit":5,"color":"red"}
 ```
+<!-- END GENERATED -->
 
 A name that two of the records have is refused when it is compiled, a name given twice when it
 is read. A member not given takes what the flattened field's default holds, or its own default.
@@ -212,6 +228,7 @@ what it keeps.
 A union that says `.untagged = true` is written as what its arm holds and nothing else, and
 read as the first arm the value fits, so the narrower arm is declared first:
 
+<!-- BEGIN GENERATED zig build docs -- untagged -->
 ```zig
 const Port = union(enum) {
     number: u16,
@@ -221,6 +238,7 @@ const Port = union(enum) {
 };
 // [80,{"from":8000,"to":8080},"http"]
 ```
+<!-- END GENERATED -->
 
 A value that fits none is `error.UnknownVariant`. Each arm tried reads the value again, which
 counts as work against the limits. CSV, INI, .env and forms cannot go back and refuse such a
@@ -241,8 +259,9 @@ A document longer than memory, or one still arriving, is read off a `*std.Io.Rea
 `strand.json.Reader`, which holds one value at a time: an element or a member's value read as a
 type, or a token. This reads the rows of `{"count":2,"rows":[...]}` one by one:
 
+<!-- BEGIN GENERATED zig build docs -- reader -->
 ```zig
-var reader: strand.json.Reader = .init(gpa, &file_reader.interface, .{});
+var reader: strand.json.Reader = .init(gpa, input, .{});
 defer reader.deinit();
 try reader.begin(.object);
 while (try reader.member()) |name| {
@@ -255,6 +274,7 @@ while (try reader.member()) |name| {
     } else try reader.skip();
 }
 ```
+<!-- END GENERATED -->
 
 `next` hands out the tokens themselves. The limits are for each value, not the document. A
 value that is no `Row` is an error and the next `element` goes on behind it; damaged JSON ends
@@ -290,6 +310,7 @@ compile time: `json.Reading(shape)` is the same namespace for another `json.Shap
 such a reading's `ParseOptions` has no `duplicates`. `.nulls = .keep` lets `null` keep a
 value that has no null (a sequence or map emptied, a fresh value its type's zero).
 
+<!-- BEGIN GENERATED zig build docs -- go -->
 ```zig
 // As Go's encoding/json reads into the matching Go type.
 const GoJson = strand.json.Reading(.{ .duplicates = .merge, .nulls = .keep });
@@ -301,6 +322,7 @@ const go: GoJson.ParseOptions = .{
 };
 const value = try GoJson.parseLeaky(T, arena, bytes, go);
 ```
+<!-- END GENERATED -->
 
 That reading is held to Go 1.27 over 120 000 random documents. `json.parsePrefixLeaky` reads one
 value off the front of its input and says where it ended, leaving the rest.
@@ -317,6 +339,7 @@ it is, `json.intOf` reads an integer member, and a reader
 that has what it wants stops, the rest of the line unread. `finish` reads to the
 end and checks the bytes are one object.
 
+<!-- BEGIN GENERATED zig build docs -- members -->
 ```zig
 var members: strand.json.Members = undefined;
 members.init(line, .{});
@@ -324,6 +347,7 @@ while (try members.next()) |member| {
     if (member.is("seq")) seq = strand.json.intOf(u64, member.value);
 }
 ```
+<!-- END GENERATED -->
 
 A line can also be routed without checking it: `kindOf` reads its first key,
 `tagOf` the arm of a union it holds, and `memberOf` and `memberStringOf` one
@@ -333,6 +357,7 @@ A value deeper in is found by its JSON Pointer (RFC 6901), in the document's byt
 parsed value. `json.lookup` reads the bytes up to the value and checks what it reads, with
 nothing allocated; what it finds is a `json.Raw`:
 
+<!-- BEGIN GENERATED zig build docs -- pointer -->
 ```zig
 const name = try strand.json.lookup(bytes, "/jobs/0/name", .{}) orelse return error.NoJob;
 const text = try name.parse([]const u8, arena, .{});
@@ -341,6 +366,7 @@ const value = try strand.json.parseLeaky(strand.json.Value, arena, bytes, .{});
 const same = (try value.pointer("/jobs/0/name")).?.string;
 const jobs = value.get("jobs").?.array;
 ```
+<!-- END GENERATED -->
 
 `json.Value.eql` compares two values: numbers by what they are worth (`1` is `1.0`), objects in
 any order. The values of TOML, YAML, CBOR and MessagePack have `get`, `pointer` and `eql` too; a key
@@ -461,6 +487,7 @@ The writers take the structs `decode` gives, so what is read can be written back
 `params`, `result` and `data` are written as given, and each must be one JSON value;
 `beginResult` and `endResult` go around a result written in place.
 
+<!-- BEGIN GENERATED zig build docs -- jsonrpc -->
 ```zig
 const jsonrpc = strand.jsonrpc;
 
@@ -484,6 +511,7 @@ switch (message) {
     .notification, .result, .failure => {},
 }
 ```
+<!-- END GENERATED -->
 
 ## ZON
 
@@ -631,6 +659,7 @@ while (try rows.next()) |row| {
 
 Files that RFC 4180 does not describe are read by a dialect that does:
 
+<!-- BEGIN GENERATED zig build docs -- dialect -->
 ```zig
 const table =
     "# exported 2026-12-28\n" ++
@@ -644,6 +673,7 @@ var stations = try strand.csv.parse([]const Station, gpa, table, .{
 defer stations.deinit();
 // Lisbon, 21.5, `calm, "dry"`; Oslo with its defaults
 ```
+<!-- END GENERATED -->
 
 `comment` makes a line that begins with it none, `trim` takes the spaces and tabs around a
 field off (what is in quotes is kept), and `escape` is a byte that takes the one after it as
@@ -939,6 +969,7 @@ std.debug.assert(std.mem.eql(u8, strand.ini.Value.text(mysqld, "user").?, "%(nam
 A file that configparser resolves names its interpolation and its default section, whose
 keys every other section has where it gives none of its own:
 
+<!-- BEGIN GENERATED zig build docs -- interpolation -->
 ```zig
 var parsed = try strand.ini.parse(strand.ini.Value, gpa,
     \\[DEFAULT]
@@ -953,6 +984,7 @@ defer parsed.deinit();
 const relay = parsed.value.section("relay").?;
 // data = /srv/relay, full = 90%, home = /srv
 ```
+<!-- END GENERATED -->
 
 `.basic` is configparser's `%(name)s`, `.extended` its `${name}` and `${section:name}`. A
 reference to no key is `error.SyntaxError`, and one that comes back to itself
@@ -1023,11 +1055,14 @@ std.debug.assert(std.mem.eql(u8, out.written(), "NAME=relay\nMOTD='Hello, world 
 the file (`.file`), or by those and then a map of names you hand it, the process's
 environment say:
 
+<!-- BEGIN GENERATED zig build docs -- variables -->
 ```zig
 const text = "BASE=${HOME}/relay\nLOG=${BASE}/log\nPORT=${PORT:-8080}\nPRICE='${5}'\n";
 var env = try strand.dotenv.parse(Env, gpa, text, .{ .variables = .{ .environment = environ_map } });
+defer env.deinit();
 // BASE=/home/ada/relay, LOG=/home/ada/relay/log, PORT=8080, PRICE=${5}
 ```
+<!-- END GENERATED -->
 
 A name with no value and no default is empty text, as in python-dotenv. In single quotes
 nothing is expanded, and the writer puts a value with a `$` in them, so that it reads back

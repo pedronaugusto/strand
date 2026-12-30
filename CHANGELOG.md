@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-31
+
 ### Breaking
 
 - `json.MembersError` has `OutOfMemory` and `AllocationLimit`, which only a `json.Members` under `MembersOptions.raw = .syntax` fails with: an exhaustive `switch` over it names them. `json.Members.next`, `json.Members.finish` and `json.Members.Phase.failed` have that set.
@@ -21,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Reading a union takes the stack of the arm it reads. In a build without optimisation it took that of every arm the union has, 197 KiB for one of twenty arms, most of what a small task's stack is.
+- Pins preflight 0.27.3.
 
 ## [0.19.0] - 2026-12-29
 
@@ -1325,7 +1328,8 @@ First release: the line layer over `std.json`, and nothing else.
   awkward inputs, with the line numbering checked against an index scan that
   shares no code with the package.
 
-[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/pedronaugusto/strand/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/pedronaugusto/strand/compare/v0.18.0...v0.19.0
 [0.15.0]: https://github.com/pedronaugusto/strand/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/pedronaugusto/strand/compare/v0.13.1...v0.14.0

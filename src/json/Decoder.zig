@@ -29,6 +29,42 @@ const json5_capabilities: core.Capabilities = blk: {
 /// more escapes, more numbers and more white space (`json5.zig`).
 pub const Grammar = enum { json, jsonc, json5 };
 
+/// Which of the containers open are objects, a bit each: what checking a value
+/// by its grammar alone holds of a level, so a value nested as deep as its
+/// bytes can spell costs a bit for every two of them, and no stack.
+const Nested = struct {
+    first: [words]u64 = undefined,
+    more: std.ArrayList(u64) = .empty,
+    depth: usize = 0,
+
+    const words = 16;
+
+    fn deinit(nested: *Nested, allocator: std.mem.Allocator) void {
+        nested.more.deinit(allocator);
+        nested.* = undefined;
+    }
+    fn push(nested: *Nested, allocator: std.mem.Allocator, object: bool) error{OutOfMemory}!void {
+        const at = nested.depth / 64;
+        if (at >= words and at - words == nested.more.items.len) try nested.more.append(allocator, 0);
+        const word = nested.wordOf(at);
+        const bit = @as(u64, 1) << @intCast(nested.depth % 64); // safe: under 64.
+        if (object) word.* |= bit else word.* &= ~bit;
+        nested.depth += 1;
+    }
+    fn pop(nested: *Nested) void {
+        nested.depth -= 1;
+    }
+    /// Whether the innermost container open is an object.
+    fn inObject(nested: *Nested) bool {
+        const last = nested.depth - 1;
+        const bit = @as(u64, 1) << @intCast(last % 64); // safe: under 64.
+        return nested.wordOf(last / 64).* & bit != 0;
+    }
+    fn wordOf(nested: *Nested, at: usize) *u64 {
+        return if (at < words) &nested.first[at] else &nested.more.items[at - words];
+    }
+};
+
 /// The decoder of a dialect. The dialect is fixed when the type is made, so
 /// JSON pays nothing for the others.
 pub fn Dialect(comptime grammar: Grammar) type {
@@ -376,6 +412,10 @@ pub fn Dialect(comptime grammar: Grammar) type {
         /// words, the common members of a record.
         /// `count` is the members read so far, held to `container_items`.
         pub inline fn passMember(self: *Self, c: *core.Context, count: *usize) Error!?MemberSpan {
+            return self.passMemberChecked(c, count, .strict);
+        }
+        /// `passMember`, its value checked as `check` says.
+        pub inline fn passMemberChecked(self: *Self, c: *core.Context, count: *usize, comptime check: core.RawCheck) Error!?MemberSpan {
             const f = self.frame();
             const bytes = self.input;
             var at = self.at;
@@ -404,7 +444,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
                 .value => return error.SyntaxError,
             }
             // The key.
-            if (json5) return self.passMember5(c, count, at, separator);
+            if (json5) return self.passMember5(c, count, at, separator, check);
             if (at >= bytes.len or bytes[at] != '"') return error.SyntaxError;
             const body = bytes[at + 1 ..];
             const found = strings.specialNear(body) orelse strings.special(body);
@@ -432,12 +472,18 @@ pub fn Dialect(comptime grammar: Grammar) type {
             at = self.space(at + 1);
             // The value.
             f.state = .after;
-            try self.passAt(c, at);
+            switch (check) {
+                .strict => try self.passAt(c, at),
+                .syntax => {
+                    self.at = at;
+                    try self.passNested(c);
+                },
+            }
             return .{ .name = name, .escaped = escaped, .separator = separator, .value_start = at, .value_end = self.last_end };
         }
         /// `passMember` in JSON5 from its key at `at` on: a key in either quote,
         /// or an identifier name, whose escapes are only ever `\u`.
-        fn passMember5(self: *Self, c: *core.Context, count: *usize, key_at: usize, separator: usize) Error!?MemberSpan {
+        fn passMember5(self: *Self, c: *core.Context, count: *usize, key_at: usize, separator: usize, comptime check: core.RawCheck) Error!?MemberSpan {
             const f = self.frame();
             const bytes = self.input;
             const unicode = self.accepting.unicode;
@@ -468,7 +514,13 @@ pub fn Dialect(comptime grammar: Grammar) type {
             if (at >= bytes.len or bytes[at] != ':') return error.SyntaxError;
             at = self.space(at + 1);
             f.state = .after;
-            try self.passAt(c, at);
+            switch (check) {
+                .strict => try self.passAt(c, at),
+                .syntax => {
+                    self.at = at;
+                    try self.passNested(c);
+                },
+            }
             return .{ .name = name, .escaped = escaped, .separator = separator, .value_start = at, .value_end = self.last_end };
         }
 
@@ -763,7 +815,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
                 '"', '\'' => {
                     if (!startsString(bytes[at])) return error.SyntaxError;
                     self.at = at;
-                    try self.passString(c);
+                    try self.passString(c, false);
                 },
                 '{' => {
                     self.at = at;
@@ -778,7 +830,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
         }
         /// A string passed over, its quote at the cursor: out of line, so that
         /// the vector registers its search takes are saved only around it.
-        noinline fn passString(self: *Self, c: *core.Context) Error!void {
+        noinline fn passString(self: *Self, c: *core.Context, is_key: bool) Error!void {
             const start = self.at + 1;
             // the cursor is on the string's quote, inside the input, so one past it is at most its length
             const body = self.input[start..];
@@ -786,7 +838,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
                 // the cursor is on the string's quote, the byte the caller switched on
                 const found = try json5_tokens.end(body, self.input[self.at], self.accepting.unicode);
                 const len = if (found.escaped) json5_tokens.unescapedLength(body[0..found.at], self.accepting.unicode) else found.at;
-                try c.span(len, false);
+                try c.span(len, is_key);
                 try c.chargeWork(len);
                 return self.finish(start + found.at + 1);
             }
@@ -800,9 +852,93 @@ pub fn Dialect(comptime grammar: Grammar) type {
                 end = (try strings.end(body, self.accepting.unicode)).at;
                 len = strings.unescapedLength(body[0..end], self.accepting.unicode);
             }
-            try c.span(len, false);
+            try c.span(len, is_key);
             try c.chargeWork(len);
             self.finish(start + end + 1);
+        }
+        /// Passes over the next value checked to be one value of the grammar
+        /// and nothing more (`core.RawCheck.syntax`): no depth, no length of a
+        /// number and no name given twice is refused. False, with nothing
+        /// read, where there is no value to pass.
+        pub fn passSyntax(self: *Self, c: *core.Context) Error!bool {
+            if (!try self.toValue()) return false;
+            self.reading();
+            try self.passNested(c);
+            return true;
+        }
+        /// The value at the cursor passed over by its grammar in one loop,
+        /// whatever its depth: what is open is `Nested`. Each value, each key
+        /// among them, is a node and its length in work, so the limits on the
+        /// whole hold.
+        fn passNested(self: *Self, c: *core.Context) Error!void {
+            var open_now: Nested = .{};
+            defer open_now.deinit(self.allocator);
+            while (true) {
+                // A value begins here.
+                const b = try self.byte();
+                var opened = false;
+                if (b == '{' or b == '[') {
+                    try c.node();
+                    try c.chargeWork(1);
+                    open_now.push(self.allocator, b == '{') catch |err| return failure(c, err);
+                    self.finish(self.at + 1);
+                    opened = true;
+                } else try self.passScalar(c, b);
+                // It ended, or a container did: on to where the next begins.
+                while (true) {
+                    if (open_now.depth == 0) return;
+                    const object = open_now.inObject();
+                    var closes = try self.byte() == closer(object);
+                    if (!closes and !opened) {
+                        if (try self.byte() != ',') return error.SyntaxError;
+                        self.at = self.space(self.at + 1);
+                        closes = self.trailing(object);
+                    }
+                    if (!closes) {
+                        if (object) try self.passName(c);
+                        break;
+                    }
+                    open_now.pop();
+                    self.finish(self.at + 1);
+                    opened = false;
+                }
+            }
+        }
+        /// A value that holds no other, which begins with `b`, for `passNested`.
+        fn passScalar(self: *Self, c: *core.Context, b: u8) Error!void {
+            try c.node();
+            try c.chargeWork(1);
+            if (startsString(b)) return self.passString(c, false);
+            if (startsNumber(b)) {
+                const end = try numberEnd(self.input, self.at);
+                // `numberEnd` returns a position past the cursor and inside the input
+                try c.chargeWork(end - self.at);
+                return self.finish(end);
+            }
+            _ = switch (b) {
+                't' => try self.word("true", .none),
+                'f' => try self.word("false", .none),
+                'n' => try self.word("null", .none),
+                else => return error.SyntaxError,
+            };
+        }
+        /// A member's name and the colon after it, for `passNested`.
+        fn passName(self: *Self, c: *core.Context) Error!void {
+            try c.node();
+            try c.chargeWork(1);
+            if (startsString(try self.byte())) {
+                try self.passString(c, true);
+            } else if (json5) {
+                const found = try json5_tokens.identifier(self.input, self.at);
+                // `identifier` returns an end at or past the cursor, inside the input
+                const name = self.input[self.at..found.end];
+                const len = if (found.escaped) json5_tokens.unescapedLength(name, self.accepting.unicode) else name.len;
+                try c.span(len, true);
+                try c.chargeWork(len);
+                self.finish(found.end);
+            } else return error.SyntaxError;
+            if (try self.byte() != ':') return error.SyntaxError;
+            self.at = self.space(self.at + 1);
         }
         /// An object or an array passed over, the bracket at the cursor.
         fn passContainer(self: *Self, c: *core.Context, object: bool) Error!void {

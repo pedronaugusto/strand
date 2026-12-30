@@ -250,6 +250,7 @@ fn refuseMembers(diagnostics: *Diagnostics, err: json.MembersError, bytes: []con
         error.UnexpectedType => refuse(diagnostics, .invalid_request, if (isBatch(bytes)) "a batch, where one message was asked for" else "the message is not an object"),
         error.SyntaxError => refuse(diagnostics, .parse_error, "the message is not JSON"),
         error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.WorkLimit => refuse(diagnostics, .invalid_request, "the message is past a limit"),
+        error.OutOfMemory, error.AllocationLimit => aegis.assert.never("a member's value held to the limits is passed over with nothing allocated"),
     };
 }
 

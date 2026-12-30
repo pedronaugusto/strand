@@ -84,6 +84,11 @@ pub const ParseOptions = struct {
     /// its pair: refused, or read with each as U+FFFD (`.replace`). Map keys
     /// and member names are read so too; a `Raw` keeps its bytes as written.
     invalid_unicode: core.InvalidUnicode = .refuse,
+    /// What a `Raw` is held to: what every value is (`.strict`), or being JSON
+    /// and nothing more (`.syntax`, `core.RawCheck`), whatever its depth, the
+    /// length of its numbers and the members it gives twice. What is read into
+    /// any other type is held to `limits` and `duplicates` either way.
+    raw: core.RawCheck = .strict,
     /// Written during the call only.
     diagnostics: ?*core.Diagnostics = null,
 };
@@ -95,6 +100,7 @@ const ShapedParseOptions = struct {
     names: core.Names = .exact,
     integers: core.Integers = .whole,
     invalid_unicode: core.InvalidUnicode = .refuse,
+    raw: core.RawCheck = .strict,
     diagnostics: ?*core.Diagnostics = null,
 };
 /// The two choices that change which code is compiled.
@@ -228,6 +234,7 @@ pub fn Of(comptime grammar: decoding.Grammar, comptime shape: Shape) type {
                 .nulls = shape.nulls,
                 .integers = options.integers,
                 .invalid_unicode = options.invalid_unicode,
+                .raw = options.raw,
             };
         }
 
@@ -483,7 +490,8 @@ pub const WriteOptions = struct {
     /// the call returns. With none, a value that needs it is refused with
     /// `error.OutOfMemory`, wherever in the value the need arises:
     ///
-    /// - containers nested past 128 levels, in a `Raw` too;
+    /// - containers nested past 128 levels, in a `Raw` too, or past 1024 in a
+    ///   `Raw` written under `.raw = .syntax`;
     /// - more than 128 keys, or 4 KiB of key bytes, in the maps open at once,
     ///   a `Value`'s objects among them, held to refuse one given twice;
     /// - more than 128 names in the objects open at once in a `Raw`;
@@ -498,6 +506,10 @@ pub const WriteOptions = struct {
     /// record. A log that is read by a reader with defaults is smaller left out,
     /// and a field can say the same for itself with `.omit = .null_value`.
     nulls: Nulls = .write,
+    /// What a `Raw` is held to before its bytes are written, as
+    /// `ParseOptions.raw` has it: what is written under `.syntax` is read back
+    /// under `.syntax`. A `Value`'s number is held to `limits` either way.
+    raw: core.RawCheck = .strict,
     pub const Nulls = enum { write, omit };
 };
 /// Everything writing a `T` can fail with.
@@ -543,6 +555,7 @@ fn emit(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, optio
     defer held.deinit();
     var c = core.Context.init(held.allocator(), options.limits, .borrowed);
     c.acceptance.duplicates = .reject;
+    c.acceptance.raw = options.raw;
     c.omit_nulls = options.nulls == .omit;
     var encoder: encoding.Dialect(json5_text) = undefined;
     encoder.init(output);

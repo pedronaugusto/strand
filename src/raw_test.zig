@@ -135,3 +135,107 @@ test "a Raw made from a std.json.Value is the one allocation it says" {
     const refused: std.json.Value = .{ .array = .fromOwnedSlice(testing.allocator, &items) };
     try testing.expectError(error.UnsupportedValue, Raw.encode(testing.allocator, refused, .{}));
 }
+
+/// JSON that no value may be, each for one reason: a name given twice, nesting
+/// past `Limits.depth` and past what is held of it on the stack, and numbers
+/// past `Limits.numeric_bytes`.
+fn anyJson(a: std.mem.Allocator, levels: usize) ![3][]const u8 {
+    var deep: std.Io.Writer.Allocating = .init(a);
+    try deep.writer.splatBytesAll("[{\"k\":", levels / 2);
+    try deep.writer.writeAll("[]");
+    try deep.writer.splatBytesAll("}]", levels / 2);
+    var long: std.Io.Writer.Allocating = .init(a);
+    try long.writer.writeAll("[-1");
+    try long.writer.splatByteAll('7', 4000);
+    try long.writer.writeAll(",0.");
+    try long.writer.splatByteAll('3', 4000);
+    try long.writer.writeAll("e-12]");
+    return .{ "{\"a\":1,\"a\":{\"b\":2,\"b\":[3]},\"\\u0061\":null}", deep.written(), long.written() };
+}
+
+test "a Raw checked as syntax is any JSON, read and written, wherever it stands" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Field = struct { id: u8, body: Raw, note: ?Raw = null };
+    const Outer = union(enum) { took: Field, gone: u8 };
+    const Named = union(enum) {
+        took: Field,
+        gone: struct {},
+
+        pub const strand = .{ .tag = "kind" };
+    };
+    for (try anyJson(a, 3000)) |body| {
+        try testing.expectEqualStrings(body, (try json.parseLeaky(Raw, a, body, .{ .raw = .syntax })).bytes);
+        try testing.expect(std.meta.isError(json.parseLeaky(Raw, a, body, .{})));
+
+        const outer = try a.print("{{\"took\":{{\"id\":1,\"body\":{s},\"note\":{s}}}}}", .{ body, body });
+        const took = (try json.parseLeaky(Outer, a, outer, .{ .raw = .syntax })).took;
+        try testing.expectEqualStrings(body, took.body.bytes);
+        try testing.expectEqualStrings(body, took.note.?.bytes);
+        // The tag after what it says how to read.
+        const last = try a.print("{{\"id\":1,\"body\":{s},\"note\":{s},\"kind\":\"took\"}}", .{ body, body });
+        try testing.expectEqualStrings(body, (try json.parseLeaky(Named, a, last, .{ .raw = .syntax })).took.note.?.bytes);
+        const list = try a.print("[1,{s},null]", .{body});
+        try testing.expectEqualStrings(body, (try json.parseLeaky([]const Raw, a, list, .{ .raw = .syntax }))[1].bytes);
+
+        var out: std.Io.Writer.Allocating = .init(a);
+        try json.write(&out.writer, Outer{ .took = took }, .{ .gpa = testing.allocator, .raw = .syntax });
+        try testing.expectEqualStrings(outer, out.written());
+        var refused: std.Io.Writer.Allocating = .init(a);
+        try testing.expect(std.meta.isError(json.write(&refused.writer, Outer{ .took = took }, .{ .gpa = testing.allocator })));
+    }
+}
+
+test "beside a Raw checked as syntax, what is read into a type stays strict" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all = try anyJson(a, 3000);
+    const Kept = struct { id: u8, body: Raw };
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"id\":1,\"body\":{\"a\":1,\"a\":2},\"id\":1}", .{ .raw = .syntax }));
+    try testing.expectError(error.DuplicateField, json.parseLeaky(Kept, a, "{\"id\":1,\"body\":{\"a\":1,\"a\":2},\"body\":1}", .{ .raw = .syntax }));
+    for (all, [_]anyerror{ error.DuplicateField, error.DepthLimit, error.LengthLimit }) |body, expected| {
+        try testing.expectError(expected, json.parseLeaky(json.Value, a, body, .{ .raw = .syntax }));
+        const beside = try a.print("{{\"value\":{s},\"body\":{s}}}", .{ body, body });
+        try testing.expectError(expected, json.parseLeaky(struct { value: json.Value, body: Raw }, a, beside, .{ .raw = .syntax }));
+    }
+}
+
+test "a Raw checked as syntax is still JSON, and its limits on the whole hold" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const deep = (try anyJson(a, 3000))[1];
+    const crossed = try a.dupe(u8, deep);
+    crossed[crossed.len - 1] = '}';
+    var out: std.Io.Writer.Allocating = .init(a);
+    for ([_][]const u8{
+        "",      "{",         "[1,]", "[,1]", "{\"a\":1,}", "{\"a\" 1}", "{1:1}",    "[1 2]", "[1}",
+        "[1]]",  "{\"a\":1]", "01",   "1.",   "nul",        "\"\x01\"",  "\"\xff\"", "1 2",   "{\"a\":}",
+        crossed,
+    }) |bad| {
+        try testing.expect(std.meta.isError(json.parseLeaky(Raw, a, bad, .{ .raw = .syntax })));
+        try testing.expectError(error.InvalidRaw, json.write(&out.writer, Raw{ .bytes = bad }, .{ .gpa = testing.allocator, .raw = .syntax }));
+    }
+    try testing.expectError(error.ItemLimit, json.parseLeaky(Raw, a, "[1,2,3,4,5,6]", .{ .raw = .syntax, .limits = .{ .items = 4 } }));
+    try testing.expectError(error.WorkLimit, json.parseLeaky(Raw, a, deep, .{ .raw = .syntax, .limits = .{ .work = 100 } }));
+}
+
+test "a Raw checked as syntax costs a bit a level and no stack" {
+    // 200 000 levels: a check that called itself for each would be out of stack.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const deep = (try anyJson(a, 200_000))[1];
+    try testing.expectEqualStrings(deep, (try json.parseLeaky(Raw, a, deep, .{ .raw = .syntax })).bytes);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try json.write(&out.writer, Raw{ .bytes = deep }, .{ .gpa = testing.allocator, .raw = .syntax });
+    try testing.expectEqualStrings(deep, out.written());
+    // With no allocator, as deep as the stack's bits go, and no deeper.
+    try testing.expectError(error.OutOfMemory, json.write(&out.writer, Raw{ .bytes = deep }, .{ .raw = .syntax }));
+    out.clearRetainingCapacity();
+    const held = (try anyJson(a, 1000))[1];
+    try json.write(&out.writer, Raw{ .bytes = held }, .{ .raw = .syntax });
+    try testing.expectEqualStrings(held, out.written());
+}

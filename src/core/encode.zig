@@ -499,6 +499,14 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             }
             try self.out.end(self.context);
         }
+        /// `raw` of one scalar's spelling, held to the limits whatever
+        /// `Acceptance.raw` says: a number read as a value is held to them.
+        pub fn lexeme(self: *Self, comptime Brand: type, payload: []const u8) (ctx.EncodeError || Backend.Error)!void {
+            const check = self.context.acceptance.raw;
+            self.context.acceptance.raw = .strict;
+            defer self.context.acceptance.raw = check;
+            return self.raw(Brand, payload);
+        }
         pub fn raw(self: *Self, comptime Brand: type, payload: []const u8) (ctx.EncodeError || Backend.Error)!void {
             if (Backend.Format != Brand) @compileError("raw format brand does not match the backend");
             if (self.used) return error.CustomRejected;

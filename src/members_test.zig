@@ -339,3 +339,29 @@ test "a reader stops where it has what it wants" {
     try testing.expect(kind.is("kind"));
     try testing.expectEqualStrings("\"open\"", kind.value);
 }
+
+test "a value checked as syntax nests as deep as it is written, and its memory is the caller's" {
+    const levels = 5000;
+    const brackets = @as([levels]u8, @splat('[')) ++ @as([levels]u8, @splat(']'));
+    const line = "{\"v\":" ++ brackets ++ ",\"n\":0." ++ @as([2000]u8, @splat('3')) ++ ",\"w\":{\"a\":1,\"a\":2}}";
+    var members: json.Members = undefined;
+    members.init(line, .{ .raw = .syntax, .gpa = testing.allocator });
+    try testing.expectEqualStrings(&brackets, (try members.next()).?.value);
+    try testing.expect((try members.next()).?.is("n"));
+    try testing.expectEqualStrings("{\"a\":1,\"a\":2}", (try members.next()).?.value);
+    try testing.expectEqual(@as(?json.Member, null), try members.next());
+    _ = try members.finish();
+
+    // Without the option the first is past the frames; without an allocator
+    // it is past what is held on the stack.
+    members.init(line, .{});
+    try testing.expectError(error.DepthLimit, members.next());
+    members.init(line, .{ .raw = .syntax });
+    try testing.expectError(error.OutOfMemory, members.next());
+
+    // One bracket short, or of the other kind.
+    inline for (.{ "{\"v\":[[1]}", "{\"v\":[[1]}}", "{\"v\":{\"a\":1]}" }) |bad| {
+        members.init(bad, .{ .raw = .syntax, .gpa = testing.allocator });
+        try testing.expectError(error.SyntaxError, members.finish());
+    }
+}

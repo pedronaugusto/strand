@@ -58,7 +58,7 @@ pub const Value = union(enum) {
                 // is refused as JSON.
                 try access.chargeWork(v.len);
                 if (!json5_tokens.validNumber(v)) return error.InvalidRaw;
-                if (comptime @TypeOf(access.*).Format == WireDecoder.Format) try access.raw(WireDecoder.Format, v) else try writeNumber(v, access);
+                if (comptime @TypeOf(access.*).Format == WireDecoder.Format) try access.lexeme(WireDecoder.Format, v) else try writeNumber(v, access);
             },
         }
     }

@@ -45,6 +45,7 @@ pub const Names = @import("core/context.zig").Names;
 pub const Nulls = @import("core/context.zig").Nulls;
 pub const Integers = @import("core/context.zig").Integers;
 pub const InvalidUnicode = @import("core/context.zig").InvalidUnicode;
+pub const RawCheck = @import("core/context.zig").RawCheck;
 pub const Request = @import("core/model.zig").Request;
 pub const codecs = @import("core/codecs.zig");
 pub const AcquisitionOptions = @import("core/owner.zig").AcquisitionOptions;

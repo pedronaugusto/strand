@@ -252,7 +252,8 @@ nothing must reach the sink unless all of it does. `writeObjectOpen` writes a
 struct but for its closing brace, for a member computed over the bytes before it,
 such as a checksum. `json.Raw` is one JSON value kept as its bytes: checked when it
 is read, written back as it came (a line break between its tokens as a space, so a
-record stays a line), `Raw.null` as a default, `Raw.encode` to make one from a value
+record stays a line; with `.raw = .syntax`, any JSON at all, a name given twice, deep
+nesting and long numbers included), `Raw.null` as a default, `Raw.encode` to make one from a value
 and `raw.parse(T, arena, options)` to read one as a type.
 
 A document longer than memory, or one still arriving, is read off a `*std.Io.Reader` with

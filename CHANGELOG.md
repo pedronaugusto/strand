@@ -6,8 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `json.MembersError` has `OutOfMemory` and `AllocationLimit`, which only a `json.Members` under `MembersOptions.raw = .syntax` fails with: an exhaustive `switch` over it names them.
+
 ### Added
 
+- `json.ParseOptions.raw` and `json.WriteOptions.raw` (`core.RawCheck`, `core.Acceptance.raw`): what a `json.Raw` is held to. `.strict`, the default, is what every value is; `.syntax` takes any JSON, with a member given twice, nested however deep and with numbers however long, while what is read into any other type stays as strict as it is. Such a value is checked without a call a level: a bit for each, 1024 of them on the stack and the rest on the operation's allocator.
+- `json.MembersOptions.raw`, the same for the values `json.Members` passes over, and `json.MembersOptions.gpa` for the bits of one nested past 1024 levels.
+- `lexeme` of the access a `strandSerialize` is handed: `raw` of a scalar's spelling, held to the limits under either check.
 - `json.parseLeakyOwned`, and `json.jsonc`'s and `json.json5`'s: `parseLeaky` with every string copied onto the arena, for an input that is gone before its value is.
 
 ## [0.19.0] - 2026-12-29

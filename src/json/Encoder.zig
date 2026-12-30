@@ -273,6 +273,8 @@ pub fn Dialect(comptime json5: bool) type {
             self.top = self.frame(self.depth);
             self.keys.reset(f.key_start);
         }
+        /// Refuses a payload that is not one value, checked as
+        /// `core.Acceptance.raw` says.
         pub fn validateRaw(_: *Self, payload: []const u8, c: *core.Context) Error!void {
             c.input(payload.len) catch |err| return encodeError(err);
             var decoder: Decoder = undefined;
@@ -280,7 +282,7 @@ pub fn Dialect(comptime json5: bool) type {
             decoder.checking = true;
             defer decoder.deinit();
             var cursor: core.Cursor(Decoder, .{}) = .{ .backend = &decoder, .context = c };
-            cursor.skip() catch |err| return encodeError(err);
+            cursor.skipUnread() catch |err| return encodeError(err);
             decoder.endInput(c) catch |err| return encodeError(err);
         }
         fn encodeError(err: core.DecodeError) core.EncodeError {

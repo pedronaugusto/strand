@@ -193,7 +193,8 @@ fn failure(err: Region.Error) error{OutOfMemory} {
 /// Checks `input` whole and writes its tape, in `small` where it fits there,
 /// charging what the decoder charges for it and the tape's memory, or `null`,
 /// nothing read or charged, where the regions it is written in cannot be
-/// reserved. `small` outlives what is written.
+/// reserved, or where the input is past a limit that a `Raw` in it need not
+/// hold to (`core.RawCheck.syntax`). `small` outlives what is written.
 pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []const u8, sizes: Sizes, small: *Small) core.DecodeError!?Written {
     var regions = Regions.within(small, sizes) orelse Regions.reserve(sizes) orelse return null;
     defer regions.stack.deinit();
@@ -219,6 +220,15 @@ pub fn write(comptime grammar: decoding.Grammar, c: *core.Context, input: []cons
     while (true) {
         _ = positions.append(@intCast(d.offset())) catch |err| return failure(err);
         const event = d.next(c, request) catch |err| {
+            // A `Raw` checked by its grammar alone may nest deeper than the
+            // limit or hold a longer number, and nothing here says which of
+            // the values is one: the input is read off itself instead.
+            if (c.acceptance.raw == .syntax and (err == error.DepthLimit or err == error.LengthLimit)) {
+                regions.words.deinit();
+                regions.strings.deinit();
+                regions.positions.deinit();
+                return null;
+            }
             if (c.diagnostics) |diagnostics| diagnostics.offset = d.offset();
             return err;
         };
@@ -662,6 +672,30 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
             if (!try self.toValue()) return false;
             self.reading();
             try self.passAt(c, self.at);
+            return true;
+        }
+        /// Passes over the next value as the decoder's `passSyntax` does: its
+        /// grammar was checked when the tape was written, and what is left is
+        /// to charge its words.
+        pub fn passSyntax(self: *Self, c: *core.Context) Error!bool {
+            if (!try self.toValue()) return false;
+            self.reading();
+            const w = self.word(self.index);
+            const last = switch (Word.kind(w)) {
+                .object, .array => Word.end(w),
+                else => self.index,
+            };
+            while (self.index <= last) : (self.took()) {
+                const passed = self.word(self.index);
+                if (Word.kind(passed) == .end) continue;
+                self.separated();
+                try c.node();
+                try c.chargeWork(1);
+                switch (Word.kind(passed)) {
+                    .number, .string => try c.chargeWork(Word.len(passed)),
+                    else => {},
+                }
+            }
             return true;
         }
         /// The value at the next word, whose token is at `at`.

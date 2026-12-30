@@ -45,6 +45,19 @@ pub const Integers = enum { whole, digits };
 /// UTF-8 sequence and each surrogate escape without its pair `replace`d by
 /// U+FFFD.
 pub const InvalidUnicode = enum { refuse, replace };
+/// What a value kept as its bytes (a `Raw`) is held to beyond being one value
+/// of its format: `strict`, what every other value is, so a member given twice,
+/// nesting past `Limits.depth` and a number past `Limits.numeric_bytes` are
+/// refused in it; or `syntax`, nothing, so it is any value the format spells,
+/// and whoever parses its bytes says what of that they take. The limits on the
+/// whole (`input_bytes`, `items`, `work`, `allocation_bytes`) and on one
+/// string or key hold either way.
+///
+/// Under `syntax` the bytes are checked without a call per level: what of them
+/// is open is a bit a level, on the stack for the first 1024 and on the
+/// operation's allocator past them. JSON and its dialects take it; the other
+/// formats' raw values are read `strict`.
+pub const RawCheck = enum { strict, syntax };
 /// What a reading accepts beyond a type's own declarations. A format reads
 /// the parts that are about its text (integers, invalid Unicode).
 pub const Acceptance = struct {
@@ -56,6 +69,7 @@ pub const Acceptance = struct {
     nulls: Nulls = .refuse,
     integers: Integers = .whole,
     invalid_unicode: InvalidUnicode = .refuse,
+    raw: RawCheck = .strict,
 };
 
 /// What of a reading's acceptance shapes the code that reads a record, fixed

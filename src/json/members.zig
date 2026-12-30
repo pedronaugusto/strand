@@ -14,14 +14,25 @@ const Wire = decoding.Dialect(.json);
 /// bytes are not JSON (`SyntaxError`), or a limit was reached.
 pub const Refusal = error{ SyntaxError, InputLimit, DepthLimit, ItemLimit, LengthLimit, WorkLimit };
 
-/// What reading a member can fail with: a `Refusal`, or the value is JSON but
-/// not an object (`UnexpectedType`).
-pub const MembersError = Refusal || error{UnexpectedType};
+/// What reading a member can fail with: a `Refusal`; the value is JSON but not
+/// an object (`UnexpectedType`); or, under `MembersOptions.raw = .syntax`
+/// alone, what a value nested past 1024 levels takes is not to be had
+/// (`OutOfMemory`) or past `limits.allocation_bytes` (`AllocationLimit`).
+pub const MembersError = Refusal || error{ UnexpectedType, OutOfMemory, AllocationLimit };
 
 pub const MembersOptions = struct {
     /// The limits of every strand read. Nesting is held to `Members.max_depth`
     /// whatever `limits.depth` says.
     limits: core.Limits = .{},
+    /// What a member's value is held to, as `ParseOptions.raw` has a `Raw`:
+    /// `limits` and `Members.max_depth`, or under `.syntax` being JSON and
+    /// nothing more, whatever its depth and the length of its numbers. A name
+    /// given twice inside a value is not looked for either way.
+    raw: core.RawCheck = .strict,
+    /// What a value nested past 1024 levels takes under `.raw = .syntax`, a
+    /// bit a level, given back before `next` returns. With none, such a value
+    /// is `error.OutOfMemory`. Nothing else is allocated.
+    gpa: ?std.mem.Allocator = null,
 };
 
 /// One member of the object, as it is written.
@@ -102,7 +113,8 @@ pub const Member = struct {
 /// they come, each in its place; telling them apart is the caller's.
 ///
 /// Nothing is allocated: names and values are views into `bytes`, which must
-/// outlive them, and nesting is held to `max_depth`.
+/// outlive them, and nesting is held to `max_depth`. `MembersOptions.raw` lets
+/// a value nest as deep as it is written, and says what that takes.
 ///
 /// ```
 /// var members: json.Members = undefined;
@@ -124,6 +136,8 @@ pub const Members = struct {
 
     decoder: Wire,
     context: core.Context,
+    /// What a member's value is held to.
+    check: core.RawCheck,
     phase: Phase,
     /// The `{` that opens the object.
     open_at: usize,
@@ -140,8 +154,10 @@ pub const Members = struct {
         var limits = options.limits;
         limits.depth = @min(limits.depth, max_depth);
         // Nothing is allocated: names, strings and values are checked where
-        // they lie, keys are not remembered, and nesting stays in the frames.
-        members.context = .init(.failing, limits, .borrowed);
+        // they lie, keys are not remembered, and nesting stays in the frames,
+        // but for a value checked by its grammar alone.
+        members.context = .init(if (options.raw == .syntax) options.gpa orelse .failing else .failing, limits, .borrowed);
+        members.check = options.raw;
         members.decoder.init(&members.context, bytes);
         members.decoder.checking = true;
         members.phase = .before;
@@ -167,7 +183,14 @@ pub const Members = struct {
         }
         const c = &members.context;
         const d = &members.decoder;
-        const found = (d.passMember(c, &members.count) catch |err| return refused(err)) orelse {
+        const passed = switch (members.check) {
+            .strict => d.passMember(c, &members.count) catch |err| return refused(err),
+            .syntax => d.passMemberChecked(c, &members.count, .syntax) catch |err| return switch (err) {
+                error.OutOfMemory, error.AllocationLimit => |e| e,
+                else => refused(err),
+            },
+        };
+        const found = passed orelse {
             c.leave();
             members.phase = .after;
             members.end_at = d.last_end;

@@ -502,7 +502,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// Whether the next value is `null`, taken if it is: by the format's
         /// own reader where it has one (`none`), else by its event.
         fn takeNull(self: *Self) Error!bool {
-            if (comptime @hasDecl(Backend, "none")) if (self.pending == null) {
+            if (comptime readsNone(Backend)) if (self.pending == null) {
                 if (self.context.diagnostics) |d| d.offset = self.backend.offset();
                 const found = self.backend.none(self.context) catch |err| {
                     if (self.context.diagnostics) |d| d.offset = self.backend.offset();
@@ -936,7 +936,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const start_at = self.valueStart();
             // `skip` counts the value this one is.
             if (!c.replaying) c.items -= 1;
-            try self.skip();
+            try self.skipUnread();
             const value: Region = .{ .start = start_at, .end = self.backend.offset() };
             const was_replaying = c.replaying;
             c.replaying = true;
@@ -960,10 +960,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const read_as = self.replayed(@FieldType(T, arm), value, null) catch |err| switch (err) {
                 // What says nothing of the arm: a budget is spent, or the value
                 // is there and cannot be held as it is asked for.
-                error.WorkLimit, error.AllocationLimit, error.OutOfMemory, error.DepthLimit, error.BorrowUnavailable => |e| return e,
+                error.WorkLimit, error.AllocationLimit, error.OutOfMemory, error.BorrowUnavailable => |e| return e,
                 // The input was within its limits when it was passed over, so
-                // any other that speaks of one is the arm's own.
+                // any other that speaks of one is the arm's own: its depth
+                // too where that was not looked at.
                 else => {
+                    if (err == error.DepthLimit and c.acceptance.raw == .strict) return error.DepthLimit;
                     c.depth = depth;
                     c.hook_depth = hooks;
                     if (c.diagnostics) |d| {
@@ -1027,7 +1029,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         continue;
                     }
                     const payload_start = self.valueStart();
-                    try self.skip();
+                    try self.skipUnread();
                     payload = .{ .start = payload_start, .end = self.backend.offset() };
                 } else if (try self.passFormatting()) {
                     count -= 1;
@@ -1040,8 +1042,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                             return error.UnknownField;
                         }
                         if (comptime !passed_again) if (self.context.acceptance.duplicates == .reject) try ignored.add(self.context, name);
-                    }
-                    try self.skip();
+                        try self.skip();
+                    } else try self.skipUnread();
                 }
             }
             if (header.len) |n| if (n != count) return error.SyntaxError;
@@ -1089,7 +1091,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 if (F == void) {
                     // What it does not know it takes as it is, but for a name
                     // given twice: beside a content that was seen above.
-                    if (comptime !@hasField(@TypeOf(opt), "content")) if (count != 1) try self.besideTag(record_start, record_end, opt.tag, before);
+                    if (comptime !@hasField(@TypeOf(opt), "content")) {
+                        if (count != 1) try self.besideTag(record_start, record_end, opt.tag, before);
+                    } else if (payload) |span| try self.passedOver(span);
                     return @unionInit(T, opt.other, {});
                 }
                 const span: Region = payload orelse .{ .start = record_start, .end = record_end };
@@ -1101,7 +1105,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// in it to hold them, passed over already: a name given twice is refused
         /// among them, as in any record.
         fn besideTag(self: *Self, start_at: usize, end_at: usize, tag: []const u8, before: usize) Error!void {
-            if (passed_again or self.context.acceptance.duplicates != .reject) return;
+            const by_name = self.context.acceptance.duplicates == .reject;
+            // Nothing is left to look at in what `skip` passed over.
+            if (passed_again or (!by_name and self.context.acceptance.raw == .strict)) return;
             var backend: Replayed(Backend) = undefined;
             self.backend.replay(&backend, start_at, end_at);
             defer if (@hasDecl(Backend, "deinit")) backend.deinit();
@@ -1114,10 +1120,20 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             while (!try beside.atEnd()) {
                 const name = try beside.key();
                 if (try beside.passFormatting()) continue;
-                try ignored.add(self.context, name);
+                if (by_name) try ignored.add(self.context, name);
                 try beside.skip();
             }
             try beside.end();
+        }
+        /// Checks a value passed over to be read again, which nothing reads,
+        /// as one nothing reads is.
+        fn passedOver(self: *Self, value: Region) Error!void {
+            if (self.context.acceptance.raw == .strict) return;
+            var backend: Replayed(Backend) = undefined;
+            self.backend.replay(&backend, value.start, value.end);
+            defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+            var over: Cursor(Replayed(Backend), reading) = .{ .backend = &backend, .context = self.context };
+            try over.skip();
         }
         /// Passes over the member whose key was just read, one no name of the
         /// type is, where the format says it is only how the text is laid out
@@ -1650,6 +1666,24 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             try self.context.chargeWork(1);
             return true;
         }
+        /// Passes over the next value where its bytes are kept, or are read
+        /// again as what they turn out to be: checked as `Acceptance.raw` says.
+        /// A value nobody reads again is `skip`'s. One an event of which was
+        /// looked at first is held as that event was.
+        pub fn skipUnread(self: *Self) Error!void {
+            if (comptime passesSyntax(Backend)) if (self.context.acceptance.raw == .syntax and self.pending == null) {
+                if (self.context.diagnostics) |d| d.offset = self.backend.offset();
+                const passed = self.backend.passSyntax(self.context) catch |err| {
+                    if (self.context.diagnostics) |d| d.offset = self.backend.offset();
+                    return err;
+                };
+                if (passed) {
+                    self.first_event = false;
+                    return;
+                }
+            };
+            return self.skip();
+        }
         /// Every ignored value still traverses the complete wire structure.
         pub fn skip(self: *Self) Error!void {
             @setRuntimeSafety(true);
@@ -2004,7 +2038,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             self.used = true;
             const start = self.cursor.valueStart();
             if (!self.cursor.context.replaying) self.cursor.context.items -= 1;
-            try self.cursor.skip();
+            try self.cursor.skipUnread();
             const span = self.cursor.backend.raw(start, self.cursor.backend.offset());
             if (span.bytes.len > policy.max_len) return error.LengthLimit;
             return self.cursor.context.retain(span.bytes, span.lifetime, policy.borrow);
@@ -2171,6 +2205,18 @@ fn tellsEnd(comptime Backend: type) bool {
     return if (@hasDecl(Backend, "tells_end")) Backend.tells_end else @hasDecl(Backend, "atEnd");
 }
 
+/// Whether a backend passes over a value checked by its grammar alone
+/// (`passSyntax`). A wrapper does where the backend it wraps does.
+fn passesSyntax(comptime Backend: type) bool {
+    return if (@hasDecl(Backend, "passes_syntax")) Backend.passes_syntax else @hasDecl(Backend, "passSyntax");
+}
+
+/// Whether a backend reads a `null` with no event (`none`). A wrapper does
+/// where the backend it wraps does.
+fn readsNone(comptime Backend: type) bool {
+    return if (@hasDecl(Backend, "reads_none")) Backend.reads_none else @hasDecl(Backend, "none");
+}
+
 /// A record already scanned for its tag, read again without it.
 fn Filtered(comptime Backend: type) type {
     return struct {
@@ -2189,6 +2235,8 @@ fn Filtered(comptime Backend: type) type {
         member: usize = 0,
         key_turn: bool = true,
         pub const tells_end = tellsEnd(Backend);
+        pub const passes_syntax = passesSyntax(Backend);
+        pub const reads_none = readsNone(Backend);
         /// A format whose keys are of any kind may read one by what is asked for,
         /// which is not known here, so there the tag is the member at its place.
         /// Text is text whoever asks, and there it is the member of its name: a
@@ -2249,6 +2297,22 @@ fn Filtered(comptime Backend: type) type {
             }
             _ = try self.backend.next(self.context, .{ .expected = .text });
             self.dropped = true;
+        }
+        /// The backend's `passSyntax`, of the record whole or of a value in it.
+        pub fn passSyntax(self: *Self, c: *ctx.Context) (ctx.DecodeError || Error)!bool {
+            if (comptime !passes_syntax) return false;
+            try self.passTag();
+            if (self.held != null or !try self.backend.passSyntax(c)) return false;
+            self.turn();
+            return true;
+        }
+        /// The backend's `none`.
+        pub fn none(self: *Self, c: *ctx.Context) (ctx.DecodeError || Error)!bool {
+            if (comptime !reads_none) return false;
+            try self.passTag();
+            if (self.held != null or !try self.backend.none(c)) return false;
+            self.turn();
+            return true;
         }
         /// Whether the container being read has no more members but the tag.
         pub fn atEnd(self: *Self) (ctx.DecodeError || Error)!bool {
@@ -2362,8 +2426,8 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
         /// later by `readHeld`: a value whose type depends on a member that
         /// comes after it.
         pub const Held = struct { start: usize, end: usize };
-        /// Passes over the next member's value, checked and counted as any
-        /// value is, and says where it lies.
+        /// Passes over the next member's value, checked as a raw value is
+        /// (`Acceptance.raw`) and counted as any is, and says where it lies.
         pub fn hold(self: *Self) Error!Held {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
@@ -2372,7 +2436,7 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
             self.count += 1;
             const cursor = self.access.cursor;
             const start = cursor.valueStart();
-            try cursor.skip();
+            try cursor.skipUnread();
             return .{ .start = start, .end = cursor.backend.offset() };
         }
         /// A held value, read as a `T`. Its bytes and nodes were counted when

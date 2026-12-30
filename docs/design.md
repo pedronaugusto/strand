@@ -31,7 +31,7 @@ One API: nothing kept for an older one.
 | Format syntax | Each format owns its lexer or parser, wire primitives, capabilities and conformance, and calls the one core for type, field and union policy. JSONL is framing around JSON, not another codec. |
 | Type policy | One `pub const strand` declaration on the type. Schema errors are compile errors with a field path; value-dependent errors are returned. |
 | Ownership | Every allocating result has one explicit owner: borrowed, arena and owned results are distinct operations. |
-| Limits | Finite defaults in every entry point (`core.Limits`); a caller raises them explicitly, a field may only tighten them, and no zero means unlimited. Skipped fields, unknown payloads, `Raw`, custom codecs and dynamic trees are charged like reflected values, and a binary length header is checked against the remaining budget before any allocation. |
+| Limits | Finite defaults in every entry point (`core.Limits`); a caller raises them explicitly, a field may only tighten them, and no zero means unlimited. Skipped fields, unknown payloads, `Raw`, custom codecs and dynamic trees are charged like reflected values, and a binary length header is checked against the remaining budget before any allocation. A `Raw` is JSON kept for someone else, so a caller may have it checked as JSON alone (`Acceptance.raw = .syntax`): not its depth, its numbers' length or its repeated names, in a loop that holds a bit a level (`Decoder.passSyntax`), and the limits on the whole still count it. |
 | Durability | airlock's. `jsonl.Writer` decides when to flush and sync; airlock decides what was reached. Journal checksums, sequence, segments and crash semantics are chronicle's. |
 | Transport | `std.Io.Reader` and `Writer` and borrowed bytes. strand opens no configuration files, guesses no network protocol and stores no Io; HTTP is uplink's, compression warp's, scheduling reactor's. |
 | Owns | Type mapping, every format's wire codec, JSONL framing, tail and follow. Not transport, compression, scheduling, durability semantics, file watching or journal semantics. |
@@ -217,6 +217,8 @@ and the object's punctuation, keys and scalar values are read in one step
 (`Decoder.passMember`) whose position stays in a register. Nothing is allocated: the
 context's allocator fails, nesting is held to the decoder's 128 inline frames
 (`Members.max_depth`), and duplicate names are handed over rather than remembered.
+Under `MembersOptions.raw = .syntax` a value nests as deep as it is written, with
+`gpa` for the levels past 1024.
 Names come as written; `Member.is` compares one with a name without unescaping a
 plain one (the decoder says whether a name has an escape as it finds its end),
 `Member.which` picks among names known at compile time with a length check per name,

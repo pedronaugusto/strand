@@ -335,6 +335,7 @@ pub const ParseError = Json.Error;
 pub const parse = Json.parse;
 pub const parseOwned = Json.parseOwned;
 pub const parseLeaky = Json.parseLeaky;
+pub const parseLeakyOwned = Json.parseLeakyOwned;
 pub const parseLeakySeeded = Json.parseLeakySeeded;
 pub const parsePrefixLeaky = Json.parsePrefixLeaky;
 pub const parseStdValue = Json.parseStdValue;
@@ -359,6 +360,7 @@ pub fn Reading(comptime shape: Shape) type {
         pub const parse = Shaped.parse;
         pub const parseOwned = Shaped.parseOwned;
         pub const parseLeaky = Shaped.parseLeaky;
+        pub const parseLeakyOwned = Shaped.parseLeakyOwned;
         pub const parseLeakySeeded = Shaped.parseLeakySeeded;
         pub const Prefix = api.Prefix;
         pub const parsePrefixLeaky = Shaped.parsePrefixLeaky;
@@ -380,6 +382,7 @@ fn DialectReading(comptime grammar: decoding.Grammar, comptime shape: Shape) typ
         pub const parse = Shaped.parse;
         pub const parseOwned = Shaped.parseOwned;
         pub const parseLeaky = Shaped.parseLeaky;
+        pub const parseLeakyOwned = Shaped.parseLeakyOwned;
         pub const parseLeakySeeded = Shaped.parseLeakySeeded;
     };
 }
@@ -405,6 +408,8 @@ pub const jsonc = struct {
     pub const parseOwned = Shaped.parseOwned;
     /// `json.parseLeaky` of JSONC.
     pub const parseLeaky = Shaped.parseLeaky;
+    /// `json.parseLeakyOwned` of JSONC.
+    pub const parseLeakyOwned = Shaped.parseLeakyOwned;
     /// `json.parseLeakySeeded` of JSONC.
     pub const parseLeakySeeded = Shaped.parseLeakySeeded;
     pub const Shape = api.Shape;
@@ -440,6 +445,8 @@ pub const json5 = struct {
     pub const parseOwned = Shaped.parseOwned;
     /// `json.parseLeaky` of JSON5.
     pub const parseLeaky = Shaped.parseLeaky;
+    /// `json.parseLeakyOwned` of JSON5.
+    pub const parseLeakyOwned = Shaped.parseLeakyOwned;
     /// `json.parseLeakySeeded` of JSON5.
     pub const parseLeakySeeded = Shaped.parseLeakySeeded;
     pub const Shape = api.Shape;

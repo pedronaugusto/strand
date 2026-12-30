@@ -867,3 +867,18 @@ test "a float of a std.json.Value is written as an f64 is, at any size" {
     try json.json5.write(&out, infinite, .{});
     try std.testing.expectEqualStrings("-Infinity", out.buffered());
 }
+
+test "parseLeakyOwned keeps nothing of its input: JSON, JSONC and JSON5" {
+    const Line = struct { plain: []const u8, escaped: []const u8, raw: json.Raw };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    inline for (.{ json, json.jsonc, json.json5 }) |dialect| {
+        var line = "{\"plain\":\"text\",\"escaped\":\"a\\nb\",\"raw\":[1,2]}".*;
+        const owned = try dialect.parseLeakyOwned(Line, arena.allocator(), &line, .{});
+        @memset(&line, 'x');
+        try std.testing.expectEqualStrings("text", owned.plain);
+        try std.testing.expectEqualStrings("a\nb", owned.escaped);
+        try std.testing.expectEqualStrings("[1,2]", owned.raw.bytes);
+    }
+    try std.testing.expectError(error.InputLimit, json.parseLeakyOwned(u8, arena.allocator(), "1234", .{ .limits = .{ .input_bytes = .fromRaw(3) } }));
+}

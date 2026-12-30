@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `json.parseLeakyOwned`, and `json.jsonc`'s and `json.json5`'s: `parseLeaky` with every string copied onto the arena, for an input that is gone before its value is.
+
 ## [0.19.0] - 2026-12-29
 
 ### Breaking

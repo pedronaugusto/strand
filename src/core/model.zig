@@ -14,6 +14,11 @@ pub const Request = struct {
     /// The type takes a null here: an optional. A format with no null of its
     /// own (an empty CSV field) spells one only where this says so.
     nullable: bool = false,
+    /// The event is only being looked at, for a value that may then be kept as
+    /// its bytes, whatever its size (`RawCheck.syntax`): a backend with
+    /// `passSyntax` gives a container past the depth limit and a number past
+    /// the length limit, and what reads either refuses it.
+    ahead: bool = false,
 };
 /// Unsigned little-endian magnitude. Formats can supply any Zig integer width.
 /// Textual decimal/exponent normalization belongs to the format's checked kernel.

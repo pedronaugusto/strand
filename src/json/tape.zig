@@ -698,6 +698,20 @@ pub fn Reader(comptime grammar: decoding.Grammar) type {
             }
             return true;
         }
+        /// Goes back to a value as the decoder's `unread` does.
+        pub fn unread(self: *Self, event: core.Event, start: usize) void {
+            if (event == .begin) {
+                // Just opened, it has no name kept.
+                if (self.depth > self.frames.len) _ = self.extra.pop();
+                self.depth -= 1;
+            }
+            if (self.depth == 0) self.root_done = false else {
+                const f = self.frame();
+                f.state = if (f.object) .value else .member;
+            }
+            self.index = self.wordAt(start);
+            self.at = Wire.leadingIn(self.input, start);
+        }
         /// The value at the next word, whose token is at `at`.
         fn passAt(self: *Self, c: *core.Context, at: usize) Error!void {
             try c.node();

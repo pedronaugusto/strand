@@ -652,7 +652,11 @@ routing additionally require validated span access and bounded replay. A replay
 starts at the place the next value has: `offset`, or `valueOffset` in a format
 whose `offset` is that of what it read last (XML's nodes). Typed
 requests provide expected shape, numeric width, exactness and borrow policy.
-They do not override wire grammar. Visits must preserve numeric information
+They do not override wire grammar. A backend that passes over a value by its grammar
+alone (`passSyntax`, for `RawCheck.syntax`) also goes back to one whose first event it
+gave (`unread`), so a value an optional or a codec looked at first is kept as any other
+is; asked for an event only to look at (`Request.ahead`), it gives one past the depth or
+number limit, which whatever then takes the event refuses. Visits must preserve numeric information
 until checked conversion; a format unable to do that returns a named refusal.
 Formats validate syntax and advertised root, numeric, null and byte capabilities.
 The common traversal rejects unsupported indefinite and nonfinite visits even

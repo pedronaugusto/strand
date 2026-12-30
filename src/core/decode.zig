@@ -316,8 +316,11 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// The next event, as the backend makes it. Nothing is kept: `peek` keeps
         /// it for the caller who wants to look first.
         inline fn fetch(self: *Self) Error!model.Event {
+            return self.fetchAs(self.request);
+        }
+        inline fn fetchAs(self: *Self, request: model.Request) Error!model.Event {
             if (self.context.diagnostics) |d| d.offset = nextValue(self.backend);
-            const event = self.backend.next(self.context, self.request) catch |err| {
+            const event = self.backend.next(self.context, request) catch |err| {
                 if (self.context.diagnostics) |d| d.offset = self.backend.offset();
                 return err;
             };
@@ -327,10 +330,15 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             }
             return event;
         }
+        /// Looking reads nothing yet: a limit that a value kept as its bytes
+        /// need not hold to is refused by what takes the event (`take`, and
+        /// `start` or `skip` by the depth it enters).
         fn peek(self: *Self) Error!model.Event {
             if (self.pending == null) {
                 self.pending_start = nextValue(self.backend);
-                self.pending = try self.fetch();
+                var request = self.request;
+                if (comptime passesSyntax(Backend)) request.ahead = self.context.acceptance.raw == .syntax;
+                self.pending = try self.fetchAs(request);
             }
             return self.pending.?;
         }
@@ -349,6 +357,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         fn take(self: *Self) Error!model.Event {
             if (self.pending) |event| {
                 self.pending = null;
+                if (comptime passesSyntax(Backend)) {
+                    if (event == .number and limit.exceeds(event.number.bytes.len, self.context.limits.numeric_bytes)) return error.LengthLimit;
+                }
                 return event;
             }
             return self.fetch();
@@ -1667,11 +1678,17 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return true;
         }
         /// Passes over the next value where its bytes are kept, or are read
-        /// again as what they turn out to be: checked as `Acceptance.raw` says.
-        /// A value nobody reads again is `skip`'s. One an event of which was
-        /// looked at first is held as that event was.
+        /// again as what they turn out to be: checked as `Acceptance.raw` says,
+        /// whether or not its first event was looked at, as an optional or a
+        /// codec does to tell what it is. A value nobody reads again is `skip`'s.
         pub fn skipUnread(self: *Self) Error!void {
-            if (comptime passesSyntax(Backend)) if (self.context.acceptance.raw == .syntax and self.pending == null) {
+            if (comptime passesSyntax(Backend)) if (self.context.acceptance.raw == .syntax) {
+                if (self.pending) |event| {
+                    // A container's end is no value to go back to.
+                    if (event == .end) return error.SyntaxError;
+                    self.backend.unread(event, self.pending_start);
+                    self.pending = null;
+                }
                 if (self.context.diagnostics) |d| d.offset = self.backend.offset();
                 const passed = self.backend.passSyntax(self.context) catch |err| {
                     if (self.context.diagnostics) |d| d.offset = self.backend.offset();
@@ -2206,7 +2223,8 @@ fn tellsEnd(comptime Backend: type) bool {
 }
 
 /// Whether a backend passes over a value checked by its grammar alone
-/// (`passSyntax`). A wrapper does where the backend it wraps does.
+/// (`passSyntax`), and goes back to one whose first event it gave (`unread`).
+/// A wrapper does where the backend it wraps does.
 fn passesSyntax(comptime Backend: type) bool {
     return if (@hasDecl(Backend, "passes_syntax")) Backend.passes_syntax else @hasDecl(Backend, "passSyntax");
 }
@@ -2305,6 +2323,15 @@ fn Filtered(comptime Backend: type) type {
             if (self.held != null or !try self.backend.passSyntax(c)) return false;
             self.turn();
             return true;
+        }
+        /// The backend's `unread`, and what `next` made of the event undone.
+        pub fn unread(self: *Self, event: model.Event, start: usize) void {
+            if (event == .begin) self.level -= 1;
+            if (self.level == 1) {
+                self.key_turn = !self.key_turn;
+                if (!self.key_turn) self.member -= 1;
+            }
+            self.backend.unread(event, start);
         }
         /// The backend's `none`.
         pub fn none(self: *Self, c: *ctx.Context) (ctx.DecodeError || Error)!bool {

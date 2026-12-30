@@ -237,6 +237,9 @@ pub fn Dialect(comptime grammar: Grammar) type {
         }
         inline fn push(self: *Self, c: *core.Context, object: bool, check_keys: bool) Error!void {
             if (self.depth >= c.limits.depth) return error.DepthLimit;
+            return self.nest(c, object, check_keys);
+        }
+        inline fn nest(self: *Self, c: *core.Context, object: bool, check_keys: bool) Error!void {
             const entry: Frame = .{ .object = object, .check_keys = check_keys, .state = .first, .key_start = self.names.mark() };
             if (self.depth < self.frames.len) self.frames[self.depth] = entry else self.extra.append(self.allocator, entry) catch |err| return failure(c, err);
             self.depth += 1;
@@ -866,6 +869,20 @@ pub fn Dialect(comptime grammar: Grammar) type {
             try self.passNested(c);
             return true;
         }
+        /// Goes back to the value at `start`, or after the separator there,
+        /// whose first event, `event`, `next` just gave: it is the next again.
+        pub fn unread(self: *Self, event: core.Event, start: usize) void {
+            if (event == .begin) {
+                // Just opened, it has no name kept.
+                if (self.depth > self.frames.len) _ = self.extra.pop();
+                self.depth -= 1;
+            }
+            if (self.depth == 0) self.root_done = false else {
+                const f = self.frame();
+                f.state = if (f.object) .value else .member;
+            }
+            self.at = self.leading(start);
+        }
         /// The value at the cursor passed over by its grammar in one loop,
         /// whatever its depth: what is open is `Nested`. Each value, each key
         /// among them, is a node and its length in work, so the limits on the
@@ -1017,12 +1034,14 @@ pub fn Dialect(comptime grammar: Grammar) type {
                             return .unit;
                         }
                     }
-                    try self.push(c, true, self.accepting.reject_duplicates and request.expected != .record);
+                    if (self.depth >= c.limits.depth and !request.ahead) return error.DepthLimit;
+                    try self.nest(c, true, self.accepting.reject_duplicates and request.expected != .record);
                     self.finish(self.at + 1);
                     return .{ .begin = .{ .kind = if (request.expected == .map) .map else .record } };
                 },
                 '[' => {
-                    try self.push(c, false, false);
+                    if (self.depth >= c.limits.depth and !request.ahead) return error.DepthLimit;
+                    try self.nest(c, false, false);
                     self.finish(self.at + 1);
                     return .{ .begin = .{ .kind = .sequence } };
                 },
@@ -1040,7 +1059,7 @@ pub fn Dialect(comptime grammar: Grammar) type {
                     const start = self.at;
                     const end = try numberEnd(self.input, start);
                     // `numberEnd` returns a position past `start` and inside the input
-                    if (limit.exceeds(end - start, c.limits.numeric_bytes)) return error.LengthLimit;
+                    if (limit.exceeds(end - start, c.limits.numeric_bytes) and !request.ahead) return error.LengthLimit;
                     self.finish(end);
                     self.ended();
                     // `numberEnd` returns a position past `start` and inside the input

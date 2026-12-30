@@ -47,9 +47,9 @@ broken: ?Broken = null,
 /// What a document is made of.
 pub const Container = enum { object, array };
 
-/// What comes next in the innermost container, or in the document.
+/// Private: what comes next in the innermost container, or in the document.
 // a parser's place, whose transitions are its grammar: the next byte decides the edge, and one no edge takes is a syntax error
-const Due = enum {
+pub const Due = enum {
     /// Just entered: a member or an element, or the close.
     first,
     /// After a comma: a member or an element.

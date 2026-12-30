@@ -66,7 +66,9 @@ fn byPointer(arena: std.mem.Allocator, bytes: []const u8) !void {
     const same = (try value.pointer("/jobs/0/name")).?.string;
     const jobs = value.get("jobs").?.array;
     // --- README:pointer ---
-    std.debug.assert(std.mem.eql(u8, text, "build") and std.mem.eql(u8, same, text) and jobs.len == 1);
+    std.debug.assert(std.mem.eql(u8, text, "build"));
+    std.debug.assert(std.mem.eql(u8, same, text));
+    std.debug.assert(jobs.len == 1);
 }
 
 fn asGo(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) !T {

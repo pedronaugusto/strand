@@ -374,8 +374,8 @@ pub const LineReader = struct {
         return self.oversized_tally.first;
     }
 
-    /// What is counted in a line whose bytes are not kept, part by part.
-    const Tally = struct {
+    /// Private: what is counted in a line whose bytes are not kept, part by part.
+    pub const Tally = struct {
         count: u64 = 0,
         first: ?u8 = null,
         escaped: bool = false,
@@ -574,9 +574,9 @@ pub const LineReader = struct {
         return record;
     }
 
-    /// What an `OutOfMemory` stopped. What was taken from `input` of the line
+    /// Private: what an `OutOfMemory` stopped. What was taken from `input` of the line
     /// being read is in the line buffer, and nothing else of it is gone.
-    const Begun = union(enum) {
+    pub const Begun = union(enum) {
         none,
         /// What a caller does with a record, which it gave back.
         whole: RawLine,

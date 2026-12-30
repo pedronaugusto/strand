@@ -66,5 +66,6 @@ fn exported(gpa: std.mem.Allocator) !void {
     // Lisbon, 21.5, `calm, "dry"`; Oslo with its defaults
     // --- README:dialect ---
     std.debug.assert(std.mem.eql(u8, stations.value[0].note, "calm, \"dry\""));
-    std.debug.assert(std.mem.eql(u8, stations.value[1].station, "Oslo") and stations.value[1].celsius == null);
+    std.debug.assert(std.mem.eql(u8, stations.value[1].station, "Oslo"));
+    std.debug.assert(stations.value[1].celsius == null);
 }

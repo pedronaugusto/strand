@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- `json.MembersError` has `OutOfMemory` and `AllocationLimit`, which only a `json.Members` under `MembersOptions.raw = .syntax` fails with: an exhaustive `switch` over it names them.
+- `json.MembersError` has `OutOfMemory` and `AllocationLimit`, which only a `json.Members` under `MembersOptions.raw = .syntax` fails with: an exhaustive `switch` over it names them. `json.Members.next`, `json.Members.finish` and `json.Members.Phase.failed` have that set.
 
 ### Added
 

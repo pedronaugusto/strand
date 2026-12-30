@@ -180,6 +180,19 @@ fn isRecord(comptime T: type) bool {
 /// head gave, that one among them, and the tag's key, which no other has.
 const Routed = struct { len: ?usize, tag: []const u8 };
 
+/// A union's record that was passed over to its end before its arm was known:
+/// where it lies, how many members it has, how many of them came before the
+/// tag, and its content, if the union names one.
+const PassedOver = struct {
+    start: usize,
+    end: usize,
+    count: usize,
+    before: usize,
+    payload: ?Region,
+    again: ?usize,
+    unknown: descriptor.Unknown,
+};
+
 /// Whether `null` empties `T` under `Nulls.keep`: a sequence or a map.
 /// Text and bytes are values, not sequences.
 fn emptiedByNull(comptime T: type) bool {
@@ -905,40 +918,55 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 else => unreachable,
             }
         }
+        // A union is read into where its caller has it, and each arm by a
+        // function of its own. In a build that shares no room on the stack, a
+        // function keeps some for each value it reads and, where it returns
+        // one, for each way it has out: one that went over the arms and
+        // returned the union would take the room of all of them.
+
         fn readUnion(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
-            const i = @typeInfo(T).@"union";
             const opt = comptime descriptor.options(T);
-            if (@hasField(@TypeOf(opt), "tag")) return self.tagged(T);
-            if (comptime descriptor.untagged(T)) return self.untagged(T);
+            var value: T = undefined;
+            if (@hasField(@TypeOf(opt), "tag")) {
+                try self.tagged(T, &value);
+            } else if (comptime descriptor.untagged(T)) {
+                try self.untagged(T, &value);
+            } else try self.byName(T, &value);
+            return value;
+        }
+        /// The arm whose name the value begins with.
+        fn byName(self: *Self, comptime T: type, into: *T) Errors(T, Backend, reading)!void {
+            const opt = comptime descriptor.options(T);
             const header = try self.start(.variant);
             defer self.context.leave();
             if (header.len) |n| if (n != 1) return error.SyntaxError;
             const variant_name = if (Backend.capabilities.variant_record) try self.key() else header.name;
-            inline for (i.field_names, i.field_types) |name, F| {
+            inline for (@typeInfo(T).@"union".field_names) |name| {
                 const v = comptime descriptor.variant(T, name);
                 var matches = try self.equals(variant_name, v.name);
                 inline for (v.aliases) |alias| matches = matches or try self.equals(variant_name, alias);
                 if (matches) {
-                    const value = @unionInit(T, name, try self.readFresh(F, .{}));
-                    try self.end();
-                    return value;
+                    return self.namedArm(T, name, into);
                 }
             }
             if (@hasField(@TypeOf(opt), "other")) {
-                const F = @FieldType(T, opt.other);
-                const payload = if (F == void) blk: {
-                    try self.skip();
-                    break :blk {};
-                } else try self.readFresh(F, .{});
+                if (@FieldType(T, opt.other) != void) return self.namedArm(T, opt.other, into);
+                try self.skip();
                 try self.end();
-                return @unionInit(T, opt.other, payload);
+                into.* = @unionInit(T, opt.other, {});
+                return;
             }
             return error.UnknownVariant;
+        }
+        /// Reads the arm its name was just read of.
+        fn namedArm(self: *Self, comptime T: type, comptime arm: []const u8, into: *T) Errors(T, Backend, reading)!void {
+            into.* = @unionInit(T, arm, try self.readFresh(@FieldType(T, arm), .{}));
+            try self.end();
         }
         /// The first arm of `T` that the next value is a value of. It is passed
         /// over once, checked and counted, and then read again for each arm,
         /// which is charged as work.
-        fn untagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
+        fn untagged(self: *Self, comptime T: type, into: *T) Errors(T, Backend, reading)!void {
             const c = self.context;
             // The arm is read at this union's own place in the input, so one
             // whose codec reads this union again is ended by the depth.
@@ -953,7 +981,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             c.replaying = true;
             defer c.replaying = was_replaying;
             inline for (@typeInfo(T).@"union".field_names) |arm| {
-                if (try self.trial(T, arm, value)) |found| return found;
+                if (try self.trial(T, arm, value, into)) return;
             }
             if (c.diagnostics) |d| {
                 d.offset = value.start;
@@ -961,8 +989,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             }
             return error.UnknownVariant;
         }
-        /// `value` read as an arm of `T`, or null where it is no value of it.
-        fn trial(self: *Self, comptime T: type, comptime arm: []const u8, value: Region) Errors(T, Backend, reading)!?T {
+        /// Whether `value` is one of this arm of `T`'s, which it is read as.
+        fn trial(self: *Self, comptime T: type, comptime arm: []const u8, value: Region, into: *T) Errors(T, Backend, reading)!bool {
             const c = self.context;
             const depth = c.depth;
             const hooks = c.hook_depth;
@@ -983,16 +1011,17 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         d.restore(mark);
                         d.custom_code = code;
                     }
-                    return null;
+                    return false;
                 },
             };
-            return @unionInit(T, arm, read_as);
+            into.* = @unionInit(T, arm, read_as);
+            return true;
         }
         /// A record whose first member is the tag, as the writer writes one, is
         /// read in one pass, the arm's record being what is left of it. Else
         /// routing scans a bounded record once, then replays just the selected
         /// payload. This supports content-before-tag without an unbounded DOM.
-        fn tagged(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
+        fn tagged(self: *Self, comptime T: type, into: *T) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const record_start = self.valueStart();
             const header = try self.start(.record);
@@ -1016,7 +1045,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     try self.context.node();
                     const span = try self.keySpan();
                     if (comptime !@hasField(@TypeOf(opt), "content")) if (count == 1) {
-                        inline for (@typeInfo(T).@"union".field_names, @typeInfo(T).@"union".field_types) |arm, F| if (comptime isRecord(F)) {
+                        inline for (@typeInfo(T).@"union".field_names, @typeInfo(T).@"union".field_types) |arm, F| {
+                            if (comptime !isRecord(F)) continue;
                             const v = comptime descriptor.variant(T, arm);
                             var matches = try self.equals(span.bytes, v.name);
                             inline for (v.aliases) |alias| matches = matches or try self.equals(span.bytes, alias);
@@ -1024,11 +1054,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                                 if (self.context.diagnostics) |d| d.expected = .record;
                                 // The record is the arm's to leave.
                                 entered = false;
-                                var value: F = undefined;
-                                try self.record(F, &value, true, Routed{ .len = header.len, .tag = opt.tag });
-                                return @unionInit(T, arm, value);
+                                return self.routedArm(T, arm, header.len, into);
                             }
-                        };
+                        }
                     };
                     before = count - 1;
                     tag = if (span.lifetime == .transient) try self.context.retain(span.bytes, .transient, .copy) else span.bytes;
@@ -1066,36 +1094,12 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const was_replaying = self.context.replaying;
             self.context.replaying = true;
             defer self.context.replaying = was_replaying;
-            inline for (@typeInfo(T).@"union".field_names, @typeInfo(T).@"union".field_types) |name, F| {
+            const passed: PassedOver = .{ .start = record_start, .end = record_end, .count = count, .before = before, .payload = payload, .again = again, .unknown = unknown };
+            inline for (@typeInfo(T).@"union".field_names) |name| {
                 const v = comptime descriptor.variant(T, name);
                 var matches = try self.equals(tag_name, v.name);
                 inline for (v.aliases) |alias| matches = matches or try self.equals(tag_name, alias);
-                if (matches) {
-                    const value = if (@hasField(@TypeOf(opt), "content")) blk: {
-                        const span = payload orelse {
-                            // Where each item is a member, no member is no
-                            // items, as such a format writes an empty slice.
-                            const f = @typeInfo(F);
-                            if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
-                            return error.MissingField;
-                        };
-                        break :blk try self.replayed(F, span, again);
-                    } else if (F == void) blk: {
-                        // An arm with nothing in it has no field for another
-                        // member: an unknown one, refused or passed over.
-                        if (count == 1) break :blk {};
-                        if (unknown == .reject) return error.UnknownField;
-                        try self.besideTag(record_start, record_end, opt.tag, before);
-                        break :blk {};
-                    } else blk: {
-                        var backend: Replayed(Backend) = undefined;
-                        self.backend.replay(&backend, record_start, record_end);
-                        defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-                        var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = opt.tag, .before = before };
-                        break :blk try deserialize(F, &filtered, self.context, reading);
-                    };
-                    return @unionInit(T, name, value);
-                }
+                if (matches) return self.passedArm(T, name, &passed, into);
             }
             if (@hasField(@TypeOf(opt), "other")) {
                 const F = @FieldType(T, opt.other);
@@ -1105,12 +1109,53 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     if (comptime !@hasField(@TypeOf(opt), "content")) {
                         if (count != 1) try self.besideTag(record_start, record_end, opt.tag, before);
                     } else if (payload) |span| try self.passedOver(span);
-                    return @unionInit(T, opt.other, {});
+                    into.* = @unionInit(T, opt.other, {});
+                    return;
                 }
-                const span: Region = payload orelse .{ .start = record_start, .end = record_end };
-                return @unionInit(T, opt.other, try self.replayed(F, span, again));
+                return self.otherArm(T, opt.other, payload orelse .{ .start = record_start, .end = record_end }, again, into);
             }
             return error.UnknownVariant;
+        }
+        /// Reads the arm whose record began with the tag just read, from what is
+        /// left of the record.
+        fn routedArm(self: *Self, comptime T: type, comptime arm: []const u8, len: ?usize, into: *T) Errors(T, Backend, reading)!void {
+            const F = @FieldType(T, arm);
+            var value: F = undefined;
+            try self.record(F, &value, true, Routed{ .len = len, .tag = descriptor.options(T).tag });
+            into.* = @unionInit(T, arm, value);
+        }
+        /// Reads the arm whose record was passed over to its end for the tag.
+        fn passedArm(self: *Self, comptime T: type, comptime arm: []const u8, passed: *const PassedOver, into: *T) Errors(T, Backend, reading)!void {
+            const opt = comptime descriptor.options(T);
+            const F = @FieldType(T, arm);
+            const value = if (@hasField(@TypeOf(opt), "content")) blk: {
+                const span = passed.payload orelse {
+                    // Where each item is a member, no member is no items, as
+                    // such a format writes an empty slice.
+                    const f = @typeInfo(F);
+                    if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
+                    return error.MissingField;
+                };
+                break :blk try self.replayed(F, span, passed.again);
+            } else if (F == void) blk: {
+                // An arm with nothing in it has no field for another member: an
+                // unknown one, refused or passed over.
+                if (passed.count == 1) break :blk {};
+                if (passed.unknown == .reject) return error.UnknownField;
+                try self.besideTag(passed.start, passed.end, opt.tag, passed.before);
+                break :blk {};
+            } else blk: {
+                var backend: Replayed(Backend) = undefined;
+                self.backend.replay(&backend, passed.start, passed.end);
+                defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+                var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = opt.tag, .before = passed.before };
+                break :blk try deserialize(F, &filtered, self.context, reading);
+            };
+            into.* = @unionInit(T, arm, value);
+        }
+        /// Reads the arm that takes what no other's name is, from `span`.
+        fn otherArm(self: *Self, comptime T: type, comptime arm: []const u8, span: Region, again: ?usize, into: *T) Errors(T, Backend, reading)!void {
+            into.* = @unionInit(T, arm, try self.replayed(@FieldType(T, arm), span, again));
         }
         /// Looks at the members beside the tag of a record whose arm has nothing
         /// in it to hold them, passed over already: a name given twice is refused

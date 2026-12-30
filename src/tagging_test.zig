@@ -525,3 +525,81 @@ test "memberOf peeks at a member wherever it is in the object" {
     const long = "{\"type\":\"" ++ @as([300]u8, @splat('x')) ++ "\"}";
     try testing.expectEqual(@as(usize, 302), json.memberOf(long, "type").?.len);
 }
+
+/// Where on the stack it was read.
+const Deep = struct {
+    at: usize,
+
+    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Deep {
+        _ = try access.read(u8);
+        return .{ .at = @frameAddress() };
+    }
+};
+
+const Wide = struct { n: Deep, room: [4096]u8 = @splat(0) };
+
+const Spelling = enum { member, tag, content, untagged };
+
+fn options(comptime spelling: Spelling) type {
+    return switch (spelling) {
+        .member => struct {},
+        .tag => struct { tag: []const u8 = "type" },
+        .content => struct { tag: []const u8 = "type", content: []const u8 = "is" },
+        .untagged => struct { untagged: bool = true },
+    };
+}
+
+fn One(comptime spelling: Spelling) type {
+    return union(enum) {
+        p: Wide,
+        pub const strand: options(spelling) = .{};
+    };
+}
+
+fn Sixteen(comptime spelling: Spelling) type {
+    return union(enum) {
+        a: Wide,
+        b: Wide,
+        c: Wide,
+        d: Wide,
+        e: Wide,
+        f: Wide,
+        g: Wide,
+        h: Wide,
+        i: Wide,
+        j: Wide,
+        k: Wide,
+        l: Wide,
+        m: Wide,
+        n: Wide,
+        o: Wide,
+        p: Wide,
+        pub const strand: options(spelling) = .{};
+    };
+}
+
+/// How much stack lies between this function and where `text` is read.
+fn stackOf(comptime T: type, text: []const u8) !usize {
+    var parsed = try json.parse(T, testing.allocator, text, .{});
+    defer parsed.deinit();
+    return switch (parsed.value) {
+        inline else => |*arm| @frameAddress() - arm.n.at,
+    };
+}
+
+test "a union takes the stack of the arm that is read, not of every arm it has" {
+    if (@import("builtin").target.cpu.arch.isWasm()) return error.SkipZigTest;
+    inline for (.{
+        .{ Spelling.member, "{\"p\":{\"n\":1}}" },
+        .{ Spelling.tag, "{\"type\":\"p\",\"n\":1}" },
+        .{ Spelling.tag, "{\"n\":1,\"type\":\"p\"}" },
+        .{ Spelling.content, "{\"type\":\"p\",\"is\":{\"n\":1}}" },
+        .{ Spelling.untagged, "{\"n\":1}" },
+    }) |case| {
+        const one = try stackOf(One(case[0]), case[1]);
+        const sixteen = try stackOf(Sixteen(case[0]), case[1]);
+        errdefer std.debug.print("{s}: {d} bytes for one of sixteen, {d} for one alone\n", .{ case[1], sixteen, one });
+        // Less for each arm than any copy of its value takes.
+        try testing.expect(sixteen < one + 15 * 1024);
+    }
+}

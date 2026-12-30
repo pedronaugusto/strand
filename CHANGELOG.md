@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lexeme` of the access a `strandSerialize` is handed: `raw` of a scalar's spelling, held to the limits under either check.
 - `json.parseLeakyOwned`, and `json.jsonc`'s and `json.json5`'s: `parseLeaky` with every string copied onto the arena, for an input that is gone before its value is.
 
+### Changed
+
+- Reading a union takes the stack of the arm it reads. In a build without optimisation it took that of every arm the union has, 197 KiB for one of twenty arms, most of what a small task's stack is.
+
 ## [0.19.0] - 2026-12-29
 
 ### Breaking

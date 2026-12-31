@@ -12,7 +12,6 @@ const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
 const Decoder = @import("Decoder.zig");
 const xml_text = @import("text.zig");
-const work = @import("../core/work.zig");
 const Keys = @import("../core/keys.zig").Keys(void);
 pub const Format = Decoder.Format;
 pub const capabilities = Decoder.capabilities;
@@ -29,7 +28,29 @@ pub const Error = core.EncodeError || std.Io.Writer.Error;
 /// children on its line, those before the text too, since white space there
 /// would be content; so does a map whose keys their own type spells, which
 /// may be text).
-pub const Whitespace = enum { minified, indent_1, indent_2, indent_3, indent_4, indent_8, indent_tab };
+pub const Whitespace = enum {
+    minified,
+    indent_1,
+    indent_2,
+    indent_3,
+    indent_4,
+    indent_8,
+    indent_tab,
+
+    /// What a line is indented by for each element it is in: nothing where
+    /// there are no lines.
+    pub fn unit(whitespace: Whitespace) []const u8 {
+        return switch (whitespace) {
+            .minified => "",
+            .indent_1 => " ",
+            .indent_2 => "  ",
+            .indent_3 => "   ",
+            .indent_4 => "    ",
+            .indent_8 => "        ",
+            .indent_tab => "\t",
+        };
+    }
+};
 
 /// An element's name: one the type or the write spells, or a key's, held in
 /// `names` at this index.
@@ -94,7 +115,7 @@ pub const Namespace = struct {
 pub fn init(self: *Self, writer: *std.Io.Writer, root: []const u8, whitespace: Whitespace, namespaces: []const Namespace, allocator: ?std.mem.Allocator) void {
     self.writer = writer;
     self.allocator = allocator;
-    self.indent = indentUnit(whitespace);
+    self.indent = whitespace.unit();
     self.stack = .initBuffer(&self.frames);
     self.names.init();
     self.slot = .{ .root = root };
@@ -115,44 +136,17 @@ fn spell(self: *const Self, name: Name) []const u8 {
         .held => |i| self.names.at(i),
     };
 }
-fn indentUnit(whitespace: Whitespace) []const u8 {
-    return switch (whitespace) {
-        .minified => "",
-        .indent_1 => " ",
-        .indent_2 => "  ",
-        .indent_3 => "   ",
-        .indent_4 => "    ",
-        .indent_8 => "        ",
-        .indent_tab => "\t",
-    };
-}
 
 fn put(self: *Self, out: []const u8, c: *core.Context) Error!void {
     try c.output(out.len);
     try self.writer.writeAll(out);
 }
 /// `value` escaped as character data or an attribute's value: looked at once,
-/// a run of ASCII that needs no escape at a time, then written. A character
-/// XML cannot hold, or bytes that are not UTF-8, are refused before any is.
+/// then written. What XML cannot hold is refused before any is.
 fn escaped(self: *Self, value: []const u8, comptime attribute: bool, c: *core.Context) Error!void {
-    var longer: usize = 0;
-    var i: usize = 0;
-    while (true) {
-        i = xml_text.plainRun(value, i, attribute);
-        if (i == value.len) break;
-        work.scalarString(1);
-        if (xml_text.replacement(value[i], attribute)) |with| {
-            longer += with.len - 1;
-            i += 1;
-            continue;
-        }
-        const d = xml_text.decode(value, i) orelse return error.InvalidUtf8;
-        // Bytes that are not UTF-8 are said first, wherever they are.
-        if (!xml_text.isChar(d.c)) return if (std.unicode.utf8ValidateSlice(value[i..])) error.UnsupportedValue else error.InvalidUtf8;
-        i += d.len;
-    }
-    try c.output(value.len + longer);
-    if (longer == 0) return self.writer.writeAll(value);
+    const length = try xml_text.escapedLength(value, attribute);
+    try c.output(length);
+    if (length == value.len) return self.writer.writeAll(value);
     try xml_text.escape(self.writer, value, attribute);
 }
 fn top(self: *Self) ?*Frame {

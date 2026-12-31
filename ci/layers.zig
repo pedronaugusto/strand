@@ -119,6 +119,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "XML wire", .patterns = &.{ "src/xml/Decoder.zig", "src/xml/Encoder.zig" } },
     .{ .name = "XML values", .patterns = &.{"src/xml/Value.zig"} },
     .{ .name = "XML module", .patterns = &.{"src/xml/api.zig"} },
+    .{ .name = "XML writer", .patterns = &.{"src/xml/Writer.zig"} },
     .{ .name = "XML facade", .patterns = &.{"src/xml.zig"} },
     .{ .name = "public", .patterns = &.{
         "src/strand.zig",

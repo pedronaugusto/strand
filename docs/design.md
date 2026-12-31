@@ -1194,6 +1194,14 @@ back, and a character XML cannot hold is refused. A field's name is checked when
 is compiled, a map's key when it is written. Floats are the shortest spelling that reads
 back, or `INF`, `-INF`, `NaN`.
 
+`xml.Writer` (`src/xml/Writer.zig`) writes a document its caller has no value for, and is the
+scanner's other half: what one gives as tokens the other takes, their text as it was
+written, since it was checked when it was read. It holds the names of the elements open and
+of the last start tag's attributes, those hashed, end to end in one list. Each piece is
+looked at before any of it is written, so a refusal leaves the document where it was; only
+a write that fails part of the way ends it. A value is written by `xml.write` where an
+element could begin, on one line.
+
 The evidence is the W3C XML Conformance Test Suite (xmlts20130923), fetched by the build
 from the W3C as a lazy dev dependency (its parts' licences allow no other copy) with the
 documents strand's manifest lists embedded into the tests: every XML 1.0 test of the fifth

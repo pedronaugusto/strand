@@ -2,7 +2,8 @@
 //! as `xml.Element`, its doctype's internal entities expanded within the
 //! operation's limits and no external entity ever fetched, and documents
 //! written from types. `xml.Scanner` reads a document's tokens for a reader
-//! of one too large to read whole.
+//! of one too large to read whole, and `xml.Writer` writes one a piece at a
+//! time, such a reader's tokens among them.
 const api = @import("xml/api.zig");
 pub const Format = api.Format;
 pub const capabilities = api.capabilities;
@@ -22,3 +23,4 @@ pub const Namespace = api.Namespace;
 pub const WriteOptions = api.WriteOptions;
 pub const WriteError = api.WriteError;
 pub const write = api.write;
+pub const Writer = @import("xml/Writer.zig");

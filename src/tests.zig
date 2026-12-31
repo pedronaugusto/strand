@@ -79,6 +79,7 @@ test {
         _ = @import("toml_test.zig");
         _ = @import("yaml_test.zig");
         _ = @import("xml_test.zig");
+        _ = @import("xml_writer_test.zig");
         _ = @import("testing/xml_suite.zig");
         _ = @import("testing/dotenv_suite.zig");
         _ = @import("testing/toml_suite.zig");

@@ -22,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another (`diff`).
 - `json.path`: JSONPath queries (RFC 9535) over a `json.Value`, each value selected with its Normalized Path and its JSON
   Pointer. `match` and `search` take the caller's regular expression engine (`json.path.Matcher`).
+- `xml.Writer`: a document written a piece at a time, elements, attributes, text, CDATA sections, comments, processing
+  instructions and whole values, and the tokens of an `xml.Scanner` copied.
 - A YAML tag names a union's arm: `!wait 3` is read as `wait: 3` is, for any union told by its arm's name, and
   `yaml.WriteOptions.unions = .tag` writes arms so. A local tag is the name after its `!`, any other the whole of it.
 - `yaml.Edit` edits a document with tags the core schema lacks.

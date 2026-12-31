@@ -875,7 +875,11 @@ union is the element named for its arm, and a union at the root is the root's na
 Namespace declarations are scope, not members: names are matched as written
 (`soap:Envelope`), each prefix checked as bound. `xml.Element` holds any element, its
 content in order, mixed content and namespace declarations included. `xml.Scanner`
-reads a document's tokens for a reader of one too large to read whole.
+reads a document's tokens for a reader of one too large to read whole, and `xml.Writer`
+writes one a piece at a time: `begin`, `attribute`, `text`, `cdata`, `comment`,
+`instruction` and `end`, `element` for a value as `xml.write` writes it, and `copy` for a
+scanner's token, so that a document can be changed on its way through with neither held. A
+piece XML has no place for is refused and leaves nothing written.
 
 A document is read safely: its doctype's own entities are expanded within the limits,
 each expansion charged as it is made, so an entity that would grow a small document

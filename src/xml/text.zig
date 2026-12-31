@@ -4,6 +4,7 @@
 //! as when a type asks for one.
 const std = @import("std");
 const core = @import("../core.zig");
+const work = @import("../core/work.zig");
 const json = @import("../json/number.zig");
 
 /// `Char`: tab, line feed, carriage return, and the scalars from U+0020 but
@@ -258,6 +259,27 @@ pub fn replacement(b: u8, comptime attribute: bool) ?[]const u8 {
         '\n' => if (attribute) "&#10;" else null,
         else => null,
     };
+}
+/// How long `text` is as `escape` writes it, looked at a run of ASCII that
+/// needs no escape at a time. `UnsupportedValue`: it has a character XML cannot
+/// hold.
+pub fn escapedLength(text: []const u8, comptime attribute: bool) error{ InvalidUtf8, UnsupportedValue }!usize {
+    var length = text.len;
+    var i: usize = 0;
+    while (true) {
+        i = plainRun(text, i, attribute);
+        if (i == text.len) return length;
+        work.scalarString(1);
+        if (replacement(text[i], attribute)) |with| {
+            length += with.len - 1;
+            i += 1;
+            continue;
+        }
+        const d = decode(text, i) orelse return error.InvalidUtf8;
+        // Bytes that are not UTF-8 are said first, wherever they are.
+        if (!isChar(d.c)) return if (std.unicode.utf8ValidateSlice(text[i..])) error.UnsupportedValue else error.InvalidUtf8;
+        i += d.len;
+    }
 }
 /// What `text` is written as in character data or, with `attribute`, in a
 /// quoted attribute value: each character that needs one as its escape, and

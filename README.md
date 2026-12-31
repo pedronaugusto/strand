@@ -1100,6 +1100,55 @@ Validating a document against a JSON Schema is
 [strand_schema](https://github.com/pedronaugusto/strand-schema)'s, a package of its own on
 strand's core: draft 2020-12, 2019-09 and draft-07, every format strand reads.
 
+## Reading over a value
+
+`parseOver(T, gpa, base, input, options)`, in every format but CSV, is `base` with what a
+document names in its place: the values a program ships with, a file over them, another file or
+the environment over both. The result is a value of its own: `base` is read and never written, may
+be freed as soon as the call returns, and is as it was when the document is refused.
+
+- A field the document does not name is `base`'s, with or without a default.
+- A struct is read into the one there, field by field, and a map's entry into the one of its key;
+  the map's other entries stay. An optional's value and a pointer's are read into as they are.
+- A union the document names in the arm `base` is in is read into that arm; another arm replaces it
+  whole. An untagged union names no arm, and is replaced.
+- Everything else is replaced whole: a list, an array, a tuple, text, a value with a codec of its
+  own, a format's `Value`. An explicit null replaces an optional.
+
+A member given twice is refused, or as `duplicates` says; the last is then read over `base`'s value
+and not over the first's. `parseOverOwned` copies the input's text too. `base` is counted
+against the limits with the document. For a parse of another kind, `strand.core.Over(T)` is the
+seed: `parseLeakySeeded(strand.core.Over(T){ .base = base }, arena, input, options)`.
+[examples/layers.zig](examples/layers.zig) reads a service's settings from three places.
+
+<!-- BEGIN GENERATED zig build docs -- layers -->
+```zig
+const strand = @import("strand");
+
+const shipped: Settings = .{
+    .host = "localhost",
+    .port = 80,
+    .limits = .{ .per_minute = 600, .burst = 20 },
+    .origins = &.{"http://localhost"},
+};
+// The file names some of it: what it leaves out is as shipped.
+var file = try strand.toml.parseOver(Settings, gpa, shipped,
+    \\port = 8080
+    \\origins = ["https://relay.example"]
+    \\limits.per_minute = 60
+, .{});
+defer file.deinit();
+// And over both, what this machine says.
+var settings = try strand.dotenv.parseOver(Settings, gpa, file.value, "RELAY_HOST=0.0.0.0\n", .{});
+defer settings.deinit();
+std.debug.assert(std.mem.eql(u8, settings.value.host, "0.0.0.0"));
+std.debug.assert(settings.value.port == 8080);
+std.debug.assert(settings.value.limits.per_minute == 60);
+std.debug.assert(settings.value.limits.burst == 20);
+std.debug.assert(settings.value.origins.len == 1);
+```
+<!-- END GENERATED -->
+
 ## Editing
 
 `strand.toml.Edit`, `strand.yaml.Edit`, `strand.json.jsonc.Edit`, `strand.ini.Edit` and

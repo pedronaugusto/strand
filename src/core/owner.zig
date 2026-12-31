@@ -110,6 +110,29 @@ pub fn clone(gpa: std.mem.Allocator, value: anytype, limits: context.Limits) con
     const copied = mapping.clone(T, value, &c) catch |err| return if (backing.limited) error.AllocationLimit else err;
     return .{ .value = copied, .gpa = gpa, .state = arena.inner.state, .requested_peak = c.allocationRequested(), .retained_bytes = c.allocationRequested() - c.held, .allocator_resident_bytes = backing.live, .work_used = c.workUsed() };
 }
+/// The seed that reads a `T` over `base` (`parseOver` of each format, and any
+/// format's `parseLeakySeeded`): a value of its own, `base` copied, with what
+/// the input names in its place. A record is read into the one there, member by
+/// member, an optional's value and a pointer's with it, and a map's entry into
+/// the one of its key; a union into the arm it is in, where the input names that
+/// arm again, which an untagged union never does. Anything else named is
+/// replaced whole: a sequence, an array, a tuple, a value with a reading of its
+/// own, and an optional by a null. What is not named is `base`'s, a required
+/// field too, and a field that is never read. A member given twice is as the
+/// reading has it; where the last counts it is read over `base`'s.
+///
+/// `base` is held to `descriptor.validate` and counted against the limits as the
+/// input is, and nothing in the result points into it. What makes the copy is
+/// `clone`, which takes no resource.
+pub fn Over(comptime T: type) type {
+    comptime cloneCheck(T, &.{});
+    return struct {
+        base: T,
+        pub fn strandDeserializeSeed(self: @This(), access: anytype) @TypeOf(access.over(T, self.base)) {
+            return access.over(T, self.base);
+        }
+    };
+}
 /// `clone` onto an arena the caller owns and resets, as `acquireLeaky` parses
 /// onto one: requests are charged per operation, and a failed copy's storage
 /// stays on the arena until the caller resets it.

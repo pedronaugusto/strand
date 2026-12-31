@@ -56,16 +56,16 @@ fn Decode(comptime T: type, comptime root: WireDecoder.Root) type {
 pub fn ParseError(comptime T: type) type {
     return Decode(T, .document).Error || core.DecodeError;
 }
-fn parseWith(comptime T: type, comptime root: WireDecoder.Root, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+fn parseWith(comptime T: type, seed: core.SeedOf(T), comptime root: WireDecoder.Root, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(Decode(T, root).Made) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "yaml";
     }
-    return core.acquire(T, ownership, gpa, input, .{
+    return core.acquire(Decode(T, root).Made, ownership, gpa, input, .{
         .limits = options.limits,
         .acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields },
         .diagnostics = options.diagnostics,
-    }, Decode(T, root){ .backing = gpa, .merge_keys = options.merge_keys });
+    }, Decode(T, root){ .backing = gpa, .seed = seed, .merge_keys = options.merge_keys });
 }
 fn leaky(comptime T: type, comptime root: WireDecoder.Root, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
     return leakyWith(T, root, .{}, arena, input, options);
@@ -87,11 +87,21 @@ fn leakyWith(comptime T: type, comptime root: WireDecoder.Root, seed: core.SeedO
 /// no folded line. `input` outlives the result; the result's `deinit`
 /// releases only what it allocated. A second document is refused.
 pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .document, .borrowed, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .document, .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
 pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .document, .owned, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .document, .owned, gpa, input, options);
+}
+/// `base` with what `input` names in its place (`core.Over`): defaults, a file
+/// over them, and another over both. The result is a value of its own, and
+/// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
+pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .document, .borrowed, gpa, input, options);
+}
+/// `parseOver`, independent of `input`: every retained span is copied.
+pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .document, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
 pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
@@ -105,11 +115,11 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
 }
 /// Every document of `input`, each a `T`, borrowed as `parse` borrows.
 pub fn parseStream(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)!Parsed([]const T) {
-    return parseWith([]const T, .stream, .borrowed, gpa, input, options);
+    return parseWith([]const T, core.unseeded([]const T), .stream, .borrowed, gpa, input, options);
 }
 /// Every document, independent of `input`.
 pub fn parseStreamOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)!Parsed([]const T) {
-    return parseWith([]const T, .stream, .owned, gpa, input, options);
+    return parseWith([]const T, core.unseeded([]const T), .stream, .owned, gpa, input, options);
 }
 /// Every document, on the caller's arena.
 pub fn parseStreamLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError([]const T)![]const T {

@@ -54,9 +54,9 @@ Core decisions:
   field names, and the proof of duplicate and unknown fields stays: the members of all of
   them are one set of names, checked for a collision when compiled, and a member kept is a
   name given once.
-- No decoding into a caller's existing value or partial update of one; a member given again
-  in one reading may merge into the earlier one (`duplicates = .merge`), and the reading still
-  succeeds or fails whole.
+- A document is read over a value (`parseOver`), never into the caller's own: the result starts as
+  a copy of it, so a reading succeeds or fails whole and the caller's value is as it was. A member
+  given again in one reading may merge into the earlier one (`duplicates = .merge`).
 - One mapping core and one decode path. What a lenient reader accepts beyond the strict
   default is a reading choice (`core.Acceptance`: duplicates, case-folded names, null keeping
   a value, integers by their digits, invalid Unicode as U+FFFD), and a type's own reading is
@@ -180,9 +180,9 @@ it is compiled: its meaning belongs in a strand data codec, which every format
 then honours.
 
 A JSON parse takes one struct at run time, `ParseOptions`. What selects code is not in
-it: `core.Reading`, two values, says whether a record's members may merge and whether a
-null may keep a value, and a decoder is compiled for a type, a grammar and a reading.
-`json.Shape` is the choice of those two, given at compile time to `json.Reading(shape)`,
+it: `core.Reading` says whether a record's members may merge, whether a
+null may keep a value and whether what is read is put over a value, and a decoder is compiled for a type, a grammar and a reading.
+`json.Shape` is the choice of the first two, given at compile time to `json.Reading(shape)`,
 which is the same namespace over another reading; no `ParseOptions` can ask for a path its
 decoder was compiled without, because no value of its fields says so. A shape that decides
 duplicates itself has a `ParseOptions` with no `duplicates` field. So all parses of one `T`
@@ -564,6 +564,25 @@ read afresh), an array's, a map's entries with a key given again taking its late
 value read afresh; anything else, a type with a codec of its own among them, is read
 afresh and replaces it. A map's keys follow the same choice (`first`, `last`, `merge`)
 where the reading names one, and are all kept where it leaves it to the types.
+
+Reading over a value (`parseOver`) is a seed, `core.Over(T)`, so that every format has it by the
+one decode path: the base is copied into the result's arena and the document is read into the copy
+by a cursor whose reading is `Reading.over`, by the same `readInto` that a member given again takes. The two
+differ in what a document means by naming a thing. A member given again merges as Go's does, a
+sequence by position; a document over a value replaces a sequence or an array, since the third of
+its elements is not the third of the base's changed. It reads a map's entry into the one
+of its key, as it does a record's member, since which of the two a type is says nothing of what the
+document means, and it reads a union into the arm it is in where the document names that arm. A
+record reads each member over what the base had, so the last of two members (`.last`) is over the
+base's and not the first's; a map is built beside the base's for the same reason (`src/core/entries.zig`),
+its names searched for in the entries put there, each step of the search charged. A list of pairs that
+may repeat a key takes the first of a key's values in the place of the base's first, the
+base's others leave, and the rest follow the entries there. CSV has none: a
+document of it is a list, which would replace the base. Without unions or the maps' order, what is
+read is what a JSON Merge Patch (RFC 7396) of the document over the base's own text reads as, but
+that a null for a map's entry is that entry's value; a property holds `parseOver` to
+`json.patch.merge`.
+
 `names = .fold_case` matches a key no name spells exactly by case folding, the first
 of the record's names in declaration order (fields, then aliases) it folds to, code
 point by code point under Unicode's simple case folding (xenoglyph's `case.simpleFold`),
@@ -583,7 +602,7 @@ pair as U+FFFD, in values, keys and passed-over values alike, a byte at a time a
 decoder does; a `Raw` keeps its bytes as written. Two of the choices are fixed when a parse is compiled (JSON's `Shape`; the other formats
 read with the default): a record is compiled with only the
 paths its reading can take (`core.Reading`: members merged never, by each record's own
-policy, or always; nulls kept or not), so a strict reader carries no lenient copy, and
+policy, or always; nulls kept or not; over a value or not), so a strict reader carries no lenient copy, and
 readings that differ in no more share one decoder. The rest are read at run time. Every choice costs a strict reading
 one predictable branch where it is checked; a string is rewritten only on the slow path
 an escape already takes. `json.parsePrefixLeaky` reads one value off the front of its

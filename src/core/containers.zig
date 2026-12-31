@@ -35,6 +35,12 @@ pub fn map(comptime T: type) ?Map {
     if (T != std.array_hash_map.Custom(K, V, C, T.Hash != void)) return null;
     return .{ .Key = K, .Value = V, .Context = C, .ordered = true };
 }
+/// The map `T` is, its values of `V`.
+pub fn With(comptime T: type, comptime V: type) type {
+    const m = map(T).?;
+    if (m.ordered) return std.array_hash_map.Custom(m.Key, V, m.Context, T.Hash != void);
+    return std.HashMapUnmanaged(m.Key, V, m.Context, std.hash_map.default_max_load_percentage);
+}
 /// Whether `T` is one of std's hash maps that hold their allocator.
 pub fn managed(comptime T: type) bool {
     return declares(T, "Unmanaged") and @hasDecl(T, "getOrPut");

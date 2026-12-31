@@ -9,6 +9,7 @@ const key_index = @import("key_index.zig");
 const scalars = @import("scalars.zig");
 const text_form = @import("text_form.zig");
 const containers = @import("containers.zig");
+const entries_of = @import("entries.zig");
 const xenoglyph = @import("xenoglyph");
 
 /// Backend.next(context, request) must meter wire reads/scratch through context before
@@ -18,9 +19,13 @@ const xenoglyph = @import("xenoglyph");
 /// take (`Reading`), and covers it.
 pub fn deserialize(comptime T: type, backend: anytype, c: *ctx.Context, comptime reading: ctx.Reading) Errors(T, @TypeOf(backend.*), reading)!T {
     comptime descriptor.check(T, @TypeOf(backend.*).capabilities, true, .borrowed);
+    return deserializeOver(T, null, backend, c, reading);
+}
+/// `deserialize` over `prior`, where there is one (`Cursor.readOver`).
+fn deserializeOver(comptime T: type, prior: anytype, backend: anytype, c: *ctx.Context, comptime reading: ctx.Reading) Errors(T, @TypeOf(backend.*), reading)!T {
     aegis.assert.invariant(reading.covers(c.acceptance), "the compiled reading takes every record the acceptance asks for");
     var cursor: Cursor(@TypeOf(backend.*), reading) = .{ .backend = backend, .context = c };
-    const value = try cursor.readFresh(T, .{});
+    const value = try cursor.readOver(T, .{}, prior);
     try backend.endInput(c);
     return value;
 }
@@ -218,6 +223,25 @@ fn merges(comptime T: type, comptime policy: descriptor.Value) bool {
     };
 }
 
+/// Whether reading `T` over a value goes into it (`Reading.over`): what merges,
+/// and a union, whose arm the input may name again.
+fn goesInto(comptime T: type, comptime policy: descriptor.Value) bool {
+    if (comptime merges(T, policy)) return true;
+    return @typeInfo(T) == .@"union" and !descriptor.has(T, "strandDeserialize") and !descriptor.spelled(T, policy.as) and scalars.kind(T) == null;
+}
+
+/// Whether `prior` is there: known when compiled, so that a reading over
+/// nothing is the plain one.
+fn hasPrior(comptime Prior: type) bool {
+    return Prior != @TypeOf(null);
+}
+/// What `prior` holds in its arm `arm`; null where it is in another.
+fn heldIn(comptime T: type, comptime arm: []const u8, prior: *const T) ?@FieldType(T, arm) {
+    return switch (prior.*) {
+        inline else => |value, tag| if (comptime std.mem.eql(u8, @tagName(tag), arm)) value else null,
+    };
+}
+
 /// The names a record's keys are matched against: every member's, in
 /// declaration order, then the aliases; which member each names; and, for each
 /// field, the position of the name after its own, which is the one a writer
@@ -279,19 +303,11 @@ const Ignored = struct {
             return;
         }
         if (self.all.count() == 0) for (self.first) |prior| {
-            _ = try indexed(void, &self.all, c, prior, {});
+            _ = try entries_of.indexed(void, &self.all, c, prior, {});
         };
-        if (try indexed(void, &self.all, c, name, {}) != null) return error.DuplicateField;
+        if (try entries_of.indexed(void, &self.all, c, name, {}) != null) return error.DuplicateField;
     }
 };
-/// `name` held in `names` with `value`, its hash charged; what it has where it is there already.
-fn indexed(comptime V: type, names: *key_index.Names(V), c: *ctx.Context, name: []const u8, value: V) ctx.DecodeError!?*V {
-    try c.chargeWork(name.len + 1);
-    return names.add(c.allocator(), c, name, value) catch |err| switch (err) {
-        error.OutOfMemory => if (c.allocation_limited) error.AllocationLimit else error.OutOfMemory,
-        else => |e| e,
-    };
-}
 
 /// Where a value lies in the input, to be replayed.
 const Region = struct { start: usize, end: usize };
@@ -321,6 +337,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         pending_start: usize = 0,
         request: model.Request = .{},
         first_event: bool = true,
+        /// Whether what is read is a member given again, which merges with what
+        /// the one before it left and is not put over it.
+        merging: if (reading.over) bool else void = if (reading.over) false else {},
         const Self = @This();
         const Error = ctx.DecodeError || Backend.Error;
         /// Whether a member passed over may come again: where each item of a
@@ -797,7 +816,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     return value;
                 },
                 .@"enum" => return self.named(T, try self.symbolValue()),
-                .@"union" => return self.readUnion(T),
+                .@"union" => return self.readUnion(T, null),
                 else => @compileError("unsupported core decode type"),
             }
         }
@@ -858,19 +877,33 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (try self.keptByNull(T, policy)) return self.zero(T);
             return self.read(T, policy);
         }
+        /// A value read into a copy of `prior`, an optional `T`; one read
+        /// afresh where that is null, or is `null` when compiled.
+        inline fn readOver(self: *Self, comptime T: type, comptime policy: descriptor.Value, prior: anytype) Errors(T, Backend, reading)!T {
+            if (comptime !hasPrior(@TypeOf(prior))) return self.readFresh(T, policy);
+            var value: T = prior orelse return self.readFresh(T, policy);
+            try self.readInto(T, policy, &value);
+            return value;
+        }
+        /// Whether a sequence read into another takes its place whole.
+        inline fn replacing(self: *const Self) bool {
+            return if (comptime reading.over) !self.merging else false;
+        }
         /// A value read into what `into` holds, as a member given again merges
         /// (`Duplicates.merge`): a record member by member, an optional's value,
         /// a pointer's, a sequence's elements by position, an array's, and a
         /// map's entries, a key given again taking its later value. Anything
         /// else is read afresh and replaces it. `null` under `Nulls.keep`
-        /// leaves it, or empties a sequence or a map.
+        /// leaves it, or empties a sequence or a map. Under `Reading.over` a
+        /// sequence and an array are replaced, a map's entry is read into the
+        /// one of its key, and a union into the arm it is in, named again.
         fn readInto(self: *Self, comptime T: type, comptime policy: descriptor.Value, into: *T) Errors(T, Backend, reading)!void {
             @setRuntimeSafety(true);
             if (try self.keptByNull(T, policy)) {
                 if (comptime emptiedByNull(T)) into.* = try self.zero(T);
                 return;
             }
-            if (comptime !merges(T, policy)) {
+            if (comptime !(if (reading.over) goesInto(T, policy) else merges(T, policy))) {
                 into.* = try self.read(T, policy);
                 return;
             }
@@ -880,7 +913,10 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             try self.context.node();
             try self.context.chargeWork(1);
             if (comptime containers.map(T) != null) {
-                into.* = try self.readMap(T, policy, into.*);
+                if (comptime reading.over) {
+                    var access: PolicyAccess(Backend, reading, policy) = .{ .cursor = self };
+                    into.* = try access.mapOver(T, into.*);
+                } else into.* = try self.readMap(T, policy, into.*);
                 return;
             }
             if (comptime isPairs(T)) {
@@ -888,7 +924,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 try self.context.enterHook();
                 defer self.context.leaveHook();
                 var access: PolicyAccess(Backend, reading, policy) = .{ .cursor = self };
-                into.* = .{ .items = try access.pairsFrom(@FieldType(entry, "key"), @FieldType(entry, "value"), into.items) };
+                into.* = if (comptime reading.over) try access.mapOver(T, into.*) else .{ .items = try access.pairsFrom(@FieldType(entry, "key"), @FieldType(entry, "value"), into.items) };
                 if (!access.used or !access.complete) return error.CustomRejected;
                 return;
             }
@@ -900,6 +936,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     if (event != .none and !(event == .begin and event.begin.kind == .some)) {
                         if (into.*) |*inner| return self.readInto(i.child, policy, inner);
                     }
+                    if (comptime reading.over) if (event == .begin) if (into.*) |*inner| {
+                        const header = try self.start(.some);
+                        defer self.context.leave();
+                        if (header.len) |n| if (n != 1) return error.SyntaxError;
+                        try self.readInto(i.child, policy, inner);
+                        return self.end();
+                    };
                     into.* = try self.read(T, policy);
                 },
                 .pointer => |i| switch (i.size) {
@@ -915,6 +958,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 },
                 .array => into.* = try self.fixed(T, policy, @as(*const T, into)),
                 .@"struct" => try self.record(T, into, false, null),
+                .@"union" => if (comptime reading.over) {
+                    into.* = if (self.merging) try self.readUnion(T, null) else try self.readUnion(T, @as(*const T, into));
+                } else unreachable,
                 else => unreachable,
             }
         }
@@ -926,18 +972,21 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         // that put the arms' functions into it would do the same on systems
         // where it shares no room between them, so they stay calls.
 
-        fn readUnion(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
+        /// The union the next value is; one that names the arm `prior`, a
+        /// `*const T` or `null` known when compiled, is in is read into it. An
+        /// untagged one names none.
+        fn readUnion(self: *Self, comptime T: type, prior: anytype) Errors(T, Backend, reading)!T {
             const opt = comptime descriptor.options(T);
             var value: T = undefined;
             if (@hasField(@TypeOf(opt), "tag")) {
-                try self.tagged(T, &value);
+                try self.tagged(T, &value, prior);
             } else if (comptime descriptor.untagged(T)) {
                 try self.untagged(T, &value);
-            } else try self.byName(T, &value);
+            } else try self.byName(T, &value, prior);
             return value;
         }
         /// The arm whose name the value begins with.
-        fn byName(self: *Self, comptime T: type, into: *T) Errors(T, Backend, reading)!void {
+        fn byName(self: *Self, comptime T: type, into: *T, prior: anytype) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const header = try self.start(.variant);
             defer self.context.leave();
@@ -948,11 +997,11 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 var matches = try self.equals(variant_name, v.name);
                 inline for (v.aliases) |alias| matches = matches or try self.equals(variant_name, alias);
                 if (matches) {
-                    return self.namedArm(T, name, into);
+                    return self.namedArm(T, name, into, prior);
                 }
             }
             if (@hasField(@TypeOf(opt), "other")) {
-                if (@FieldType(T, opt.other) != void) return self.namedArm(T, opt.other, into);
+                if (@FieldType(T, opt.other) != void) return self.namedArm(T, opt.other, into, null);
                 try self.skip();
                 try self.end();
                 into.* = @unionInit(T, opt.other, {});
@@ -961,8 +1010,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return error.UnknownVariant;
         }
         /// Reads the arm its name was just read of.
-        noinline fn namedArm(self: *Self, comptime T: type, comptime arm: []const u8, into: *T) Errors(T, Backend, reading)!void {
-            into.* = @unionInit(T, arm, try self.readFresh(@FieldType(T, arm), .{}));
+        noinline fn namedArm(self: *Self, comptime T: type, comptime arm: []const u8, into: *T, prior: anytype) Errors(T, Backend, reading)!void {
+            const held = if (comptime hasPrior(@TypeOf(prior))) heldIn(T, arm, prior) else null;
+            into.* = @unionInit(T, arm, try self.readOver(@FieldType(T, arm), .{}, held));
             try self.end();
         }
         /// The first arm of `T` that the next value is a value of. It is passed
@@ -998,7 +1048,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const hooks = c.hook_depth;
             const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
             const code = if (c.diagnostics) |d| d.custom_code else null;
-            const read_as = self.replayed(@FieldType(T, arm), value, null) catch |err| switch (err) {
+            const read_as = self.replayed(@FieldType(T, arm), value, null, null) catch |err| switch (err) {
                 // What says nothing of the arm: a budget is spent, or the value
                 // is there and cannot be held as it is asked for.
                 error.WorkLimit, error.AllocationLimit, error.OutOfMemory, error.BorrowUnavailable => |e| return e,
@@ -1023,7 +1073,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         /// read in one pass, the arm's record being what is left of it. Else
         /// routing scans a bounded record once, then replays just the selected
         /// payload. This supports content-before-tag without an unbounded DOM.
-        fn tagged(self: *Self, comptime T: type, into: *T) Errors(T, Backend, reading)!void {
+        fn tagged(self: *Self, comptime T: type, into: *T, prior: anytype) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const record_start = self.valueStart();
             const header = try self.start(.record);
@@ -1056,7 +1106,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                                 if (self.context.diagnostics) |d| d.expected = .record;
                                 // The record is the arm's to leave.
                                 entered = false;
-                                return self.routedArm(T, arm, header.len, into);
+                                return self.routedArm(T, arm, header.len, into, prior);
                             }
                         }
                     };
@@ -1101,7 +1151,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 const v = comptime descriptor.variant(T, name);
                 var matches = try self.equals(tag_name, v.name);
                 inline for (v.aliases) |alias| matches = matches or try self.equals(tag_name, alias);
-                if (matches) return self.passedArm(T, name, &passed, into);
+                if (matches) return self.passedArm(T, name, &passed, into, prior);
             }
             if (@hasField(@TypeOf(opt), "other")) {
                 const F = @FieldType(T, opt.other);
@@ -1120,25 +1170,32 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         /// Reads the arm whose record began with the tag just read, from what is
         /// left of the record.
-        noinline fn routedArm(self: *Self, comptime T: type, comptime arm: []const u8, len: ?usize, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn routedArm(self: *Self, comptime T: type, comptime arm: []const u8, len: ?usize, into: *T, prior: anytype) Errors(T, Backend, reading)!void {
             const F = @FieldType(T, arm);
             var value: F = undefined;
-            try self.record(F, &value, true, Routed{ .len = len, .tag = descriptor.options(T).tag });
+            const held = comptime hasPrior(@TypeOf(prior));
+            const under = if (held) heldIn(T, arm, prior) else null;
+            if (held) if (under) |v| {
+                value = v;
+            };
+            try self.record(F, &value, if (held) under == null else true, Routed{ .len = len, .tag = descriptor.options(T).tag });
             into.* = @unionInit(T, arm, value);
         }
         /// Reads the arm whose record was passed over to its end for the tag.
-        noinline fn passedArm(self: *Self, comptime T: type, comptime arm: []const u8, passed: *const PassedOver, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn passedArm(self: *Self, comptime T: type, comptime arm: []const u8, passed: *const PassedOver, into: *T, prior: anytype) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const F = @FieldType(T, arm);
+            const held = if (comptime hasPrior(@TypeOf(prior))) heldIn(T, arm, prior) else null;
             const value = if (@hasField(@TypeOf(opt), "content")) blk: {
                 const span = passed.payload orelse {
+                    if (comptime hasPrior(@TypeOf(prior))) if (held) |v| break :blk v;
                     // Where each item is a member, no member is no items, as
                     // such a format writes an empty slice.
                     const f = @typeInfo(F);
                     if (comptime Backend.capabilities.repeated_members and f == .pointer and f.pointer.size == .slice and f.pointer.child != u8) break :blk try self.context.allocPointer(F, 0);
                     return error.MissingField;
                 };
-                break :blk try self.replayed(F, span, passed.again);
+                break :blk try self.replayed(F, span, passed.again, held);
             } else if (F == void) blk: {
                 // An arm with nothing in it has no field for another member: an
                 // unknown one, refused or passed over.
@@ -1151,13 +1208,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 self.backend.replay(&backend, passed.start, passed.end);
                 defer if (@hasDecl(Backend, "deinit")) backend.deinit();
                 var filtered: Filtered(Replayed(Backend)) = .{ .backend = &backend, .context = self.context, .tag = opt.tag, .before = passed.before };
-                break :blk try deserialize(F, &filtered, self.context, reading);
+                break :blk try deserializeOver(F, held, &filtered, self.context, reading);
             };
             into.* = @unionInit(T, arm, value);
         }
         /// Reads the arm that takes what no other's name is, from `span`.
         noinline fn otherArm(self: *Self, comptime T: type, comptime arm: []const u8, span: Region, again: ?usize, into: *T) Errors(T, Backend, reading)!void {
-            into.* = @unionInit(T, arm, try self.replayed(@FieldType(T, arm), span, again));
+            into.* = @unionInit(T, arm, try self.replayed(@FieldType(T, arm), span, again, null));
         }
         /// Looks at the members beside the tag of a record whose arm has nothing
         /// in it to hold them, passed over already: a name given twice is refused
@@ -1203,12 +1260,13 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return true;
         }
         /// A union's payload, read where it lies once the tag has named its arm;
-        /// `again` is where a content came again (`contentWhole`).
-        fn replayed(self: *Self, comptime F: type, payload: Region, again: ?usize) Errors(F, Replayed(Backend), reading)!F {
+        /// `again` is where a content came again (`contentWhole`), and `prior`
+        /// what it is read over (`readOver`).
+        fn replayed(self: *Self, comptime F: type, payload: Region, again: ?usize, prior: anytype) Errors(F, Replayed(Backend), reading)!F {
             var backend: Replayed(Backend) = undefined;
             self.backend.replay(&backend, payload.start, payload.end);
             defer if (@hasDecl(Backend, "deinit")) backend.deinit();
-            const content = try deserialize(F, &backend, self.context, reading);
+            const content = try deserializeOver(F, prior, &backend, self.context, reading);
             try self.contentWhole(&backend, again);
             return content;
         }
@@ -1273,8 +1331,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             for (&array, 0..) |*element, index| {
                 const mark = self.enterElement(index);
                 if (comptime @TypeOf(prior) == *const T) {
-                    element.* = prior[index];
-                    try self.readInto(i.child, each, element);
+                    element.* = if (self.replacing()) try self.readFresh(i.child, each) else try self.readOver(i.child, each, @as(?i.child, prior[index]));
                 } else element.* = try self.readFresh(i.child, each);
                 self.leaveElement(mark);
             }
@@ -1454,7 +1511,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             const E = @typeInfo(T).pointer.child;
             const each = comptime descriptor.item(policy, E);
             const mark = self.enterElement(k);
-            if (@TypeOf(prior) == T and k < prior.len) {
+            if (@TypeOf(prior) == T and k < prior.len and !self.replacing()) {
                 slot.* = prior[k];
                 try self.readInto(E, each, slot);
             } else slot.* = try self.readFresh(E, each);
@@ -1485,7 +1542,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         /// A record of `T` read into `value`: `fresh`, a field no member gives
         /// takes its default; else into what `value` holds, each member merging
-        /// with its field (`Duplicates.merge`). `routed` is null, known when
+        /// with its field (`Duplicates.merge`), or put over it
+        /// (`Reading.over`). `routed` is null, known when
         /// compiled, or a `Routed`: the record is open, its tag read.
         fn record(self: *Self, comptime T: type, value: *T, fresh: bool, routed: anytype) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
@@ -1518,6 +1576,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             // keeps a null or merges into a value already there.
             var given: [members.len]bool = @splat(false);
             var filled: if (lenient) [members.len]bool else void = if (lenient) @splat(!fresh) else {};
+            // What each field held before the input named any: where the last
+            // of two members counts, it is put over that and not the first.
+            var under: if (reading.over) T else void = if (reading.over) (if (fresh) undefined else value.*) else {};
             // A record's keys are checked here, not by the format: the known
             // ones by `given`, the ignored and the kept ones by name.
             var ignored: Ignored = .{};
@@ -1573,17 +1634,11 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                                 if (diagnostics) |d| d.restore(mark);
                                 filled[index] = true;
                             }
-                        } else if (lenient and filled[index] and ((again and duplicates == .merge) or (!again and !fresh))) {
+                        } else if (lenient and filled[index] and ((again and duplicates == .merge) or (!again and !fresh) or (reading.over and !fresh))) {
                             // A field that holds a value merges with it where
                             // the member comes again under `merge`, or where the
-                            // record is itself read into what it holds. Through a
-                            // copy: a packed record's field has no address.
-                            const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
-                            if (diagnostics) |d| d.field(field_name);
-                            var held = @field(owner, field_name);
-                            try self.readFieldInto(m.Owner, field_name, &held);
-                            @field(owner, field_name) = held;
-                            if (diagnostics) |d| d.restore(mark);
+                            // record is itself read into what it holds.
+                            try self.mergeField(T, m, value, if (reading.over) &under else null, again and duplicates == .merge, again);
                         } else {
                             const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
                             if (diagnostics) |d| d.field(field_name);
@@ -1612,12 +1667,30 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (!lenient or fresh) try self.fillMissing(T, value, if (lenient) &filled else &given);
             if (keeps) {
                 const m = comptime descriptor.Members(T).keeper.?;
-                @field(m.owner(value), m.name) = if (fresh and kept.len == 0) try self.nothingKept(T) else kept.whole();
+                @field(m.owner(value), m.name) = if (fresh and kept.len == 0) try self.nothingKept(T) else try kept.whole(self.context);
             }
             // Whole now, each after the ones inside it.
             inline for (comptime descriptor.Members(T).flattened) |m| {
                 try descriptor.validate(m.Owner, m.name, @field(m.owner(value), m.name));
             }
+        }
+        /// The member `m` of `value` read into what it holds, through a copy: a
+        /// packed record's field has no address. Under `Reading.over` one given
+        /// `again` that does not merge is read into what `under` has.
+        fn mergeField(self: *Self, comptime T: type, comptime m: descriptor.Member, value: *T, under: if (reading.over) *T else @TypeOf(null), merges_again: bool, again: bool) Errors(T, Backend, reading)!void {
+            const diagnostics = self.context.diagnostics;
+            const mark: ctx.Diagnostics.Checkpoint = if (diagnostics) |d| d.checkpoint() else .none;
+            if (diagnostics) |d| d.field(m.name);
+            const owner = m.owner(value);
+            var held = @field(owner, m.name);
+            if (comptime reading.over) {
+                const was = self.merging;
+                if (merges_again) self.merging = true else if (again) held = @field(m.owner(under), m.name);
+                try self.readFieldInto(m.Owner, m.name, &held);
+                self.merging = was;
+            } else try self.readFieldInto(m.Owner, m.name, &held);
+            @field(owner, m.name) = held;
+            if (diagnostics) |d| d.restore(mark);
         }
         /// Gives each member of a record that has no value, by `filled`, the
         /// one it has when it is not there.
@@ -1655,12 +1728,16 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                 /// How many `entries` holds, where it has room for more.
                 len: usize,
                 index: Pairs.EntryIndex = .{},
+                /// Those the record's own are put over (`Reading.over`), which
+                /// then holds them all.
+                over: if (reading.over) ?entries_of.Over(F) else void = if (reading.over) null else {},
 
                 const Kept = @This();
                 /// Starting from what the record `prior`, if any, keeps already.
                 fn init(c: *ctx.Context, prior: ?*T) ctx.DecodeError!Kept {
                     const record_ = prior orelse return .{ .entries = if (comptime isPairs(F)) &.{} else .empty, .len = 0 };
                     const held = @field(m.owner(record_), m.name);
+                    if (comptime reading.over) return .{ .entries = if (comptime isPairs(F)) &.{} else .empty, .len = 0, .over = try .init(c, held) };
                     if (comptime !isPairs(F)) return .{ .entries = held, .len = held.count() };
                     const entries = try c.alloc(model.Pair([]const u8, V), held.items.len);
                     try c.chargeWork(held.items.len);
@@ -1668,7 +1745,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     return .{ .entries = entries, .len = entries.len };
                 }
                 fn deinit(self: *Kept, c: *ctx.Context) void {
-                    self.index.names.deinit(c.allocator());
+                    self.index.deinit(c);
+                    if (comptime reading.over) if (self.over) |*over| over.deinit(c);
                 }
                 /// The member whose key was just read, `name`. One kept already
                 /// is a name given twice, as a field's is.
@@ -1676,7 +1754,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     const c = cursor.context;
                     const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
                     if (c.diagnostics) |d| d.field(name);
-                    const again = if (comptime isPairs(F)) try self.pair(cursor, name) else try self.slot(c, name);
+                    if (comptime reading.over) if (self.over) |*over| {
+                        const at = try over.at(c, try c.retain(name, .transient, .copy), policy.max_len, true);
+                        if (at.again and duplicates == .reject) return error.DuplicateField;
+                        if (at.again and duplicates == .first) try cursor.skip() else at.value.* = try cursor.readOver(V, each, at.prior);
+                        if (c.diagnostics) |d| d.restore(mark);
+                        return;
+                    };
+                    const again = if (comptime isPairs(F)) try self.pair(c, name) else try self.slot(c, name);
                     if (again.found and duplicates == .reject) return error.DuplicateField;
                     if (again.found and duplicates == .first) try cursor.skip() else again.value.* = try cursor.readFresh(V, each);
                     if (c.diagnostics) |d| d.restore(mark);
@@ -1690,10 +1775,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     self.len = self.entries.count();
                     return .{ .found = at.found_existing, .value = at.value_ptr };
                 }
-                fn pair(self: *Kept, cursor: *Self, name: []const u8) ctx.DecodeError!Slot {
-                    const c = cursor.context;
-                    var access: Pairs = .{ .cursor = cursor };
-                    if (try access.entryOf([]const u8, V, self.entries[0..self.len], name, &self.index)) |entry| return .{ .found = true, .value = &entry.value };
+                fn pair(self: *Kept, c: *ctx.Context, name: []const u8) ctx.DecodeError!Slot {
+                    if (try entries_of.find([]const u8, V, c, self.entries[0..self.len], name, &self.index)) |i| return .{ .found = true, .value = &self.entries[i].value };
                     if (self.len >= policy.max_len) return error.LengthLimit;
                     if (self.len >= c.limits.container_items) return error.ItemLimit;
                     if (self.len == self.entries.len) {
@@ -1707,7 +1790,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                     self.len += 1;
                     return .{ .found = false, .value = &entry.value };
                 }
-                fn whole(self: *const Kept) F {
+                fn whole(self: *Kept, c: *ctx.Context) ctx.DecodeError!F {
+                    if (comptime reading.over) if (self.over) |*over| return over.whole(c);
                     return if (comptime isPairs(F)) .{ .items = self.entries[0..self.len] } else self.entries;
                 }
             };
@@ -2006,7 +2090,7 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             var storage: []model.Pair(K, V) = &.{};
             var n: usize = 0;
             var index: EntryIndex = .{};
-            defer index.names.deinit(self.cursor.context.allocator());
+            defer index.deinit(self.cursor.context);
             if (prior.len != 0) {
                 storage = try self.alloc(model.Pair(K, V), prior.len);
                 try self.chargeWork(prior.len);
@@ -2019,11 +2103,11 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
                 const key = try map.key(K);
                 const mark: ctx.Diagnostics.Checkpoint = if (self.cursor.context.diagnostics) |d| d.checkpoint() else .none;
                 if (comptime K == []const u8) if (self.cursor.context.diagnostics) |d| d.field(key);
-                if (unique) if (try self.entryOf(K, V, storage[0..n], key, &index)) |entry| {
+                if (unique) if (try entries_of.find(K, V, self.cursor.context, storage[0..n], key, &index)) |i| {
                     if (duplicates.? == .first) {
                         _ = try map.hold();
                     } else {
-                        entry.value = try map.elementPolicy(V, comptime descriptor.item(policy, V));
+                        storage[i].value = try map.elementPolicy(V, comptime descriptor.item(policy, V));
                     }
                     self.cursor.leaveElement(mark);
                     continue;
@@ -2073,25 +2157,52 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             try entries.finish();
             return into;
         }
-        /// Where the first entry of each text key is, for the first `count` entries.
-        const EntryIndex = struct { names: key_index.Names(usize) = .{}, count: usize = 0 };
-        /// The entry of `entries` whose key is `key`, each comparison charged: text keys past
-        /// the first few are found by their hashes, in `index`.
-        fn entryOf(self: *Self, comptime K: type, comptime V: type, entries: []model.Pair(K, V), key: K, index: *EntryIndex) ctx.DecodeError!?*model.Pair(K, V) {
-            if (comptime K == []const u8) if (entries.len > key_index.few) {
-                const c = self.cursor.context;
-                while (index.count < entries.len) : (index.count += 1) {
-                    // Of entries read with one key, the first is the one found.
-                    _ = try indexed(usize, &index.names, c, entries[index.count].key, index.count);
+        /// Where the entries of each text key are.
+        const EntryIndex = entries_of.Index;
+        /// A map, `Pairs` or one of std's, read over `base`, which is left as
+        /// it is: `base`'s entries, each the input names read over the one it
+        /// has, and the input's others after them. A key the input gives twice
+        /// is as `pairsFrom` and `mapFrom` have it.
+        fn mapOver(self: *Self, comptime T: type, base: T) Errors(T, Backend, reading)!T {
+            const Entry = if (comptime isPairs(T)) @typeInfo(@FieldType(T, "items")).pointer.child else T.KV;
+            const V = @FieldType(Entry, "value");
+            const c = self.cursor.context;
+            const duplicates = c.acceptance.duplicates orelse .reject;
+            const listed = comptime isPairs(T);
+            const unique = !listed or duplicates != .reject;
+            var members = try self.begin(.map);
+            defer members.abort();
+            var onto: entries_of.Over(T) = try .init(c, base);
+            defer onto.deinit(c);
+            while (try members.hasNext()) {
+                const key = try members.key(@FieldType(Entry, "key"));
+                const mark: ctx.Diagnostics.Checkpoint = if (c.diagnostics) |d| d.checkpoint() else .none;
+                if (comptime @TypeOf(key) == []const u8) if (c.diagnostics) |d| d.field(key);
+                const at = try onto.at(c, key, policy.max_len, unique);
+                if (!listed and at.again and duplicates == .reject) return error.DuplicateField;
+                if (at.again and duplicates == .first) {
+                    _ = try members.hold();
+                } else {
+                    at.value.* = try members.elementOver(V, comptime descriptor.item(policy, V), at.prior);
                 }
-                try c.chargeWork(key.len + 1);
-                return if (try index.names.get(c, key)) |i| &entries[i] else null;
-            };
-            for (entries) |*entry| {
-                try self.chargeWork(if (comptime @typeInfo(K) == .pointer and @typeInfo(K).pointer.size == .slice) @min(key.len, entry.key.len) + 1 else 1);
-                if (descriptor.same(K, entry.key, key)) return entry;
+                self.cursor.leaveElement(mark);
             }
-            return null;
+            try members.finish();
+            return onto.whole(c);
+        }
+        /// The value read over `base` (`Over`): into a copy of it, under
+        /// `Reading.over`.
+        pub fn over(self: *Self, comptime T: type, base: T) Errors(T, Backend, reading)!T {
+            if (self.used) return error.CustomRejected;
+            self.used = true;
+            const outer = self.cursor;
+            aegis.assert.invariant(outer.pending == null, "a value read over another is read from its start");
+            if (!outer.context.replaying) outer.context.items -= 1;
+            var value = try cloneField(T, policy, base, outer.context);
+            var cursor: Cursor(Backend, reading.onto()) = .{ .backend = outer.backend, .context = outer.context, .first_event = outer.first_event };
+            try cursor.readInto(T, policy, &value);
+            outer.first_event = cursor.first_event;
+            return value;
         }
         pub fn read(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             if (self.used) return error.CustomRejected;
@@ -2498,13 +2609,17 @@ fn PolicyCompoundAccess(comptime Backend: type, comptime reading: ctx.Reading, c
             };
         }
         fn elementPolicy(self: *Self, comptime T: type, comptime field_policy: descriptor.Value) Errors(T, Backend, reading)!T {
+            return self.elementOver(T, field_policy, null);
+        }
+        /// The next member's value or item, read over `prior` (`Cursor.readOver`).
+        fn elementOver(self: *Self, comptime T: type, comptime field_policy: descriptor.Value, prior: anytype) Errors(T, Backend, reading)!T {
             if (!self.live or ((self.header.kind == .map or self.header.kind == .record) and !self.key_pending)) return error.CustomRejected;
             if (self.count >= policy.max_len) return error.LengthLimit;
             if (self.count >= self.access.cursor.context.limits.container_items) return error.ItemLimit;
             self.key_pending = false;
             const mark = self.enterElement();
             self.count += 1;
-            const value = try self.access.cursor.readFresh(T, field_policy);
+            const value = try self.access.cursor.readOver(T, field_policy, prior);
             self.access.cursor.leaveElement(mark);
             return value;
         }

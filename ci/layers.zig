@@ -14,6 +14,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/core/edit.zig",
     } },
     .{ .name = "core mapping", .patterns = &.{
+        "src/core/entries.zig",
         "src/core/decode.zig",
         "src/core/encode.zig",
     } },

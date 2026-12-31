@@ -82,6 +82,10 @@ pub const Acceptance = struct {
 pub const Reading = struct {
     merge: Merge = .by_type,
     keep_nulls: bool = false,
+    /// Whether a value read into another is put over it, as a document is over
+    /// the values a program has already (`Over`): a sequence is replaced and
+    /// not read into by position, and a union keeps an arm named again.
+    over: bool = false,
 
     pub const Merge = enum { never, by_type, always };
 
@@ -91,6 +95,13 @@ pub const Reading = struct {
             .merge = if (acceptance.duplicates) |d| (if (d == .merge) .always else .never) else .by_type,
             .keep_nulls = acceptance.nulls == .keep,
         };
+    }
+
+    /// This reading, putting what it reads over a value.
+    pub fn onto(comptime reading: Reading) Reading {
+        var result = reading;
+        result.over = true;
+        return result;
     }
 
     /// Whether this reading's compiled paths take every record `acceptance`

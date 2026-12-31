@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Pointer. `match` and `search` take the caller's regular expression engine (`json.path.Matcher`).
 - `ini.Edit` and `dotenv.Edit`: an INI document or a .env file changed in place by JSON Pointer, its comments, blank lines and
   spacing kept.
+- `parseOver` and `parseOverOwned`, in every format but CSV: a value with what a document names in its place, as a new
+  value, the one given left as it was. `core.Over` is the seed they read with.
 - `xml.Writer`: a document written a piece at a time, elements, attributes, text, CDATA sections, comments, processing
   instructions and whole values, and the tokens of an `xml.Scanner` copied.
 - A YAML tag names a union's arm: `!wait 3` is read as `wait: 3` is, for any union told by its arm's name, and

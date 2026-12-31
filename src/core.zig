@@ -33,6 +33,7 @@ pub const Scalar = @import("core/model.zig").Scalar;
 pub const Pairs = @import("core/model.zig").Pairs;
 pub const acquireLeaky = @import("core/owner.zig").acquireLeaky;
 pub const clone = @import("core/owner.zig").clone;
+pub const Over = @import("core/owner.zig").Over;
 pub const adopt = @import("core/owner.zig").adopt;
 pub const cloneLeaky = @import("core/owner.zig").cloneLeaky;
 pub const NamedUnit = @import("core/model.zig").NamedUnit;

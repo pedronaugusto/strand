@@ -60,16 +60,16 @@ pub fn ParseError(comptime T: type) type {
 fn acceptance(options: ParseOptions) core.Acceptance {
     return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+fn parseWith(comptime T: type, seed: core.SeedOf(T), comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(Decode(T).Made) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "xml";
     }
-    return core.acquire(T, ownership, gpa, input, .{
+    return core.acquire(Decode(T).Made, ownership, gpa, input, .{
         .limits = options.limits,
         .acceptance = acceptance(options),
         .diagnostics = options.diagnostics,
-    }, Decode(T){ .backing = gpa, .options = options });
+    }, Decode(T){ .backing = gpa, .options = options, .seed = seed });
 }
 
 /// The document's root element as a `T`, its text borrowed from `input`
@@ -77,11 +77,21 @@ fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.
 /// outlives the result; the result's `deinit` releases only what it
 /// allocated.
 pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .borrowed, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .borrowed, gpa, input, options);
 }
 /// The document, independent of `input`: every retained span is copied.
 pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .owned, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .owned, gpa, input, options);
+}
+/// `base` with what `input` names in its place (`core.Over`): defaults, a file
+/// over them, and another over both. The result is a value of its own, and
+/// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
+pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .borrowed, gpa, input, options);
+}
+/// `parseOver`, independent of `input`: every retained span is copied.
+pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
 pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {

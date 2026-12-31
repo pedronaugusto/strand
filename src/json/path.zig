@@ -354,7 +354,7 @@ const Parser = struct {
     fn unit(p: *Parser) ParseError!u16 {
         if (p.text.len - p.at < 4) return error.InvalidQuery;
         var value: u16 = 0;
-        for (p.text[p.at..][0..4]) |b| value = value << 4 | (std.fmt.charToDigit(b, 16) catch return error.InvalidQuery);
+        for (p.text[p.at..][0..4]) |b| value = (value << 4) | (std.fmt.charToDigit(b, 16) catch return error.InvalidQuery);
         p.at += 4;
         return value;
     }

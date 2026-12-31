@@ -421,6 +421,7 @@ const example_sources = [_][]const u8{
     "examples/listing.zig",
     "examples/edit.zig",
     "examples/settings.zig",
+    "examples/layers.zig",
     "examples/json5.zig",
     "examples/environment.zig",
     "examples/types.zig",

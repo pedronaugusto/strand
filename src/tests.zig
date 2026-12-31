@@ -20,6 +20,7 @@ test {
         _ = @import("scalars_test.zig");
         _ = @import("spelling_test.zig");
         _ = @import("map_test.zig");
+        _ = @import("over_test.zig");
         _ = @import("value_test.zig");
         _ = @import("flatten_test.zig");
         _ = @import("untagged_test.zig");

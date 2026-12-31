@@ -20,6 +20,13 @@
         "strand"
       ]
     },
+    "zig build docs -- layers": {
+      "source": "examples/layers.zig",
+      "region": "layers",
+      "imports": [
+        "strand"
+      ]
+    },
     "zig build docs -- zon": {
       "source": "examples/zon.zig",
       "region": "zon",

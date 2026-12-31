@@ -146,6 +146,13 @@ fn Dialect(comptime T: type, comptime grammar: decoding.Grammar, comptime readin
             // `descriptor.same` and the decoder's `zero` recurse over T's own fields and children, as deep as T nests when strand compiles, never as deep as the input
             return (try aegis.input.Untrusted([]const u8).init(input).parse(Run{ .c = c, .seed = seed }, Checked(backend).checked)).value;
         }
+        /// The decoder with its seed, as acquisition calls it.
+        pub const Runner = struct {
+            seed: core.SeedOf(T),
+            pub fn run(self: Runner, c: *core.Context, input: []const u8) Error!Made {
+                return runSeeded(c, input, self.seed, .either);
+            }
+        };
         fn Checked(comptime backend: Backend) type {
             return struct {
                 fn checked(r: Run, input: []const u8) Error!Refined {
@@ -258,24 +265,34 @@ pub fn Of(comptime grammar: decoding.Grammar, comptime shape: Shape) type {
             c.diagnostics = options.diagnostics;
             return c;
         }
-        fn acquire(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: Options) Error(T)!Parsed(T) {
+        fn acquire(comptime T: type, seed: core.SeedOf(T), comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: Options) Error(T)!Parsed(Dialect(T, grammar, reading).Made) {
             announce(options.diagnostics);
             const acquisition: core.AcquisitionOptions = .{
                 .limits = options.limits,
                 .acceptance = acceptance(options),
                 .diagnostics = options.diagnostics,
             };
-            return core.acquire(T, ownership, gpa, input, acquisition, Dialect(T, grammar, reading).run);
+            return core.acquire(Dialect(T, grammar, reading).Made, ownership, gpa, input, acquisition, Dialect(T, grammar, reading).Runner{ .seed = seed });
         }
 
         /// `input` as a `T`, owned by the returned `Parsed`. Strings with nothing to
         /// unescape point into `input`, which must outlive the result.
         pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: Options) Error(T)!Parsed(T) {
-            return acquire(T, .borrowed, gpa, input, options);
+            return acquire(T, core.unseeded(T), .borrowed, gpa, input, options);
         }
         /// `parse`, with every string copied: the result is independent of `input`.
         pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: Options) Error(T)!Parsed(T) {
-            return acquire(T, .owned, gpa, input, options);
+            return acquire(T, core.unseeded(T), .owned, gpa, input, options);
+        }
+        /// `base` with what `input` names in its place (`core.Over`): defaults, a file
+        /// over them, and another over both. The result is a value of its own, and
+        /// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
+        pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: Options) Error(T)!Parsed(T) {
+            return acquire(core.Seeded(core.Over(T)), .{ .base = base }, .borrowed, gpa, input, options);
+        }
+        /// `parseOver`, independent of `input`: every retained span is copied.
+        pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: Options) Error(T)!Parsed(T) {
+            return acquire(core.Seeded(core.Over(T)), .{ .base = base }, .owned, gpa, input, options);
         }
         /// `input` as a `T` on the caller's arena, which with `input` must
         /// outlive it. Bounds requests per operation; the arena's backing and
@@ -342,6 +359,8 @@ const Json = Of(.json, .{});
 pub const ParseError = Json.Error;
 pub const parse = Json.parse;
 pub const parseOwned = Json.parseOwned;
+pub const parseOver = Json.parseOver;
+pub const parseOverOwned = Json.parseOverOwned;
 pub const parseLeaky = Json.parseLeaky;
 pub const parseLeakyOwned = Json.parseLeakyOwned;
 pub const parseLeakySeeded = Json.parseLeakySeeded;
@@ -367,6 +386,8 @@ pub fn Reading(comptime shape: Shape) type {
         pub const ParseError = Shaped.Error;
         pub const parse = Shaped.parse;
         pub const parseOwned = Shaped.parseOwned;
+        pub const parseOver = Shaped.parseOver;
+        pub const parseOverOwned = Shaped.parseOverOwned;
         pub const parseLeaky = Shaped.parseLeaky;
         pub const parseLeakyOwned = Shaped.parseLeakyOwned;
         pub const parseLeakySeeded = Shaped.parseLeakySeeded;
@@ -389,6 +410,8 @@ fn DialectReading(comptime grammar: decoding.Grammar, comptime shape: Shape) typ
         pub const ParseError = Shaped.Error;
         pub const parse = Shaped.parse;
         pub const parseOwned = Shaped.parseOwned;
+        pub const parseOver = Shaped.parseOver;
+        pub const parseOverOwned = Shaped.parseOverOwned;
         pub const parseLeaky = Shaped.parseLeaky;
         pub const parseLeakyOwned = Shaped.parseLeakyOwned;
         pub const parseLeakySeeded = Shaped.parseLeakySeeded;
@@ -414,6 +437,8 @@ pub const jsonc = struct {
     pub const parse = Shaped.parse;
     /// `json.parseOwned` of JSONC.
     pub const parseOwned = Shaped.parseOwned;
+    pub const parseOver = Shaped.parseOver;
+    pub const parseOverOwned = Shaped.parseOverOwned;
     /// `json.parseLeaky` of JSONC.
     pub const parseLeaky = Shaped.parseLeaky;
     /// `json.parseLeakyOwned` of JSONC.
@@ -451,6 +476,8 @@ pub const json5 = struct {
     pub const parse = Shaped.parse;
     /// `json.parseOwned` of JSON5.
     pub const parseOwned = Shaped.parseOwned;
+    pub const parseOver = Shaped.parseOver;
+    pub const parseOverOwned = Shaped.parseOverOwned;
     /// `json.parseLeaky` of JSON5.
     pub const parseLeaky = Shaped.parseLeaky;
     /// `json.parseLeakyOwned` of JSON5.

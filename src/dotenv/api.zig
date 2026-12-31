@@ -23,15 +23,15 @@ fn Decode(comptime T: type) type {
         pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
         /// What a parse makes: `T`, or a seed's value.
         pub const Made = core.Out(T, WireDecoder, .{});
-        fn run(c: *core.Context, input: []const u8, variables: Variables) Error!Made {
-            return runSeeded(c, input, variables, .{});
-        }
-        fn runSeeded(c: *core.Context, input: []const u8, variables: Variables, seed: core.SeedOf(T)) Error!Made {
+        variables: Variables,
+        /// The seed a seeded parse reads with.
+        seed: core.SeedOf(T) = core.unseeded(T),
+        pub fn run(self: @This(), c: *core.Context, input: []const u8) Error!Made {
             try c.input(input.len);
             var decoder: WireDecoder = undefined;
-            decoder.init(c, input, variables);
+            decoder.init(c, input, self.variables);
             defer decoder.deinit();
-            return core.decodeAs(T, seed, &decoder, c, .{}) catch |err| {
+            return core.decodeAs(T, self.seed, &decoder, c, .{}) catch |err| {
                 if (c.diagnostics) |d| {
                     d.offset = decoder.offset();
                     d.locate(input);
@@ -40,13 +40,6 @@ fn Decode(comptime T: type) type {
                 return err;
             };
         }
-        /// The decoder with its variables, as acquisition calls it.
-        pub const Runner = struct {
-            variables: Variables,
-            pub fn run(self: Runner, c: *core.Context, input: []const u8) Error!Made {
-                return Decode(T).run(c, input, self.variables);
-            }
-        };
     };
 }
 /// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
@@ -56,26 +49,36 @@ pub fn ParseError(comptime T: type) type {
 fn acceptance(options: ParseOptions) core.Acceptance {
     return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
 }
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+fn parseWith(comptime T: type, seed: core.SeedOf(T), comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(Decode(T).Made) {
     if (options.diagnostics) |d| {
         d.* = .{};
         d.format = "dotenv";
     }
-    return core.acquire(T, ownership, gpa, input, .{
+    return core.acquire(Decode(T).Made, ownership, gpa, input, .{
         .limits = options.limits,
         .acceptance = acceptance(options),
         .diagnostics = options.diagnostics,
-    }, Decode(T).Runner{ .variables = options.variables });
+    }, Decode(T){ .variables = options.variables, .seed = seed });
 }
 /// A .env file as a `T`, a struct or a map of its keys. A value with no
 /// escape read is borrowed from `input`, which outlives the result; the
 /// result's `deinit` releases only what it allocated.
 pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .borrowed, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .borrowed, gpa, input, options);
 }
 /// The file, independent of `input`: every retained span is copied.
 pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .owned, gpa, input, options);
+    return parseWith(T, core.unseeded(T), .owned, gpa, input, options);
+}
+/// `base` with what `input` names in its place (`core.Over`): defaults, a file
+/// over them, and another over both. The result is a value of its own, and
+/// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
+pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .borrowed, gpa, input, options);
+}
+/// `parseOver`, independent of `input`: every retained span is copied.
+pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
+    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .owned, gpa, input, options);
 }
 /// Bounds requests per operation; caller-owned arena backing and reset are external.
 pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
@@ -87,7 +90,7 @@ pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8,
     var c = core.Context.init(arena, options.limits, .borrowed);
     c.acceptance = acceptance(options);
     c.diagnostics = options.diagnostics;
-    return Decode(T).run(&c, input, options.variables);
+    return (Decode(T){ .variables = options.variables }).run(&c, input);
 }
 /// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
 /// state its type alone cannot carry (`core.deserializeSeeded`).
@@ -100,7 +103,7 @@ pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const 
     var c = core.Context.init(arena, options.limits, .borrowed);
     c.acceptance = acceptance(options);
     c.diagnostics = options.diagnostics;
-    return Decode(core.Seeded(@TypeOf(seed))).runSeeded(&c, input, options.variables, seed);
+    return (Decode(core.Seeded(@TypeOf(seed))){ .variables = options.variables, .seed = seed }).run(&c, input);
 }
 
 pub const WriteOptions = struct {

@@ -285,7 +285,8 @@ pub fn Dialect(comptime json5: bool) type {
             cursor.skipUnread() catch |err| return encodeError(err);
             decoder.endInput(c) catch |err| return encodeError(err);
         }
-        fn encodeError(err: core.DecodeError) core.EncodeError {
+        /// What a write fails with where reading what it was given fails with `err`.
+        pub fn encodeError(err: core.DecodeError) core.EncodeError {
             return switch (err) {
                 error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit, error.OutOfMemory => |e| e,
                 else => error.InvalidRaw,

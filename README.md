@@ -137,6 +137,12 @@ Scheme (RFC 8785), one spelling for every value, for hashing and signing: member
 by their names' UTF-16 code units, numbers as ECMAScript writes doubles, no whitespace; a
 name given twice, and a typed integer past ±(2^53−1), are refused.
 
+`json.WriteOptions.escape` escapes more than JSON must: with `.html`, `<`, `>`, `&`, U+2028 and
+U+2029, so that the document stands in a page's `<script>` as it is; with `.non_ascii`, every
+character that is not ASCII. What is read back is the same. `.sort_names` puts every object's
+members in the order of their names' bytes, a record's fields among them, and holds the document
+in `gpa` to do it.
+
 A field of bytes that an operating system gives, a file name or a path, is usually
 text and need not be: `.as = .text_or_bytes` writes it as a string when it is UTF-8 and
 otherwise as the array of its byte values, as `std.json` does, and reads either back

@@ -94,7 +94,7 @@ pub fn name(self: *Self, text: []const u8) (Error || error{InvalidUtf8})!void {
     const out = self.sink();
     self.broken = true;
     if (!last.empty) try out.writeByte(',');
-    try api.writeString(out, text, .refuse);
+    try api.writeName(out, text, self.options.escape);
     try out.writeByte(':');
     self.broken = false;
     self.named = true;

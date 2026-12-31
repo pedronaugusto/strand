@@ -8,6 +8,7 @@ const decoding = @import("Decoder.zig");
 const tape = @import("tape.zig");
 const encoding = @import("Encoder.zig");
 const indent = @import("indent.zig");
+const escaping = @import("escape.zig");
 const route = @import("route.zig");
 const object_members = @import("members.zig");
 const looking = @import("lookup.zig");
@@ -510,8 +511,20 @@ pub const WriteOptions = struct {
     /// `ParseOptions.raw` has it: what is written under `.syntax` is read back
     /// under `.syntax`. A `Value`'s number is held to `limits` either way.
     raw: core.RawCheck = .strict,
+    /// What is escaped that JSON has no need to, for a document that stands in
+    /// a page of HTML or goes where only ASCII does. `limits` count the document
+    /// as it is without.
+    escape: Escape = .{},
+    /// Every object's members in the order of their names' bytes, a record's
+    /// fields, a map's entries and a `Raw`'s members alike, so that one value is
+    /// one text whatever order it was made in. The document is written, read
+    /// and written again, held in `gpa` between: a `Raw`'s strings are spelled
+    /// as `write` spells them, its comments are gone, and a name given twice
+    /// in one is refused under `raw = .syntax` too.
+    sort_names: bool = false,
     pub const Nulls = enum { write, omit };
 };
+pub const Escape = escaping.Escape;
 /// Everything writing a `T` can fail with.
 pub fn WriteError(comptime T: type) type {
     return WriteErrorOf(T, false);
@@ -527,13 +540,20 @@ pub fn write(output: *std.Io.Writer, value: anytype, options: WriteOptions) Writ
     return writeDialect(false, output, value, options);
 }
 fn writeDialect(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteErrorOf(@TypeOf(value), json5_text)!void {
-    if (options.whitespace != .minified) {
-        var buffer: [256]u8 = undefined;
-        var laid: indent.Indent = .init(output, unit(options.whitespace), &buffer);
-        _ = try emit(json5_text, &laid.interface, value, options, false);
-        return laid.interface.flush();
+    if (options.whitespace == .minified) {
+        _ = try emit(json5_text, output, value, options, false);
+        return;
     }
-    _ = try emit(json5_text, output, value, options, false);
+    var escape_buffer: [256]u8 = undefined;
+    var escaped: escaping.Escaping = .init(output, options.escape, json5_text, &escape_buffer);
+    const under = if (options.escape.any()) &escaped.interface else output;
+    var plain = options;
+    plain.escape = .{};
+    var buffer: [256]u8 = undefined;
+    var laid: indent.Indent = .init(under, unit(options.whitespace), &buffer);
+    _ = try emit(json5_text, &laid.interface, value, plain, false);
+    try laid.interface.flush();
+    if (options.escape.any()) try escaped.interface.flush();
 }
 /// One level of indentation.
 pub fn unit(whitespace: Whitespace) []const u8 {
@@ -551,6 +571,33 @@ pub fn unit(whitespace: Whitespace) []const u8 {
 /// top is left without its closing brace, and whether it has members is
 /// returned.
 fn emit(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, options: WriteOptions, open: bool) WriteErrorOf(@TypeOf(value), json5_text)!bool {
+    if (options.escape.any()) {
+        var buffer: [256]u8 = undefined;
+        var escaped: escaping.Escaping = .init(output, options.escape, json5_text, &buffer);
+        var plain = options;
+        plain.escape = .{};
+        const members = try emit(json5_text, &escaped.interface, value, plain, open);
+        try escaped.interface.flush();
+        return members;
+    }
+    if (options.sort_names) {
+        var arena: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
+        defer arena.deinit();
+        var in_order = options;
+        in_order.sort_names = false;
+        var written: std.Io.Writer.Allocating = .init(arena.allocator());
+        _ = emit(json5_text, &written.writer, value, in_order, false) catch |err| switch (err) {
+            // It has no sink but memory.
+            error.WriteFailed => return error.OutOfMemory,
+            else => |e| return e,
+        };
+        var limits = options.limits;
+        limits.input_bytes = .fromRaw(written.written().len);
+        const dialect: decoding.Grammar = if (json5_text) .json5 else .json;
+        var sorted = Of(dialect, .{}).parseLeaky(Value, arena.allocator(), written.written(), .{ .limits = limits }) catch |err| return encoding.Dialect(json5_text).encodeError(err);
+        try sortNames(arena.allocator(), &sorted);
+        return emit(json5_text, output, sorted, in_order, open);
+    }
     var held: std.heap.ArenaAllocator = .init(options.gpa orelse std.mem.Allocator.failing);
     defer held.deinit();
     var c = core.Context.init(held.allocator(), options.limits, .borrowed);
@@ -564,6 +611,31 @@ fn emit(comptime json5_text: bool, output: *std.Io.Writer, value: anytype, optio
     if (comptime @TypeOf(value) == std.json.Value) try std_value.write(value, &encoder, &c) else try core.serialize(value, &encoder, &c);
     try encoder.flush(&c);
     return encoder.root_members;
+}
+
+/// Puts the members of every object in `value` in the order of their names'
+/// bytes. `a` is the arena what it makes goes onto, and holds what is still to do.
+fn sortNames(a: std.mem.Allocator, value: *Value) error{OutOfMemory}!void {
+    var due: std.ArrayList(*Value) = .empty;
+    try due.append(a, value);
+    while (due.pop()) |next| switch (next.*) {
+        .array => |items| {
+            const copies = try a.dupe(Value, items);
+            next.* = .{ .array = copies };
+            for (copies) |*item| try due.append(a, item);
+        },
+        .object => |members| {
+            const copies = try a.dupe(core.Pair([]const u8, Value), members);
+            next.* = .{ .object = copies };
+            std.mem.sortUnstable(core.Pair([]const u8, Value), copies, {}, struct {
+                fn less(_: void, x: core.Pair([]const u8, Value), y: core.Pair([]const u8, Value)) bool {
+                    return std.mem.order(u8, x.key, y.key) == .lt;
+                }
+            }.less);
+            for (copies) |*member| try due.append(a, &member.value);
+        },
+        .null_value, .boolean, .number, .string => {},
+    };
 }
 
 /// An object `writeObjectOpen` began: the members written so far, and no
@@ -583,7 +655,7 @@ pub const OpenObject = struct {
     pub fn member(object: *OpenObject, name: []const u8, value: anytype) (WriteError(@TypeOf(value)) || error{InvalidUtf8})!void {
         if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidUtf8;
         if (!object.empty) try object.output.writeByte(',');
-        try writeString(object.output, name, .refuse);
+        try writeName(object.output, name, object.options.escape);
         try object.output.writeByte(':');
         object.empty = false;
         try write(object.output, value, object.options);
@@ -651,12 +723,22 @@ pub fn writeString(output: *std.Io.Writer, bytes: []const u8, invalid: InvalidUt
     try output.writeByte('"');
 }
 
+/// Writes `name`, which is UTF-8, as a member's name, with `escape`'s
+/// characters escaped.
+pub fn writeName(output: *std.Io.Writer, name: []const u8, escape: Escape) (std.Io.Writer.Error || error{InvalidUtf8})!void {
+    if (!escape.any()) return writeString(output, name, .refuse);
+    var escaped: escaping.Escaping = .init(output, escape, false, &.{});
+    return writeString(&escaped.interface, name, .refuse);
+}
+
 /// Writes a struct as `write` writes it but for the closing brace, and hands
 /// back the object to go on with: members the struct does not have, such as
 /// a checksum over the bytes before it, written by `OpenObject.member`, then
 /// `close`. What `output` holds after this is exactly the object so far, so a
 /// checksum taken over it covers what a reader sees in front of the member
 /// that carries it. Written minified, whatever `options.whitespace` says.
+/// `options.sort_names` sorts the struct's own members, and those of each value
+/// `member` writes: what `member` adds stays after them.
 /// `WriteOptions.gpa` says which values are refused where it is null, here and
 /// in each `OpenObject.member`.
 pub fn writeObjectOpen(output: *std.Io.Writer, value: anytype, options: WriteOptions) WriteError(@TypeOf(value))!OpenObject {
@@ -707,6 +789,7 @@ pub const indexOfControl = control.indexOfControl;
 test {
     _ = control;
     _ = indent;
+    _ = escaping;
     _ = object_members;
     _ = looking;
     _ = route;

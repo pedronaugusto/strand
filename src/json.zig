@@ -69,6 +69,7 @@ pub const jcs = @import("json/canonical.zig");
 /// JSON Schema (2020-12) for the JSON a type is read and written as.
 pub const schema = @import("json/schema.zig");
 pub const Whitespace = api.Whitespace;
+pub const Escape = api.Escape;
 pub const WriteOptions = api.WriteOptions;
 pub const WriteError = api.WriteError;
 pub const write = api.write;

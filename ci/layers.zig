@@ -28,6 +28,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/json/number.zig",
         "src/json/json5.zig",
     } },
+    .{ .name = "JSON escapes", .patterns = &.{"src/json/escape.zig"} },
     .{ .name = "JSON wire", .patterns = &.{
         "src/json/Decoder.zig",
         "src/json/Encoder.zig",

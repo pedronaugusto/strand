@@ -922,7 +922,9 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         // function of its own. In a build that shares no room on the stack, a
         // function keeps some for each value it reads and, where it returns
         // one, for each way it has out: one that went over the arms and
-        // returned the union would take the room of all of them.
+        // returned the union would take the room of all of them. An optimiser
+        // that put the arms' functions into it would do the same on systems
+        // where it shares no room between them, so they stay calls.
 
         fn readUnion(self: *Self, comptime T: type) Errors(T, Backend, reading)!T {
             const opt = comptime descriptor.options(T);
@@ -959,7 +961,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return error.UnknownVariant;
         }
         /// Reads the arm its name was just read of.
-        fn namedArm(self: *Self, comptime T: type, comptime arm: []const u8, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn namedArm(self: *Self, comptime T: type, comptime arm: []const u8, into: *T) Errors(T, Backend, reading)!void {
             into.* = @unionInit(T, arm, try self.readFresh(@FieldType(T, arm), .{}));
             try self.end();
         }
@@ -990,7 +992,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             return error.UnknownVariant;
         }
         /// Whether `value` is one of this arm of `T`'s, which it is read as.
-        fn trial(self: *Self, comptime T: type, comptime arm: []const u8, value: Region, into: *T) Errors(T, Backend, reading)!bool {
+        noinline fn trial(self: *Self, comptime T: type, comptime arm: []const u8, value: Region, into: *T) Errors(T, Backend, reading)!bool {
             const c = self.context;
             const depth = c.depth;
             const hooks = c.hook_depth;
@@ -1118,14 +1120,14 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         /// Reads the arm whose record began with the tag just read, from what is
         /// left of the record.
-        fn routedArm(self: *Self, comptime T: type, comptime arm: []const u8, len: ?usize, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn routedArm(self: *Self, comptime T: type, comptime arm: []const u8, len: ?usize, into: *T) Errors(T, Backend, reading)!void {
             const F = @FieldType(T, arm);
             var value: F = undefined;
             try self.record(F, &value, true, Routed{ .len = len, .tag = descriptor.options(T).tag });
             into.* = @unionInit(T, arm, value);
         }
         /// Reads the arm whose record was passed over to its end for the tag.
-        fn passedArm(self: *Self, comptime T: type, comptime arm: []const u8, passed: *const PassedOver, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn passedArm(self: *Self, comptime T: type, comptime arm: []const u8, passed: *const PassedOver, into: *T) Errors(T, Backend, reading)!void {
             const opt = comptime descriptor.options(T);
             const F = @FieldType(T, arm);
             const value = if (@hasField(@TypeOf(opt), "content")) blk: {
@@ -1154,7 +1156,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             into.* = @unionInit(T, arm, value);
         }
         /// Reads the arm that takes what no other's name is, from `span`.
-        fn otherArm(self: *Self, comptime T: type, comptime arm: []const u8, span: Region, again: ?usize, into: *T) Errors(T, Backend, reading)!void {
+        noinline fn otherArm(self: *Self, comptime T: type, comptime arm: []const u8, span: Region, again: ?usize, into: *T) Errors(T, Backend, reading)!void {
             into.* = @unionInit(T, arm, try self.replayed(@FieldType(T, arm), span, again));
         }
         /// Looks at the members beside the tag of a record whose arm has nothing

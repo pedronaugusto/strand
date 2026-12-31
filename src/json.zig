@@ -66,6 +66,8 @@ pub const json5 = struct {
 };
 /// The JSON Canonicalization Scheme (RFC 8785).
 pub const jcs = @import("json/canonical.zig");
+/// JSONPath (RFC 9535): queries that select values in a document.
+pub const path = @import("json/path.zig");
 /// JSON Patch (RFC 6902), JSON Merge Patch (RFC 7396), and the patch from one
 /// document to another.
 pub const patch = @import("json/patch.zig");

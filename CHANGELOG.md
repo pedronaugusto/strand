@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.WriteOptions.sort_names`: every object's members in the order of their names' bytes.
 - `json.patch`: JSON Patch (`Operation`, `apply`), JSON Merge Patch (`merge`), and the JSON Patch from one `json.Value` to
   another (`diff`).
+- `json.path`: JSONPath queries (RFC 9535) over a `json.Value`, each value selected with its Normalized Path and its JSON
+  Pointer. `match` and `search` take the caller's regular expression engine (`json.path.Matcher`).
 
 ## [0.20.0] - 2026-12-31
 

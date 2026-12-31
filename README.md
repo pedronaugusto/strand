@@ -150,6 +150,13 @@ operations to a `json.Value` or none, and `Options.diagnostics` says which one w
 from one value to another. Results are on the caller's arena and share what did not change;
 `Options.limits` bounds what a patch that copies its own document can grow to.
 
+`json.path` is JSONPath (RFC 9535). `Query.parse` reads a query once and `select` runs it over a
+`json.Value`, giving each value it selects with where it lies: `Node.writePath` spells that as a
+Normalized Path and `Node.writePointer` as a JSON Pointer. Numbers are compared by their digits,
+so two integers past 2^53 are told apart. `match` and `search` ask `SelectOptions.matcher`, a
+regular expression engine of the caller's: strand has none, and a query that calls them without
+one is `error.MatcherMissing`. The limits bound what a short query can look at.
+
 A field of bytes that an operating system gives, a file name or a path, is usually
 text and need not be: `.as = .text_or_bytes` writes it as a string when it is UTF-8 and
 otherwise as the array of its byte values, as `std.json` does, and reads either back
@@ -1221,7 +1228,7 @@ and nonzero checks included.
 Development runs through bay.
 
 `bay test` runs the unit suite, scratch tests and examples in Debug by default.
-The suite covers each format's own standard suite (JSONTestSuite, json5-tests, json-patch-tests, python-dotenv's parser cases, RFC 8785's and the
+The suite covers each format's own standard suite (JSONTestSuite, json5-tests, json-patch-tests, the JSONPath compliance suite, python-dotenv's parser cases, RFC 8785's and the
 cyberphone vectors, RFC 8949's Appendix A, msgpack-test-suite, toml-test, yaml-test-suite and the W3C XML
 Conformance Test Suite, which the build fetches from the W3C), round trips
 through every reader and writer, framing, checked copies, rotation, cancellation and

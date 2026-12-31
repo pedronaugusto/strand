@@ -481,6 +481,26 @@ pub fn sameNumber(a: []const u8, b: []const u8) bool {
     const power = left.power orelse return false;
     return x.negative == y.negative and power == right.power and left.sameDigits(right);
 }
+/// Whether the number `a` is less than `b`, by their digits as `sameNumber`
+/// compares them: nothing is rounded. `NaN` is less than none and none than it,
+/// and text that is no number neither. An exponent past 64 bits is past every
+/// other, the way its sign says, and of two such the digits decide.
+pub fn lessNumber(a: []const u8, b: []const u8) bool {
+    if (!validNumber(a) or !validNumber(b) or sameNumber(a, b)) return false;
+    const x: Unsigned = .of(a);
+    const y: Unsigned = .of(b);
+    if (x.kind == .nan or y.kind == .nan) return false;
+    if (x.kind == .infinite) return x.negative;
+    if (y.kind == .infinite) return !y.negative;
+    var buffers: [2][39]u8 = undefined; // each the longest a u128 has digits
+    // A hexadecimal past 128 bits is past every decimal of its length.
+    const left: Decimal = .of(x.decimal(&buffers[0]) orelse return x.negative);
+    const right: Decimal = .of(y.decimal(&buffers[1]) orelse return !y.negative);
+    const below = x.negative and left.digits.len != 0;
+    if (below != (y.negative and right.digits.len != 0)) return below;
+    const order = left.magnitude(right, a, b);
+    return if (below) order == .gt else order == .lt;
+}
 /// A number without its sign, checked by `validNumber`.
 const Unsigned = struct {
     kind: enum { decimal, hexadecimal, infinite, nan },
@@ -525,6 +545,28 @@ const Decimal = struct {
         const place = if (first < point) @as(i128, point - first) - 1 else -@as(i128, first - point);
         const exponent: ?i64 = if (mantissa.len == text.len) 0 else std.fmt.parseInt(i64, text[mantissa.len + 1 ..], 10) catch null;
         return .{ .digits = mantissa[first .. last + 1], .power = if (exponent) |e| place + e else null };
+    }
+    /// How `a` and `b` compare without their signs; `x` and `y` are their
+    /// spellings, whose exponents say which way one past 64 bits goes.
+    fn magnitude(a: Decimal, b: Decimal, x: []const u8, y: []const u8) std.math.Order {
+        if (a.digits.len == 0 or b.digits.len == 0) return std.math.order(a.digits.len, b.digits.len);
+        const powers = std.math.order(a.power orelse farthest(x), b.power orelse farthest(y));
+        if (powers != .eq) return powers;
+        var i: usize = 0;
+        var k: usize = 0;
+        while (true) {
+            if (i < a.digits.len and a.digits[i] == '.') i += 1;
+            if (k < b.digits.len and b.digits[k] == '.') k += 1;
+            if (i == a.digits.len or k == b.digits.len) return std.math.order(a.digits.len - i, b.digits.len - k);
+            const digits = std.math.order(a.digits[i], b.digits[k]);
+            if (digits != .eq) return digits;
+            i += 1;
+            k += 1;
+        }
+    }
+    fn farthest(spelling: []const u8) i128 {
+        const down = std.mem.findAny(u8, spelling, "eE").? + 1;
+        return if (spelling[down] == '-') std.math.minInt(i128) else std.math.maxInt(i128);
     }
     fn sameDigits(a: Decimal, b: Decimal) bool {
         var i: usize = 0;

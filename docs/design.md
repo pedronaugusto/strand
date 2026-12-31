@@ -318,6 +318,18 @@ ends and compares the rest by place; it looks for no longest common part, whose 
 product of the two. The evidence is the json-patch organisation's suite, every case of it, and a
 property: the patch from one document to another makes the other.
 
+`json.path` parses a query into segments, selectors and tests, with the RFC's rules for what is
+well-typed held by the parser: what a function takes and gives is known from its name, so an
+ill-typed query is refused before it meets a document. Only the RFC's five functions exist, and
+another name is `error.UnknownFunction`. `match` and `search` are a seam, since a regular
+expression engine is a package of its own and one of ours reads its data with strand. Paths are
+kept as a chain of steps that nodes share, made only for the query's own nodes and not for those
+of the queries in its filters. The order of numbers is taken from their digits, beside
+`sameNumber`. What a query looks at and compares is counted, since `$..[?count($..*) > 0]` looks
+at a document once for each value in it. The evidence is the compliance suite, every case of it
+with its paths, and a property: any text is a query or refused, and each node lies where its
+pointer says.
+
 ## JSON's tape
 
 `parse`, `parseOwned` and `parseLeaky` of JSON, JSONC and JSON5 read in two

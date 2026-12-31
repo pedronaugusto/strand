@@ -556,7 +556,7 @@ fn One(comptime spelling: Spelling) type {
     };
 }
 
-fn Sixteen(comptime spelling: Spelling) type {
+fn ThirtyTwo(comptime spelling: Spelling) type {
     return union(enum) {
         a: Wide,
         b: Wide,
@@ -573,6 +573,22 @@ fn Sixteen(comptime spelling: Spelling) type {
         m: Wide,
         n: Wide,
         o: Wide,
+        a2: Wide,
+        a3: Wide,
+        a4: Wide,
+        a5: Wide,
+        a6: Wide,
+        a7: Wide,
+        a8: Wide,
+        a9: Wide,
+        a10: Wide,
+        a11: Wide,
+        a12: Wide,
+        a13: Wide,
+        a14: Wide,
+        a15: Wide,
+        a16: Wide,
+        a17: Wide,
         p: Wide,
         pub const strand: options(spelling) = .{};
     };
@@ -597,9 +613,10 @@ test "a union takes the stack of the arm that is read, not of every arm it has" 
         .{ Spelling.untagged, "{\"n\":1}" },
     }) |case| {
         const one = try stackOf(One(case[0]), case[1]);
-        const sixteen = try stackOf(Sixteen(case[0]), case[1]);
-        errdefer std.debug.print("{s}: {d} bytes for one of sixteen, {d} for one alone\n", .{ case[1], sixteen, one });
-        // Less for each arm than any copy of its value takes.
-        try testing.expect(sixteen < one + 15 * 1024);
+        const many = try stackOf(ThirtyTwo(case[0]), case[1]);
+        errdefer std.debug.print("{s}: {d} bytes for one of 32, {d} for one alone\n", .{ case[1], many, one });
+        // Less for each arm than a copy of its value takes. An optimised build makes one function of what reads a lone arm,
+        // and several of what reads one of many: some copies more, as many for four arms as for sixteen.
+        try testing.expect(many < one + 31 * @sizeOf(Wide));
     }
 }

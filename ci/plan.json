@@ -57,7 +57,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 10,
+        "jobs": 12,
         "macos": 1
       },
       "jobs": [
@@ -77,9 +77,19 @@
           "work": "432027192e4a766a1cb060866063d89b3837c501a392867952b558a25bb75fa9"
         },
         {
-          "name": "compile (macos-latest, ReleaseSafe)",
+          "name": "compile (macos-latest, ReleaseSafe) 1/3",
           "os": "ubuntu-latest",
-          "work": "e56f4174b6b3cb0fe8b714c2b0600a119ba98ad0f866560938f6e8a337222649"
+          "work": "ed27a926c8792aaea389e8a1668249337c5c993649d6a26490fabb01e94ab721"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 2/3",
+          "os": "ubuntu-latest",
+          "work": "8a59da45da6a778354f10fd16baef412accff66e1e31781f7156cc426c304afb"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 3/3",
+          "os": "ubuntu-latest",
+          "work": "d55573c5dbc042137b7f3bffa41fe459dc2ee94f369010efc5b5e733114688b9"
         },
         {
           "name": "compile (windows-latest, ReleaseSafe)",
@@ -119,7 +129,7 @@
         {
           "name": "test (macos-latest, ReleaseSafe)",
           "os": "macos-latest",
-          "work": "6092b7875587c621a531ec9916b0c27070397e7e7fa87069ae2ec02b248a6d23"
+          "work": "ec8c9fa0b0b298b811fe7510994a42fa1b0515f27977199d658b3e27d9a05546"
         },
         {
           "name": "test (windows-latest, ReleaseSafe)",
@@ -162,7 +172,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 18,
+        "jobs": 20,
         "macos": 1
       },
       "jobs": [
@@ -202,9 +212,19 @@
           "work": "72888077325d9ae30efa52efed2c3f7e5419359609ff4cedaded71a309d07d34"
         },
         {
-          "name": "compile (macos-latest, ReleaseSafe)",
+          "name": "compile (macos-latest, ReleaseSafe) 1/3",
           "os": "ubuntu-latest",
-          "work": "e56f4174b6b3cb0fe8b714c2b0600a119ba98ad0f866560938f6e8a337222649"
+          "work": "ed27a926c8792aaea389e8a1668249337c5c993649d6a26490fabb01e94ab721"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 2/3",
+          "os": "ubuntu-latest",
+          "work": "8a59da45da6a778354f10fd16baef412accff66e1e31781f7156cc426c304afb"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 3/3",
+          "os": "ubuntu-latest",
+          "work": "d55573c5dbc042137b7f3bffa41fe459dc2ee94f369010efc5b5e733114688b9"
         },
         {
           "name": "compile (windows-latest, ReleaseSafe)",
@@ -264,7 +284,7 @@
         {
           "name": "test (macos-latest, ReleaseSafe)",
           "os": "macos-latest",
-          "work": "6092b7875587c621a531ec9916b0c27070397e7e7fa87069ae2ec02b248a6d23"
+          "work": "ec8c9fa0b0b298b811fe7510994a42fa1b0515f27977199d658b3e27d9a05546"
         },
         {
           "name": "test (windows-latest, ReleaseSafe)",

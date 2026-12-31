@@ -5,6 +5,9 @@
   "compile_step": "check",
   "compile_timeout_minutes": 19,
   "compile_jobs": {
+    "macos": {
+      "ReleaseSafe": 3
+    },
     "riscv64": {
       "ReleaseSafe": 2
     },

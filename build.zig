@@ -360,6 +360,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     preflight.addCi(b, p, .{
         .tests = test_step,
+        // The two parts that hold the most memory go to jobs apart, and no job compiles more than
+        // its runner's 16 GB hold: ci/workflow.json's `compile_jobs`.
+        .compiles = .{ .first = tests[0..2], .then = tests[2..] },
         // The release tier fuzzes the properties and runs the suite under
         // ThreadSanitizer: a follower's cancellation is a second task ending a
         // wait the first is in, a claim a race detector checks rather than a
@@ -374,8 +377,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
 }
 
-/// The parts of src/tests.zig, each compiled as a test binary of its own.
-const test_parts = [_][]const u8{ "core", "json", "json-shapes", "jsonl", "formats" };
+/// The parts of src/tests.zig, each compiled as a test binary of its own, the one that takes the
+/// most memory and time to compile first. In ReleaseSafe for a Mac: 9, 6, 4, 2 and 3 GB.
+const test_parts = [_][]const u8{ "core", "json-shapes", "formats", "json", "jsonl" };
 
 /// The tests of src/tests.zig's `part` (every part for "") that `filters` names, all of them
 /// with none.

@@ -9,8 +9,12 @@
       "ReleaseSafe": 2
     },
     "linux": {
+      "ReleaseSafe": 2,
       "ReleaseFast": 2
     }
+  },
+  "shards": {
+    "cross": 2
   },
   "targets": [
     "x86_64-linux-gnu",

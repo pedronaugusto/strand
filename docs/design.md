@@ -430,7 +430,8 @@ member is read the id is taken first, so a refusal of any other names the reques
 No member JSON-RPC names may be given twice, in the envelope or in its error object: two
 readers could each take another of them. A null or
 fractional id is refused on purpose. A version that is there must be `"2.0"` whatever the
-options say; `.optional` only lets it be absent. The writers take the structs `decode`
+options say; `.optional` only lets it be absent. Under `.invalid_unicode = .replace` an id
+that is not Unicode is still refused: an answer to it would name an id nobody sent. The writers take the structs `decode`
 gives, and a fuzzed property holds that a message in any spelling, written and read again,
 is the same message.
 

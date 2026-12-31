@@ -129,6 +129,40 @@ test "an optional version still refuses 1.0" {
     }
 }
 
+/// A user's text cut between the halves of a surrogate pair, and a byte that is
+/// not UTF-8.
+const not_unicode = [_][]const u8{ "\\ud83d", "\xff" };
+
+test "text that is not Unicode is refused, and read where the caller says so" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const replacing: jsonrpc.DecodeOptions = .{ .invalid_unicode = .replace };
+    for (not_unicode) |text| {
+        const change = try a.print("{{\"jsonrpc\":\"2.0\",\"method\":\"didChange\",\"params\":{{\"text\":\"{s}\"}}}}", .{text});
+        try expectRefused(change, .parse_error, null, .{});
+        const notification = (try jsonrpc.decode(testing.failing_allocator, change, replacing)).notification;
+        // As it was written: whoever reads it says what of it they take.
+        try testing.expectEqualStrings(try a.print("{{\"text\":\"{s}\"}}", .{text}), notification.params.?);
+        const Change = struct { text: []const u8 };
+        try testing.expectEqualStrings("\u{fffd}", (try json.parseLeaky(Change, a, notification.params.?, .{ .invalid_unicode = .replace })).text);
+
+        const named = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m{s}\"}}", .{text});
+        try testing.expectEqualStrings("m\u{fffd}", (try jsonrpc.decode(a, named, replacing)).request.method);
+        const failed = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":1,\"message\":\"{s}\",\"data\":\"{s}\"}}}}", .{ text, text });
+        try testing.expectEqualStrings("\u{fffd}", (try jsonrpc.decode(a, failed, replacing)).failure.message);
+        // An answer to it would name another id.
+        const unnamed = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":\"{s}\",\"method\":\"m\"}}", .{text});
+        try expectRefused(unnamed, .invalid_request, null, replacing);
+
+        const batch = try a.print("[{s},{s}]", .{ change, unnamed });
+        try testing.expectError(error.Malformed, jsonrpc.decodeBatch(a, batch, .{}));
+        const elements = try jsonrpc.decodeBatch(a, batch, replacing);
+        try testing.expectEqualStrings("didChange", elements[0].read.message.notification.method);
+        try testing.expectEqual(jsonrpc.Code.invalid_request, elements[1].read.refused.code);
+    }
+}
+
 test "a batch where one message was asked for is refused as one" {
     var why: jsonrpc.Diagnostics = .{};
     try testing.expectError(error.Invalid, jsonrpc.decode(testing.failing_allocator, " [{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}]", .{ .diagnostics = &why }));
@@ -388,12 +422,13 @@ const examples = [_][]const u8{
     "{\"method\":\"cancelled\",\"params\":{\"id\":\"123\"}}",
     "{\"id\":0,\"result\":{\"tools\":[]}}",
     "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}",
+    "{\"jsonrpc\":\"2.0\",\"method\":\"a\\ud800\",\"params\":[\"\xff\",\"\\udc00\"]}",
     "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"},7,{\"id\":2,\"result\":null}]",
 };
 
 /// One message's reading: refused with the code its error says, or a message
 /// that is written back as itself.
-fn checkRead(gpa: std.mem.Allocator, read: jsonrpc.DecodeError!jsonrpc.Message, why: jsonrpc.Diagnostics) !void {
+fn checkRead(gpa: std.mem.Allocator, read: jsonrpc.DecodeError!jsonrpc.Message, why: jsonrpc.Diagnostics, unicode: strand.core.InvalidUnicode) !void {
     const message = read catch |err| switch (err) {
         error.OutOfMemory => return err,
         error.Malformed => return testing.expectEqual(jsonrpc.Code.parse_error, why.code),
@@ -401,16 +436,17 @@ fn checkRead(gpa: std.mem.Allocator, read: jsonrpc.DecodeError!jsonrpc.Message, 
     };
     var out: std.Io.Writer.Allocating = .init(gpa);
     try write(&out.writer, message, .{});
-    try testing.expectEqualDeep(message, try jsonrpc.decode(gpa, out.written(), .{}));
+    try testing.expectEqualDeep(message, try jsonrpc.decode(gpa, out.written(), .{ .invalid_unicode = unicode }));
 }
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [512]u8 = undefined;
     const input = gen.mutated(case.source, &buffer, &examples);
     var why: jsonrpc.Diagnostics = .{};
-    const options: jsonrpc.DecodeOptions = .{ .version = .optional, .diagnostics = &why };
+    const unicode = gen.oneOf(case.source, strand.core.InvalidUnicode, &.{ .refuse, .replace });
+    const options: jsonrpc.DecodeOptions = .{ .version = .optional, .diagnostics = &why, .invalid_unicode = unicode };
     const read = jsonrpc.decode(case.gpa, input, options);
-    try checkRead(case.gpa, read, why);
+    try checkRead(case.gpa, read, why, unicode);
 
     const elements = jsonrpc.decodeBatch(case.gpa, input, options) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -419,7 +455,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     };
     try testing.expect(elements.len != 0);
     for (elements) |element| switch (element.read) {
-        .message => |message| try checkRead(case.gpa, message, .{}),
+        .message => |message| try checkRead(case.gpa, message, .{}, unicode),
         // The batch was read as JSON, so its elements are.
         .refused => |refused| try testing.expectEqual(jsonrpc.Code.invalid_request, refused.code),
     };

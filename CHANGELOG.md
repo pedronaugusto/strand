@@ -32,6 +32,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `yaml.WriteOptions.unions = .tag` writes arms so. A local tag is the name after its `!`, any other the whole of it.
 - `yaml.Edit` edits a document with tags the core schema lacks.
 - `tagText` of the accesses a `strandDeserialize` and a `strandSerialize` are handed: a tag that is text, in YAML.
+- `jsonrpc.DecodeOptions.invalid_unicode` and `json.MembersOptions.invalid_unicode`: `.replace` reads a message, or an
+  object's members, with a lone surrogate escape or a byte that is not UTF-8 in its text, as
+  `json.ParseOptions.invalid_unicode` reads a value. A method and an error's message have U+FFFD in its place; `params`,
+  `result` and `data` are as written. An id that is not Unicode is refused still.
 
 ## [0.20.0] - 2026-12-31
 

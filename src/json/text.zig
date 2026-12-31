@@ -365,15 +365,19 @@ pub fn sameText(a: []const u8, b: []const u8, unicode: Unicode) bool {
 /// escapes and all. No escape is shorter than what it stands for, so a body
 /// as long as `text` spells it only when it is the same bytes with no escape,
 /// and a shorter one never does; only a longer one is unescaped, a byte at a
-/// time, to be compared.
+/// time, to be compared. A byte that is not UTF-8 is shorter than the U+FFFD it
+/// is replaced by, so for a text with one in it every body is unescaped.
 pub inline fn spells(body: []const u8, text: []const u8) bool {
-    if (body.len == text.len) return std.mem.eql(u8, body, text) and std.mem.findScalar(u8, text, '\\') == null;
-    if (body.len < text.len) return false;
+    if (body.len <= text.len and std.mem.find(u8, text, replacement) == null) {
+        return body.len == text.len and std.mem.eql(u8, body, text) and std.mem.findScalar(u8, text, '\\') == null;
+    }
     return spellsEscaped(body, text);
 }
 
 fn spellsEscaped(body: []const u8, text: []const u8) bool {
-    var decoded: Unescaped = .{ .rest = body };
+    // Text that `end` passed because it is replaced is read so; there is none
+    // in a body it passed otherwise.
+    var decoded: Unescaped = .{ .rest = body, .unicode = .replace };
     for (text) |b| if (decoded.next() != b) return false;
     return decoded.next() == null;
 }
@@ -413,6 +417,9 @@ test spells {
     try std.testing.expect(!spells("s\\u0065qq", "seq"));
     try std.testing.expect(!spells("s\\u0065", "seq"));
     try std.testing.expect(spells("\\ud83d\\ude00", "\u{1f600}"));
+    try std.testing.expect(spells("\xff\\n\\n", "\u{fffd}\n\n"));
+    try std.testing.expect(spells("s\u{fffd}", "s\u{fffd}"));
+    try std.testing.expect(!spells("s\xff", "s\xff\u{fffd}"));
     try std.testing.expectEqual(@as(usize, 4), unescapedLength("\\ud83d\\ude00", .refuse));
     try std.testing.expect(sameText("\\u0061b", "a\\u0062", .refuse));
 }

@@ -29,6 +29,11 @@ pub const MembersOptions = struct {
     /// nothing more, whatever its depth and the length of its numbers. A name
     /// given twice inside a value is not looked for either way.
     raw: core.RawCheck = .strict,
+    /// A string with a byte that is not UTF-8 or a surrogate escape without
+    /// its pair, in a name or anywhere in a value: refused, or passed over as
+    /// written (`.replace`), for a caller that reads the value under the same
+    /// `ParseOptions.invalid_unicode`. In a name each reads as U+FFFD.
+    invalid_unicode: core.InvalidUnicode = .refuse,
     /// What a value nested past 1024 levels takes under `.raw = .syntax`, a
     /// bit a level, given back before `next` returns. With none, such a value
     /// is `error.OutOfMemory`. Nothing else is allocated.
@@ -90,13 +95,16 @@ pub const Member = struct {
     }
 
     /// The name unescaped into `buffer`; `error.NoSpaceLeft` when it does not
-    /// fit. A buffer as long as `name` always holds it.
+    /// fit. A buffer as long as `name` always holds it, but for a name with
+    /// bytes that are not UTF-8 (`MembersOptions.invalid_unicode`), which
+    /// takes up to three times that.
     pub fn nameInto(member: Member, buffer: []u8) error{NoSpaceLeft}![]u8 {
-        if (buffer.len < member.name.len and buffer.len < strings.unescapedLength(member.name, .refuse)) return error.NoSpaceLeft;
-        // `unescape` returns the length it wrote into `buffer`, which is at least as long as the name
-        if (buffer.len >= member.name.len) return buffer[0..strings.unescape(member.name, buffer, .refuse)];
+        const unicode: core.InvalidUnicode = if (member.escaped) .replace else .refuse;
+        if (buffer.len < strings.unescapedLength(member.name, unicode)) return error.NoSpaceLeft;
+        // `unescape` returns the length it wrote into `buffer`, which is at least as long as the name and its text
+        if (buffer.len >= member.name.len) return buffer[0..strings.unescape(member.name, buffer, unicode)];
         // Shorter than the name as written, and long enough for its text.
-        var decoded: strings.Unescaped = .{ .rest = member.name };
+        var decoded: strings.Unescaped = .{ .rest = member.name, .unicode = unicode };
         var n: usize = 0;
         while (decoded.next()) |b| : (n += 1) buffer[n] = b;
         return buffer[0..n];
@@ -157,6 +165,7 @@ pub const Members = struct {
         // they lie, keys are not remembered, and nesting stays in the frames,
         // but for a value checked by its grammar alone.
         members.context = .init(if (options.raw == .syntax) options.gpa orelse .failing else .failing, limits, .borrowed);
+        members.context.acceptance.invalid_unicode = options.invalid_unicode;
         members.check = options.raw;
         members.decoder.init(&members.context, bytes);
         members.decoder.checking = true;
@@ -281,6 +290,41 @@ test Members {
     try testing.expectEqualStrings("{\"seq\":7, \"s\\u0065q\" : [1,{\"a\":\"\\\"\"}] ,\"ev\":{\"x\":1}", line[0..last.separator]);
     try testing.expectEqual(@as(?Member, null), try members.next());
     try testing.expectEqual(line.len, try members.finish());
+}
+
+test "text that is not Unicode is passed over where the caller says so, and refused elsewhere" {
+    for ([_][]const u8{
+        "{\"a\":\"\\ud83d\",\"b\":1}",
+        "{\"a\":[{\"x\":\"\\udc00 \\ud800\\n\"}],\"b\":1}",
+        "{\"a\":\"\xff\",\"b\":1}",
+        "{\"\\ud800\":0,\"b\":1}",
+        "{\"\xff\":0,\"b\":1}",
+    }) |line| {
+        var members: Members = undefined;
+        members.init(line, .{});
+        try testing.expectError(error.SyntaxError, members.finish());
+        members.init(line, .{ .invalid_unicode = .replace });
+        const first = (try members.next()).?;
+        try testing.expect(!first.is("b"));
+        try testing.expectEqual(@as(?usize, null), first.which(&.{ "b", "ab" }));
+        try testing.expectEqualStrings(first.value, line[first.value_start..first.valueEnd()]);
+        const second = (try members.next()).?;
+        try testing.expect(second.is("b"));
+        try testing.expectEqual(line.len, try members.finish());
+    }
+    // A name reads as the parse that replaces reads it, however short the
+    // buffer it goes into.
+    for ([_][]const u8{ "{\"s\\ud800\":0}", "{\"s\xff\":0}" }) |line| {
+        var members: Members = undefined;
+        members.init(line, .{ .invalid_unicode = .replace });
+        const member = (try members.next()).?;
+        try testing.expect(member.is("s\u{fffd}"));
+        try testing.expectEqual(@as(?usize, 1), member.which(&.{ "s", "s\u{fffd}" }));
+        var buffer: [8]u8 = undefined;
+        try testing.expectEqualStrings("s\u{fffd}", try member.nameInto(&buffer));
+        try testing.expectEqualStrings("s\u{fffd}", try member.nameInto(buffer[0..4]));
+        try testing.expectError(error.NoSpaceLeft, member.nameInto(buffer[0..3]));
+    }
 }
 
 test "a member is read only as far as it is asked for" {

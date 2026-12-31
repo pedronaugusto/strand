@@ -503,6 +503,9 @@ A message that is refused is `error.Malformed` where the bytes are not JSON and
 it with: the code, the id when one could be read, and a reason. An id is a string or an
 integer; a null or fractional one is refused. `.version = .optional` also reads a message
 with no `jsonrpc` member, as some peers send, and still refuses one that says `"1.0"`.
+`.invalid_unicode = .replace` reads a message with a lone surrogate escape or a byte that is
+not UTF-8 in it, which is what an editor sends of a text cut in the middle of an emoji; its
+values are handed on as written, for a parse that replaces too.
 
 The writers take the structs `decode` gives, so what is read can be written back.
 `params`, `result` and `data` are written as given, and each must be one JSON value;

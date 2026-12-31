@@ -111,6 +111,14 @@ pub const DecodeOptions = struct {
     /// `optional` also reads a message with no `jsonrpc` member, as some peers
     /// send. One that is there and is not `"2.0"` is always refused.
     version: enum { required, optional } = .required,
+    /// A string with a byte that is not UTF-8 or a surrogate escape without
+    /// its pair, anywhere in the message: refused as no JSON, or read
+    /// (`replace`) for a peer that sends what its user's text holds. A method
+    /// and an error's message then have U+FFFD in its place, and the values
+    /// given as written have it as written: read them under the same
+    /// `json.ParseOptions.invalid_unicode`. An id is refused either way, since
+    /// an answer has to name it as it was sent.
+    invalid_unicode: core.InvalidUnicode = .refuse,
     /// Cleared when a call starts and filled when it fails. Its id lives as
     /// long as a message's would.
     diagnostics: ?*Diagnostics = null,
@@ -150,10 +158,10 @@ pub fn decodeBatch(arena: Allocator, bytes: []const u8, options: DecodeOptions) 
     diagnostics.* = .{};
     if (!isBatch(bytes)) {
         // Whether it is JSON at all is what the answer turns on.
-        _ = json.parseLeaky(json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| return refuseBatch(diagnostics, err);
+        _ = json.parseLeaky(json.Raw, arena, bytes, reading(options)) catch |err| return refuseBatch(diagnostics, err);
         return refuse(diagnostics, .invalid_request, "a batch is a JSON array");
     }
-    const raws = json.parseLeaky([]const json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| return refuseBatch(diagnostics, err);
+    const raws = json.parseLeaky([]const json.Raw, arena, bytes, reading(options)) catch |err| return refuseBatch(diagnostics, err);
     if (raws.len == 0) return refuse(diagnostics, .invalid_request, "the batch is empty");
     const elements = try arena.alloc(Element, raws.len);
     for (raws, elements) |raw, *element| {
@@ -166,6 +174,10 @@ pub fn decodeBatch(arena: Allocator, bytes: []const u8, options: DecodeOptions) 
     return elements;
 }
 
+fn reading(options: DecodeOptions) json.ParseOptions {
+    return .{ .limits = options.limits, .invalid_unicode = options.invalid_unicode };
+}
+
 /// Whether `bytes` is written as a batch: a JSON array, the one shape no
 /// single message has.
 pub fn isBatch(bytes: []const u8) bool {
@@ -176,10 +188,9 @@ pub fn isBatch(bytes: []const u8) bool {
 const envelope = [_][]const u8{ "jsonrpc", "id", "method", "params", "result", "error" };
 
 fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagnostics: *Diagnostics) DecodeError!Message {
-    const limits = options.limits;
     var seen: [envelope.len]?[]const u8 = @splat(null);
     var members: json.Members = undefined;
-    members.init(bytes, .{ .limits = limits });
+    members.init(bytes, .{ .limits = options.limits, .invalid_unicode = options.invalid_unicode });
     while (members.next() catch |err| return refuseMembers(diagnostics, err, bytes)) |member| {
         const index = member.which(&envelope) orelse continue;
         if (seen[index] != null) return refuse(diagnostics, .invalid_request, "a member is given twice");
@@ -193,7 +204,7 @@ fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagn
     errdefer diagnostics.id = id;
     const null_id = if (raw_id) |raw| std.mem.eql(u8, raw, "null") else false;
     if (raw_id) |raw| if (!null_id) {
-        id = idFrom(arena, raw, limits) catch |err| switch (err) {
+        id = idFrom(arena, raw, options.limits) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return refuse(diagnostics, .invalid_request, "the id is not a string or an integer"),
         };
@@ -204,7 +215,7 @@ fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagn
 
     if (raw_method) |raw| {
         if (raw_result != null or raw_error != null) return refuse(diagnostics, .invalid_request, "a request has a result or an error");
-        const method = readString(arena, raw, limits) catch |err| switch (err) {
+        const method = readString(arena, raw, reading(options)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return refuse(diagnostics, .invalid_request, "the method is not a string"),
         };
@@ -220,7 +231,7 @@ fn decodeInto(arena: Allocator, bytes: []const u8, options: DecodeOptions, diagn
     if (raw_error) |raw| {
         // An error may answer a request whose id could not be read: null.
         if (raw_id == null) return refuse(diagnostics, .invalid_request, "an error without an id");
-        return .{ .failure = readFailure(arena, id, raw, limits) catch |err| switch (err) {
+        return .{ .failure = readFailure(arena, id, raw, options) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return refuse(diagnostics, .invalid_request, "the error is not an object with a code and a message"),
             error.Twice => return refuse(diagnostics, .invalid_request, "a member of the error is given twice"),
@@ -265,19 +276,19 @@ fn firstByte(bytes: []const u8) u8 {
 /// The id `raw` is, for one that lies outside an envelope, as in the params of
 /// a cancellation. `raw` must be one JSON value with nothing around it, as
 /// `json.Members` gives a member's; anything but a string or an integer is
-/// `Invalid`. A string points into `raw`, or into `arena` where an escape was
-/// undone.
+/// `Invalid`, and so is a string that is not Unicode. One that is points into
+/// `raw`, or into `arena` where an escape was undone.
 pub fn idFrom(arena: Allocator, raw: []const u8, limits: core.Limits) error{ Invalid, OutOfMemory }!Id {
-    if (std.mem.startsWith(u8, raw, "\"")) return .{ .string = try readString(arena, raw, limits) };
+    if (std.mem.startsWith(u8, raw, "\"")) return .{ .string = try readString(arena, raw, .{ .limits = limits }) };
     return .{ .integer = json.intOf(i64, raw) orelse return error.Invalid };
 }
 
 /// A JSON string value, unescaped: a view into `raw` when it has no escape.
-fn readString(arena: Allocator, raw: []const u8, limits: core.Limits) error{ Invalid, OutOfMemory }![]const u8 {
+fn readString(arena: Allocator, raw: []const u8, options: json.ParseOptions) error{ Invalid, OutOfMemory }![]const u8 {
     if (raw.len < 2 or raw[0] != '"') return error.Invalid;
     const body = raw[1 .. raw.len - 1];
-    if (std.mem.findScalar(u8, body, '\\') == null) return body;
-    return json.parseLeaky([]const u8, arena, raw, .{ .limits = limits }) catch |err| switch (err) {
+    if (std.mem.findScalar(u8, body, '\\') == null and std.unicode.utf8ValidateSlice(body)) return body;
+    return json.parseLeaky([]const u8, arena, raw, options) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Invalid,
     };
@@ -286,10 +297,10 @@ fn readString(arena: Allocator, raw: []const u8, limits: core.Limits) error{ Inv
 /// An error object's members, each given at most once.
 const failure_members = [_][]const u8{ "code", "message", "data" };
 
-fn readFailure(arena: Allocator, id: ?Id, raw: []const u8, limits: core.Limits) error{ Invalid, Twice, OutOfMemory }!Failure {
+fn readFailure(arena: Allocator, id: ?Id, raw: []const u8, options: DecodeOptions) error{ Invalid, Twice, OutOfMemory }!Failure {
     var seen: [failure_members.len]?[]const u8 = @splat(null);
     var members: json.Members = undefined;
-    members.init(raw, .{ .limits = limits });
+    members.init(raw, .{ .limits = options.limits, .invalid_unicode = options.invalid_unicode });
     while (members.next() catch return error.Invalid) |member| {
         const index = member.which(&failure_members) orelse continue;
         if (seen[index] != null) return error.Twice;
@@ -297,7 +308,7 @@ fn readFailure(arena: Allocator, id: ?Id, raw: []const u8, limits: core.Limits) 
     }
     const raw_code, const raw_message, const data = seen;
     const code = json.intOf(i64, raw_code orelse return error.Invalid) orelse return error.Invalid;
-    const message = try readString(arena, raw_message orelse return error.Invalid, limits);
+    const message = try readString(arena, raw_message orelse return error.Invalid, reading(options));
     return .{ .id = id, .code = @fromBackingInt(code), .message = message, .data = data };
 }
 

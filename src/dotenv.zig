@@ -16,3 +16,6 @@ pub const parseLeakySeeded = api.parseLeakySeeded;
 pub const WriteOptions = api.WriteOptions;
 pub const WriteError = api.WriteError;
 pub const write = api.write;
+/// A file edited in place, its comments and layout kept.
+pub const Edit = @import("dotenv/edit.zig").Edit;
+pub const EditOptions = @import("dotenv/edit.zig").EditOptions;

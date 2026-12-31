@@ -60,6 +60,18 @@ pub fn main() !void {
     std.debug.assert(std.mem.eql(u8, jsonc.bytes(), "{\n  // points\n  \"editor.fontSize\": 16,\n}\n"));
     std.debug.assert(jsonc.set("/editor.fontSize/size", @as(u8, 1)) == error.PathNotFound);
     std.debug.assert(std.mem.eql(u8, jsonc.bytes(), "{\n  // points\n  \"editor.fontSize\": 16,\n}\n"));
+
+    // INI and .env: a section's key, a file's key, the notes beside them kept.
+    var ini = try strand.ini.Edit.init(gpa, "; where it listens\n[server]\nport = 80\n", .{});
+    defer ini.deinit();
+    try ini.set("/server/port", @as(u16, 8080));
+    try ini.set("/log", .{ .level = "info" });
+    std.debug.assert(std.mem.eql(u8, ini.bytes(), "; where it listens\n[server]\nport = 8080\n\n[log]\nlevel = info\n"));
+    var env = try strand.dotenv.Edit.init(gpa, "export HOST=localhost # not in production\n", .{});
+    defer env.deinit();
+    try env.set("/HOST", "example.org");
+    try env.set("/PORT", @as(u16, 8080));
+    std.debug.assert(std.mem.eql(u8, env.bytes(), "export HOST=example.org # not in production\nPORT=8080\n"));
     // --- README:edit ---
 
     std.log.info("edit:\n{s}", .{toml.bytes()});

@@ -1,4 +1,4 @@
-//! Comment-preserving editing: JSONC, TOML and YAML documents changed in
+//! Comment-preserving editing: JSONC, TOML, YAML, INI and .env documents changed in
 //! place by JSON Pointer, every byte the change does not replace kept,
 //! members added at their siblings' indentation, removals taking their
 //! lines, and every edit read back before it is kept.
@@ -7,6 +7,8 @@ const core = @import("core.zig");
 const json = @import("json.zig");
 const toml = @import("toml.zig");
 const yaml = @import("yaml.zig");
+const ini = @import("ini.zig");
+const dotenv = @import("dotenv.zig");
 const work = @import("core/work.zig");
 
 const gpa = std.testing.allocator;
@@ -941,4 +943,217 @@ test "YAML: a value given to a `?` with no key keeps it the mark of one" {
     defer e.deinit();
     try e.set("/", @as(u8, 5));
     try std.testing.expectEqualStrings("{a: 1, ? : 5 }\n", e.bytes());
+}
+
+/// `change` made by an editor of `format` to `before` gives `after`, or fails
+/// with it, the text as it was.
+fn lineEdit(comptime format: type, options: format.EditOptions, before: []const u8, pointer: []const u8, value: anytype, after: anyerror![]const u8) !void {
+    errdefer std.debug.print("{s} in:\n{s}\n", .{ pointer, before });
+    var e: format.Edit = try .init(gpa, before, options);
+    defer e.deinit();
+    const outcome = if (@TypeOf(value) == @TypeOf(.remove)) e.remove(pointer) else e.set(pointer, value);
+    if (after) |expected| {
+        try outcome;
+        try std.testing.expectEqualStrings(expected, e.bytes());
+    } else |expected| {
+        try std.testing.expectError(expected, outcome);
+        try std.testing.expectEqualStrings(before, e.bytes());
+    }
+}
+
+test "INI: values set, keys and sections added and removed, comments kept" {
+    const text =
+        \\# the service's settings
+        \\name = relay
+        \\
+        \\; where it listens
+        \\[server]
+        \\# the port
+        \\port=8080
+        \\hosts = one,
+        \\    two
+        \\
+        \\; what it writes
+        \\[log]
+        \\level : info
+        \\
+    ;
+    var e: ini.Edit = try .init(gpa, text, .{});
+    defer e.deinit();
+    try e.set("/server/port", @as(u16, 9090));
+    try e.set("/server/hosts", "three");
+    try e.set("/server/tls", true);
+    try e.set("/log/level", "one\ntwo");
+    try e.set("/version", @as(u8, 2));
+    try e.set("/limits", .{ .open = @as(u16, 512), .idle = "30s" });
+    try std.testing.expectEqualStrings(
+        \\# the service's settings
+        \\name = relay
+        \\version = 2
+        \\
+        \\; where it listens
+        \\[server]
+        \\# the port
+        \\port=9090
+        \\hosts = three
+        \\tls = true
+        \\
+        \\; what it writes
+        \\[log]
+        \\level : one
+        \\
+    ++ "\ttwo\n\n[limits]\nopen = 512\nidle = 30s\n", e.bytes());
+    try e.remove("/server/hosts");
+    try e.remove("/log");
+    try e.remove("/name");
+    try e.set("/limits", .{ .idle = "1m" });
+    try std.testing.expectEqualStrings(
+        \\# the service's settings
+        \\version = 2
+        \\
+        \\; where it listens
+        \\[server]
+        \\# the port
+        \\port=9090
+        \\tls = true
+        \\
+        \\; what it writes
+        \\[limits]
+        \\idle = 1m
+        \\
+    , e.bytes());
+}
+test "INI: an edit goes where the document's layout has it" {
+    const s = ini;
+    try lineEdit(s, .{}, "", "/a", "1", "a = 1\n");
+    try lineEdit(s, .{}, "", "/a", .{ .b = "1" }, "[a]\nb = 1\n");
+    try lineEdit(s, .{}, "\u{feff}", "/a", .{ .b = "1" }, "\u{feff}[a]\nb = 1\n");
+    // The first key before any section stands above the first one's comments.
+    try lineEdit(s, .{}, "# file\n\n# about a\n[a]\n", "/k", "v", "# file\n\nk = v\n\n# about a\n[a]\n");
+    try lineEdit(s, .{}, "# file\n", "/k", "v", "# file\nk = v\n");
+    // No line end at the text's: one is given.
+    try lineEdit(s, .{}, "a = 1", "/b", "2", "a = 1\nb = 2\n");
+    try lineEdit(s, .{}, "[a]", "/a/k", "v", "[a]\nk = v\n");
+    try lineEdit(s, .{}, "[a]\nk = v", "/b", .{ .k = "w" }, "[a]\nk = v\n\n[b]\nk = w\n");
+    // The text's own line break.
+    try lineEdit(s, .{}, "[a]\r\nk = v\r\n", "/a/l", "1\n2", "[a]\r\nk = v\r\nl = 1\r\n\t2\r\n");
+    // A key is indented as its section's others are, a value's lines deeper than it.
+    try lineEdit(s, .{}, "[a]\n    k = v\n", "/a/l", "w", "[a]\n    k = v\n    l = w\n");
+    try lineEdit(s, .{}, "[a]\n    k = v\n", "/a/k", "1\n2", "[a]\n    k = 1\n    \t2\n");
+    // A header indented under an empty section would go on with a key above it.
+    try lineEdit(s, .{}, "[a]\n  [b]\n", "/a/k", "v", "[a]\n  k = v\n  [b]\n");
+    // Whether white space stands around the delimiter is the text's to say.
+    try lineEdit(s, .{}, "a=\nb =\nc:1\n", "/a", "1", "a=1\nb =\nc:1\n");
+    try lineEdit(s, .{}, "a=\nb =\nc:1\n", "/b", "1", "a=\nb = 1\nc:1\n");
+    try lineEdit(s, .{}, "a=\nb =\nc:1\n", "/c", "", "a=\nb =\nc:\n");
+    // A section emptied, and one filled again.
+    try lineEdit(s, .{}, "[a]\nk = 1\n# note\n\n[b]\n", "/a", struct {}{}, "[a]\n# note\n\n[b]\n");
+    // A key that becomes a section, and a section that becomes a key.
+    try lineEdit(s, .{}, "a = 1\nb = 2\n", "/a", .{ .c = "3" }, "b = 2\n\n[a]\nc = 3\n");
+    try lineEdit(s, .{}, "b = 2\n\n[a]\nc = 3\n", "/a", "1", "b = 2\na = 1\n\n");
+    // A name with a `/`.
+    try lineEdit(s, .{}, "[a/b]\nk = 1\n", "/a~1b/k", "2", "[a/b]\nk = 2\n");
+}
+test "INI: an edit is written in the document's dialect" {
+    const notes: ini.EditOptions = .{ .dialect = .{ .inline_comment_prefixes = &.{";"}, .keys_without_values = true } };
+    try lineEdit(ini, notes, "a = 1 ; one\n", "/a", "2", "a = 2 ; one\n");
+    try lineEdit(ini, notes, "a = 1 ; one\n", "/a", "", "a = ; one\n");
+    try lineEdit(ini, notes, "a = ; one\n", "/a", "2", "a = 2 ; one\n");
+    try lineEdit(ini, notes, "a = 1 ; one\n", "/a", ";2", "a =;2 ; one\n");
+    try lineEdit(ini, notes, "a = 1 ; one\n", "/a", @as(?u8, null), "a ; one\n");
+    try lineEdit(ini, notes, "a ; one\n", "/a", "1", "a = 1 ; one\n");
+    try lineEdit(ini, notes, "", "/a", @as(?u8, null), "a\n");
+    // A null is no key where the dialect has none without a value.
+    try lineEdit(ini, .{}, "a = 1\nb = 2\n", "/a", @as(?u8, null), "b = 2\n");
+    try lineEdit(ini, .{}, "b = 2\n", "/a", @as(?u8, null), "b = 2\n");
+    const basic: ini.EditOptions = .{ .dialect = .{ .interpolation = .basic, .default_section = "DEFAULT" } };
+    try lineEdit(ini, basic, "[a]\nk = 1\n", "/a/k", "5%", "[a]\nk = 5%%\n");
+    // What another value refers to is not taken away, nor made to name itself.
+    try lineEdit(ini, basic, "[a]\nk = 1\nl = %(k)s\n", "/a/k", .remove, error.SyntaxError);
+    try lineEdit(ini, basic, "[DEFAULT]\nk = 0\n[a]\nk = 1\nl = %(k)s\n", "/a/k", .remove, "[DEFAULT]\nk = 0\n[a]\nl = %(k)s\n");
+    // The default section is every section's, and no member.
+    try lineEdit(ini, basic, "[DEFAULT]\nk = 0\n[a]\n", "/a/k", "1", "[DEFAULT]\nk = 0\n[a]\nk = 1\n");
+    try lineEdit(ini, basic, "[DEFAULT]\nk = 0\n[a]\n", "/a/k", .remove, error.PathNotFound);
+    try lineEdit(ini, basic, "[DEFAULT]\nk = 0\n[a]\n", "/DEFAULT/k", "1", error.PathNotFound);
+    try lineEdit(ini, basic, "[a]\n", "/DEFAULT", .{ .k = "1" }, error.UnsupportedValue);
+    try lineEdit(ini, .{}, "[DEFAULT]\nk = 0\n[a]\n", "/DEFAULT/k", "1", "[DEFAULT]\nk = 1\n[a]\n");
+}
+test "INI: an edit refused leaves the text" {
+    const text = "a = 1\n[s]\nk = v\n";
+    try lineEdit(ini, .{}, text, "/t/k", "1", error.PathNotFound);
+    try lineEdit(ini, .{}, text, "/a/k", "1", error.PathNotFound);
+    try lineEdit(ini, .{}, text, "/s/k/x", "1", error.PathNotFound);
+    try lineEdit(ini, .{}, text, "", "1", error.PathNotFound);
+    try lineEdit(ini, .{}, text, "/b", .remove, error.PathNotFound);
+    try lineEdit(ini, .{}, text, "b", "1", error.InvalidPointer);
+    try lineEdit(ini, .{}, text, "/s/k", .{ .x = "1" }, error.UnsupportedValue);
+    try lineEdit(ini, .{}, text, "/s/K", "1", error.UnsupportedValue);
+    try lineEdit(ini, .{}, text, "/s/k", " v", error.UnsupportedValue);
+    try lineEdit(ini, .{}, text, "/s/k", [2]u16{ 1, 2 }, error.UnsupportedValue);
+    try lineEdit(ini, .{}, text, "/#k", "1", error.UnsupportedValue);
+    try std.testing.expectError(error.DuplicateField, ini.Edit.init(gpa, "a = 1\na = 2\n", .{}));
+    try std.testing.expectError(error.InputLimit, ini.Edit.init(gpa, text, .{ .limits = .{ .input_bytes = .fromRaw(4) } }));
+}
+
+test ".env: values set, keys added and removed, comments kept" {
+    var e: dotenv.Edit = try .init(gpa,
+        \\# where it listens
+        \\export HOST=localhost # not in production
+        \\PORT = 8080
+        \\MOTD="hello
+        \\there" # shown first
+        \\DEBUG
+        \\# the end
+        \\
+    , .{});
+    defer e.deinit();
+    try e.set("/HOST", "example.org");
+    try e.set("/PORT", @as(u16, 9090));
+    try e.set("/MOTD", "it's $5");
+    try e.set("/DEBUG", true);
+    try e.set("/TOKEN", "a b");
+    try std.testing.expectEqualStrings(
+        \\# where it listens
+        \\export HOST=example.org # not in production
+        \\PORT = 9090
+        \\MOTD='it\'s $5' # shown first
+        \\DEBUG=true
+        \\TOKEN=a b
+        \\# the end
+        \\
+    , e.bytes());
+    try e.remove("/MOTD");
+    try e.remove("/HOST");
+    try e.set("/DEBUG", @as(?bool, null));
+    try std.testing.expectEqualStrings("# where it listens\nPORT = 9090\nDEBUG\nTOKEN=a b\n# the end\n", e.bytes());
+}
+test ".env: a value set keeps its comment one, and is none itself" {
+    try lineEdit(dotenv, .{}, "A='x'# note\n", "/A", "y", "A=y # note\n");
+    try lineEdit(dotenv, .{}, "A= # note\n", "/A", "y", "A= y # note\n");
+    try lineEdit(dotenv, .{}, "A# note\n", "/A", "y", "A=y # note\n");
+    try lineEdit(dotenv, .{}, "A = x # note\n", "/A", "", "A =  # note\n");
+    try lineEdit(dotenv, .{}, "A = x # note\n", "/A", @as(?u8, null), "A # note\n");
+    try lineEdit(dotenv, .{}, "'a b' = x\n", "/a b", "y", "'a b' = y\n");
+    var e: dotenv.Edit = try .init(gpa, "A = x # note\n", .{});
+    defer e.deinit();
+    try e.set("/A", "#1");
+    var read = try dotenv.parse(struct { A: []const u8 }, gpa, e.bytes(), .{});
+    defer read.deinit();
+    try std.testing.expectEqualStrings("#1", read.value.A);
+    try std.testing.expect(std.mem.endsWith(u8, e.bytes(), " # note\n"));
+}
+test ".env: an edit goes where the file's layout has it, or is refused" {
+    try lineEdit(dotenv, .{}, "", "/A", "1", "A=1\n");
+    try lineEdit(dotenv, .{}, "# only a note", "/A", "1", "# only a note\nA=1\n");
+    try lineEdit(dotenv, .{}, "A=1", "/B", "2", "A=1\nB=2\n");
+    try lineEdit(dotenv, .{}, "A=1\r\nC=3\r\n", "/B", "2", "A=1\r\nC=3\r\nB=2\r\n");
+    try lineEdit(dotenv, .{}, "\u{feff}A=1\nB=2\n", "/A", .remove, "\u{feff}B=2\n");
+    // Without its `=`, `export` before white space is no key.
+    try lineEdit(dotenv, .{}, "export=1 # x\n", "/export", @as(?u8, null), error.UnsupportedValue);
+    try lineEdit(dotenv, .{}, "A=1\n", "/B", .remove, error.PathNotFound);
+    try lineEdit(dotenv, .{}, "A=1\n", "/A/b", "1", error.PathNotFound);
+    try lineEdit(dotenv, .{}, "A=1\n", "", "1", error.PathNotFound);
+    try lineEdit(dotenv, .{}, "A=1\n", "/", "1", error.UnsupportedValue);
+    try lineEdit(dotenv, .{}, "A=1\n", "/A", .{ .b = "1" }, error.UnsupportedValue);
+    try std.testing.expectError(error.DuplicateField, dotenv.Edit.init(gpa, "A=1\nA=2\n", .{}));
 }

@@ -1338,7 +1338,8 @@ every one but the files with a key given twice; dotenvy reads a grammar of its o
 ## Editing
 
 `toml.Edit`, `yaml.Edit` and `json.jsonc.Edit` (`src/toml/edit.zig`, `src/yaml/edit.zig`,
-`src/json/edit.zig`, sharing `src/core/edit.zig`) change a document's text in place. There
+`src/json/edit.zig`, sharing `src/core/edit.zig`), and INI's and .env's below, change a
+document's text in place. There
 is no second, lossless tree beside the one `parse` reads: toml_edit and ruamel.yaml keep
 one because their parsers drop what they do not need, and strand's readers already know
 where each part is written. An edit is a list of splices of the text. Where they go is
@@ -1401,6 +1402,23 @@ where the alias does too, and there an edit is held only to reading back. The sa
 property runs over documents mutated from commented examples. In private trials
 (`strand/formats`), toml_edit, ruamel.yaml and jsonc-parser make the bench's three edits
 to the same bytes, and what they write reads as the value strand's edits make.
+
+INI and .env (`src/ini/edit.zig`, `src/dotenv/edit.zig`) are lines, not trees, and their
+readers place each key and value already, so an editor asks the decoder that `parse` runs and records
+nothing more. A path has one token for a key before any section or a section, two for a
+section's key. The value alone is replaced, from its first byte, or the quote before it, to
+the end of its last continued line; the delimiter, the white space around it and the comment after
+stay, but where the new value would start a comment after white space, and then it follows its
+delimiter at once. A line of INI means what the indentation of those above it makes it, so a
+key added takes the indentation of its section's last key, and in an empty section the next
+header's where that is deeper: a header deeper than the key above it would be more of its value.
+What a line says may so change with another line, and reading the text back is not enough: the
+sections, keys and values read of it must be those before with the one change, or the edit is
+`error.UnsupportedValue`. INI's are compared as written, before what they refer to is put in
+their place, and then read whole, so that taking away a key another value names is refused.
+The dialect's default section is no member and is not reached; an editor whose dialect names
+none edits it as a section. There is no `insert`: neither has a sequence, and where a key goes among
+others says nothing.
 
 ## Format accelerators
 

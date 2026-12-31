@@ -237,6 +237,22 @@ pub const Syntax = struct {
     pub fn lineEnd(syntax: Syntax, text: []const u8, at: usize) usize {
         return syntax.pastBreak(text, syntax.breakAfter(text, at)) orelse text.len;
     }
+    /// The first line break from `at` on, a line feed where there is none.
+    pub fn lineBreak(syntax: Syntax, text: []const u8, at: usize) []const u8 {
+        const end = syntax.breakAfter(text, at);
+        return if (syntax.pastBreak(text, end)) |past| text[end..past] else "\n";
+    }
+    /// `lines`, each ended by a line feed, as they go at `at` in `text`: after
+    /// a line break where `at` starts no line, each ended as `text`'s first is.
+    pub fn linesAt(syntax: Syntax, a: std.mem.Allocator, text: []const u8, at: usize, lines: []const u8) error{OutOfMemory}![]const u8 {
+        const written = if (lines.len == 0 or syntax.lineStart(text, at) == at) lines else try std.mem.concat(a, u8, &.{ "\n", lines });
+        return syntax.brokenAs(a, text, written);
+    }
+    /// `lines` with each line feed the line break `text`'s first line has.
+    pub fn brokenAs(syntax: Syntax, a: std.mem.Allocator, text: []const u8, lines: []const u8) error{OutOfMemory}![]const u8 {
+        const line_break = syntax.lineBreak(text, 0);
+        return if (line_break.len == 1 and line_break[0] == '\n') lines else std.mem.replaceOwned(u8, a, lines, "\n", line_break);
+    }
     /// The spaces and tabs that start the line holding `at`.
     pub fn indentation(syntax: Syntax, text: []const u8, at: usize) []const u8 {
         const start = syntax.lineStart(text, at);
@@ -270,6 +286,37 @@ pub const Syntax = struct {
         return if (end == text.len) end else syntax.pastBreak(text, end);
     }
 };
+
+/// What a line of a document of `key = value` lines says, INI's and .env's: a
+/// key, with its value's text or none, or a section's name.
+pub const Entry = struct { kind: enum { section, key }, name: []const u8, value: ?[]const u8 };
+/// A change to such a document: its splice, and the entries it puts where
+/// those from `from` to `to` are.
+pub const Change = struct { splice: Splice, from: usize, to: usize, entries: []const Entry };
+/// Whether `after` is `before` with `changes` made, in the order they lie, and
+/// nothing else: such a line may mean something else for what stands before
+/// it, a value going on in it among them.
+pub fn onlyChanged(before: []const Entry, changes: []const Change, after: []const Entry) bool {
+    var kept: usize = 0;
+    var at: usize = 0;
+    for (changes) |change| {
+        at = pastSame(before[kept..change.from], after, at) orelse return false; // changes name entries of `before`, in order
+        at = pastSame(change.entries, after, at) orelse return false;
+        kept = change.to;
+    }
+    at = pastSame(before[kept..], after, at) orelse return false; // the last change's end, at most `before.len`
+    return at == after.len;
+}
+/// Past `entries` in `all` from `at`, or null where others stand there.
+fn pastSame(entries: []const Entry, all: []const Entry, at: usize) ?usize {
+    if (all.len - at < entries.len) return null;
+    for (entries, all[at..][0..entries.len]) |x, y| {
+        if (x.kind != y.kind or !std.mem.eql(u8, x.name, y.name)) return null;
+        if ((x.value == null) != (y.value == null)) return null;
+        if (x.value) |value| if (!std.mem.eql(u8, value, y.value.?)) return null; // both have one, checked above
+    }
+    return at + entries.len;
+}
 
 /// An entry of a list, from its first byte to past its last.
 pub const Item = struct { start: usize, end: usize };
@@ -355,7 +402,7 @@ pub const List = struct {
     pub fn added(list: List, a: std.mem.Allocator, place: Slot, entry: []const u8) error{OutOfMemory}![]const Splice {
         const s = list.syntax;
         const text = list.text;
-        const newline = list.lineBreak();
+        const newline = list.syntax.lineBreak(list.text, list.open);
         var splices: std.ArrayList(Splice) = .empty;
         if (list.items.len == 0) {
             // After what comments the brackets hold.
@@ -469,12 +516,6 @@ pub const List = struct {
             return .{ .start = at, .end = at + 1, .replacement = "" };
         }
         return .{ .start = at, .end = if (s.pastComment(list.text, next) == null) next else at + 1, .replacement = "" };
-    }
-    /// The line break the text has where the list opens, a line feed where it
-    /// has none after that.
-    fn lineBreak(list: List) []const u8 {
-        const at = list.syntax.breakAfter(list.text, list.open);
-        return if (list.syntax.pastBreak(list.text, at)) |past| list.text[at..past] else "\n";
     }
 };
 

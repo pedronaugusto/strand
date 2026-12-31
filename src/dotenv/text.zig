@@ -49,7 +49,7 @@ pub fn next(input: []const u8, from: usize) error{SyntaxError}!Step {
         at = skipSpace(input, at + 1, false);
         // `KEY= # note` is empty, its comment after white space; `KEY=#v` is `#v`.
         if (at > sign + 1 and at < input.len and input[at] == '#') {
-            value = .{ .body = "", .quoting = .none };
+            value = .{ .body = input[at..at], .quoting = .none };
         } else {
             const v = try valueAt(input, at);
             value = v.value;
@@ -68,11 +68,19 @@ pub fn next(input: []const u8, from: usize) error{SyntaxError}!Step {
     return .{ .binding = .{ .key = k, .value = value, .at = start }, .next = at };
 }
 
+/// Where the key of the binding that starts at `at` ends, as written: past its
+/// closing quote, where it is in quotes.
+pub fn keySpanEnd(input: []const u8, at: usize) usize {
+    const start = exportEnd(input, at);
+    if (input[start] != '\'') return keyEnd(input, start); // a binding has a key, which `next` read at `start`
+    return if (std.mem.findScalarPos(u8, input, start + 1, '\'')) |close| close + 1 else input.len;
+}
+
 /// The value at `at` and where it ends: in single or double quotes, across
 /// lines, a backslash taking the character after it with it; or the rest of
 /// the line, cut where a `#` follows white space, white space after it trimmed.
 fn valueAt(input: []const u8, at: usize) error{SyntaxError}!struct { value: Value, next: usize } {
-    if (at == input.len or input[at] == '\n' or input[at] == '\r') return .{ .value = .{ .body = "", .quoting = .none }, .next = at };
+    if (at == input.len or input[at] == '\n' or input[at] == '\r') return .{ .value = .{ .body = input[at..at], .quoting = .none }, .next = at };
     const quote = input[at];
     if (quote == '\'' or quote == '"') {
         var i = at + 1;

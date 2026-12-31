@@ -54,7 +54,7 @@ const Entry = struct { key: []const u8, lifetime: core.Lifetime, at: usize, firs
 /// A section and where its keys are in `entries`. The first is the keys
 /// before any section, with no name of its own. `keys` finds an entry by its
 /// key where the dialect looks for one: for a default, or a reference.
-const Section = struct { name: []const u8, at: usize, first: usize, count: usize, keys: Names = .{} };
+pub const Section = struct { name: []const u8, at: usize, first: usize, count: usize, keys: Names = .{} };
 const Names = key_index.Names(usize);
 const Phase = enum { start, root, section, done };
 
@@ -136,7 +136,7 @@ fn failure(c: *core.Context, err: anyerror) Error {
 
 /// Reads the document's lines into sections, keys and value lines, once,
 /// as configparser's `_read` does.
-fn load(self: *Self, c: *core.Context) Error!void {
+pub fn load(self: *Self, c: *core.Context) Error!void {
     if (self.loaded) return;
     self.loaded = true;
     const input = self.input;

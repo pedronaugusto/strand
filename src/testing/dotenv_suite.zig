@@ -13,7 +13,7 @@ const core = strand.core;
 const Expected = []const struct { []const u8, ?[]const u8 };
 const Case = struct { input: []const u8, expected: ?Expected };
 
-const cases = [_]Case{
+pub const cases = [_]Case{
     .{ .input = "", .expected = &.{} },
     .{ .input = "a=b", .expected = &.{.{ "a", "b" }} },
     .{ .input = "'a'=b", .expected = &.{.{ "a", "b" }} },

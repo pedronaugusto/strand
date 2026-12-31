@@ -10,14 +10,19 @@
 //! where the alias is too, and a node replaced takes its anchor: there an
 //! edit may be refused, and what it makes is held only to reading back.
 //! In TOML each member is set to a table too, whatever sections it was made
-//! of, and an edit that is refused leaves the text as it was.
+//! of, and an edit that is refused leaves the text as it was. INI and .env,
+//! which have no suite of documents, are held to it over documents mutated
+//! from examples, INI's in three dialects, and python-dotenv's own tests.
 const std = @import("std");
 const json = @import("../json.zig");
 const toml = @import("../toml.zig");
 const yaml = @import("../yaml.zig");
+const ini = @import("../ini.zig");
+const dotenv = @import("../dotenv.zig");
 const toml_suite = @import("toml_suite.zig");
 const yaml_suite = @import("yaml_suite.zig");
 const json_suite = @import("json_suite.zig");
+const dotenv_suite = @import("dotenv_suite.zig");
 const shakedown = @import("shakedown");
 
 const gpa = std.testing.allocator;
@@ -196,6 +201,7 @@ fn tokensOf(a: std.mem.Allocator, pointer: []const u8) ![]const []const u8 {
 /// Whether the bytes a change replaced in `before` hold a line that is a
 /// comment: none where they hold a quoted or block scalar.
 fn commentChanged(before: []const u8, after: []const u8, marker: []const u8) bool {
+    if (marker.len == 0) return false;
     var p: usize = 0;
     while (p < before.len and p < after.len and before[p] == after[p]) p += 1;
     var q: usize = 0;
@@ -325,7 +331,7 @@ fn additions(comptime F: type, name: []const u8, text: []const u8, tally: *Tally
 fn addition(comptime F: type, a: std.mem.Allocator, name: []const u8, text: []const u8, path: []const u8, expected: anytype, tally: *Tally) !void {
     var e = try F.Edit.init(gpa, text, .{});
     defer e.deinit();
-    e.insert(path, @as(u8, 7)) catch |err| {
+    (if (@hasDecl(F.Edit, "insert")) e.insert(path, @as(u8, 7)) else e.set(path, @as(u8, 7))) catch |err| {
         // An array of tables takes tables alone.
         if (F == Toml and err == error.UnsupportedValue and std.mem.eql(u8, e.bytes(), text)) {
             tally.refused += 1;
@@ -420,6 +426,74 @@ const Jsonc = struct {
         "{\n  // top\n  \"a\": 1, // one\n  \"b\": {\"c\": [1, 2,], /* inline */ \"d\": null},\n}\n",
         "[\n  {\"n\": 1},\n  // between\n  [true, \"s\\\"q\"],\n  {}\n]\n",
         "/* head */ {\"x\": {\"y\": {\"z\": []}}, \"e\": \"\"}",
+    };
+};
+
+/// INI in a dialect, whose sections are objects and whose values are text.
+fn Ini(comptime dialect: ini.Dialect, comptime documents: []const []const u8) type {
+    return struct {
+        const name = "INI";
+        const Edit = struct {
+            of: ini.Edit,
+            fn init(a: std.mem.Allocator, text: []const u8, _: struct {}) !Edit {
+                return .{ .of = try .init(a, text, .{ .dialect = dialect }) };
+            }
+            fn deinit(e: *Edit) void {
+                e.of.deinit();
+            }
+            fn bytes(e: *const Edit) []const u8 {
+                return e.of.bytes();
+            }
+            fn set(e: *Edit, pointer: []const u8, value: anytype) !void {
+                return e.of.set(pointer, value);
+            }
+            fn remove(e: *Edit, pointer: []const u8) !void {
+                return e.of.remove(pointer);
+            }
+        };
+        const M = Model(json.Value, "array", "object");
+        const list = "array";
+        const map = "object";
+        const new_key = "a new key";
+        const seven: json.Value = .{ .string = "7" };
+        /// None: a continued value replaced may hold comments, as a quoted one may.
+        const comment = "";
+        fn read(a: std.mem.Allocator, text: []const u8) !json.Value {
+            return ini.parseLeaky(json.Value, a, text, .{ .dialect = dialect });
+        }
+        fn aliases(_: []const u8) bool {
+            return false;
+        }
+        const examples = documents[0..documents.len].*;
+    };
+}
+const ini_examples = [_][]const u8{
+    "# top\na = 1\nb: two\n\n; server\n[server]\nport=80\nhosts = one,\n    two\n\n    three\n\n[log]\nlevel =\n",
+    "[a]\n  k = 1\n    more\n  # note\n  l = 2\n  [b]\n  m = 3\n",
+    "[a/b]\r\nk~1 = 1\r\n\r\n[empty]\r\n[c]\r\nx = y ; z\r\n",
+};
+const IniPlain = Ini(.{}, &ini_examples);
+const IniNotes = Ini(.{ .inline_comment_prefixes = &.{ ";", "#" }, .keys_without_values = true }, &(ini_examples ++ .{"flag ; on\n[s]\nk = 1 ; one\n  2 # two\nl =;x\nbare\n"}));
+const IniLines = Ini(.{ .continuation = false, .lowercase_keys = false, .delimiters = "=" }, &(ini_examples ++ .{"Key=1\n   Other = 2\n[S]\n  K:x=3\n"}));
+
+const Dotenv = struct {
+    const name = ".env";
+    const Edit = dotenv.Edit;
+    const M = Model(json.Value, "array", "object");
+    const list = "array";
+    const map = "object";
+    const new_key = "a new key";
+    const seven: json.Value = .{ .string = "7" };
+    const comment = "#";
+    fn read(a: std.mem.Allocator, text: []const u8) !json.Value {
+        return dotenv.parseLeaky(json.Value, a, text, .{});
+    }
+    fn aliases(_: []const u8) bool {
+        return false;
+    }
+    const examples = [_][]const u8{
+        "# top\nexport A=1 # one\nB = two words # note\nC='it\\'s'# tight\nD\n\nE=\n",
+        "A=\"x\n# y\n\" # after\n'b c' = 'z'\r\nF= # none\r\n  G=#8\r\n",
     };
 };
 
@@ -639,6 +713,21 @@ fn besideBlockScalars(_: void, case: *shakedown.Case) anyerror!void {
 }
 test "fuzz: YAML editing beside block scalars" {
     try shakedown.check(gpa, {}, besideBlockScalars, .{ .cases = 2000, .reach = &.{"a line after a block scalar"} });
+}
+test "fuzz: INI editing of any document read, in each dialect" {
+    inline for (.{ IniPlain, IniNotes, IniLines }) |F| try shakedown.check(gpa, {}, anyDocument(F), .{ .cases = 600 });
+}
+test "fuzz: .env editing of any file read" {
+    try shakedown.check(gpa, {}, anyDocument(Dotenv), .{ .cases = 600 });
+}
+test ".env editing over python-dotenv's tests: each key set, each removed, one added" {
+    var tally: Tally = .{};
+    for (dotenv_suite.cases) |case| {
+        try property(Dotenv, "a python-dotenv test", case.input, &tally);
+        try additions(Dotenv, "a python-dotenv test", case.input, &tally);
+    }
+    try expectNone(Dotenv, tally);
+    try std.testing.expect(tally.documents > 50 and tally.sets > 50 and tally.removes > 50 and tally.adds > 50);
 }
 test "fuzz: JSONC editing of any document read" {
     try shakedown.check(gpa, {}, anyDocument(Jsonc), .{ .cases = 600 });

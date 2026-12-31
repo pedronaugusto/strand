@@ -1102,10 +1102,10 @@ strand's core: draft 2020-12, 2019-09 and draft-07, every format strand reads.
 
 ## Editing
 
-`strand.toml.Edit`, `strand.yaml.Edit` and `strand.json.jsonc.Edit` hold a document as
-its text and change it in place, as toml_edit and ruamel.yaml do: `set`, `insert` and
-`remove` take a JSON Pointer (RFC 6901), and every byte a change does not replace stays
-as it was: comments, blank lines, key order, quoting, the spelling of numbers. Where to
+`strand.toml.Edit`, `strand.yaml.Edit`, `strand.json.jsonc.Edit`, `strand.ini.Edit` and
+`strand.dotenv.Edit` hold a document as its text and change it in place, as toml_edit and
+ruamel.yaml do: `set`, `insert` and `remove` take a JSON Pointer (RFC 6901), and every byte
+a change does not replace stays as it was: comments, blank lines, key order, quoting, the spelling of numbers. Where to
 change is found by the format's own reader, recording where each part is written, and
 what to write is spelled by the format's own writer, so an editor reads and writes
 nothing `parse` and `write` would not. A value is replaced where it is written. A key
@@ -1119,10 +1119,15 @@ section's. Each edit is read back whole before it is kept, and that
 read finds the next edit's place: a change that would leave text the reader refuses is
 an error, and the text is as it was. In YAML a node replaced takes its anchor with it,
 an alias left naming none is refused, and a stream holds at most one document, as
-`yaml.parse` reads one. Every valid document of toml-test, yaml-test-suite and
+`yaml.parse` reads one. In INI a path is `/key`, `/section` or `/section/key`, in .env `/KEY`,
+and there is nothing to `insert` into: a struct or a map set is a section, and a value takes
+its continued lines or its quotes with it. INI is edited in the dialect
+`EditOptions.dialect` says. Every valid document of toml-test, yaml-test-suite and
 JSONTestSuite has each leaf set, each member removed and one added to each collection, and each must read back as
-exactly that change; documents mutated from commented examples are fuzzed the same way.
-[examples/edit.zig](examples/edit.zig) edits a manifest, a service and a settings file.
+exactly that change; documents mutated from commented examples, INI's and .env's among them,
+are fuzzed the same way.
+[examples/edit.zig](examples/edit.zig) edits a manifest, a service, a settings file,
+an INI file and a .env file.
 
 <!-- BEGIN GENERATED zig build docs -- edit -->
 ```zig
@@ -1172,6 +1177,18 @@ try jsonc.set("/editor.fontSize", @as(u8, 16));
 std.debug.assert(std.mem.eql(u8, jsonc.bytes(), "{\n  // points\n  \"editor.fontSize\": 16,\n}\n"));
 std.debug.assert(jsonc.set("/editor.fontSize/size", @as(u8, 1)) == error.PathNotFound);
 std.debug.assert(std.mem.eql(u8, jsonc.bytes(), "{\n  // points\n  \"editor.fontSize\": 16,\n}\n"));
+
+// INI and .env: a section's key, a file's key, the notes beside them kept.
+var ini = try strand.ini.Edit.init(gpa, "; where it listens\n[server]\nport = 80\n", .{});
+defer ini.deinit();
+try ini.set("/server/port", @as(u16, 8080));
+try ini.set("/log", .{ .level = "info" });
+std.debug.assert(std.mem.eql(u8, ini.bytes(), "; where it listens\n[server]\nport = 8080\n\n[log]\nlevel = info\n"));
+var env = try strand.dotenv.Edit.init(gpa, "export HOST=localhost # not in production\n", .{});
+defer env.deinit();
+try env.set("/HOST", "example.org");
+try env.set("/PORT", @as(u16, 8080));
+std.debug.assert(std.mem.eql(u8, env.bytes(), "export HOST=example.org # not in production\nPORT=8080\n"));
 ```
 <!-- END GENERATED -->
 

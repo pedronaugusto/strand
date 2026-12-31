@@ -108,7 +108,7 @@ fn failure(c: *core.Context, err: anyerror) Error {
 }
 
 /// Reads the file's bindings, once.
-fn load(self: *Self, c: *core.Context) Error!void {
+pub fn load(self: *Self, c: *core.Context) Error!void {
     if (self.loaded) return;
     self.loaded = true;
     const input = self.input;

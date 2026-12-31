@@ -57,7 +57,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 11,
+        "jobs": 10,
         "macos": 1
       },
       "jobs": [

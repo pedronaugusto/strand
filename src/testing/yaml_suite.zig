@@ -131,8 +131,9 @@ fn jsonDocuments(a: std.mem.Allocator, text: []const u8) ![]const json.Value {
     }
     return found.items;
 }
-/// Whether a YAML value is the value the case's JSON says.
-fn matches(value: yaml.Value, expected: json.Value) bool {
+/// Whether a YAML value is the value the case's JSON says, which has no tags.
+fn matches(under_tag: yaml.Value, expected: json.Value) bool {
+    const value = under_tag.untagged();
     return switch (expected) {
         .null_value => value == .null,
         .boolean => |b| value == .boolean and value.boolean == b,
@@ -155,43 +156,23 @@ fn matches(value: yaml.Value, expected: json.Value) bool {
     };
 }
 
-/// The valid cases with JSON that hold a tag the core schema lacks: local
-/// tags (`!foo`, `!e!foo`, `!<...>`) and YAML 1.1's `!!binary`, `!!set`,
-/// `!!omap`. strand reads no application type from a tag (docs/design.md,
-/// "YAML"), so each is refused, as `UnsupportedValue`, rather than read with
-/// its tag dropped; their events are read above like every other case's.
-const tagged = [_][]const u8{ "2XXW", "565N", "5TYM", "6CK3", "6WLZ", "7FWL", "9WXW", "C4HZ", "CC74", "CUP7", "J7PZ", "M5C3", "P76L", "UGM3", "Z67P", "Z9M4" };
-
 test "yaml-test-suite values and writing" {
     var failures: usize = 0;
     var read: usize = 0;
-    var refused: usize = 0;
     for (cases) |case| {
         // An invalid case's JSON is what an older reading gave; the case is
         // refused above.
         if (case.invalid) continue;
         const expected_json = case.json orelse continue;
-        const is_tagged = for (tagged) |path| {
-            if (std.mem.eql(u8, path, case.path)) break true;
-        } else false;
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const expected = try jsonDocuments(a, expected_json);
         const documents = yaml.parseStreamLeaky(yaml.Value, a, case.yaml, .{}) catch |err| {
-            if (is_tagged and err == error.UnsupportedValue) {
-                refused += 1;
-                continue;
-            }
             std.debug.print("{s} ({s}): not read as values, {t}\n", .{ case.path, case.name, err });
             failures += 1;
             continue;
         };
-        if (is_tagged) {
-            std.debug.print("{s} ({s}): a tag the core schema lacks, and read\n", .{ case.path, case.name });
-            failures += 1;
-            continue;
-        }
         read += 1;
         const same = documents.len == expected.len and for (documents, expected) |d, e| {
             if (!matches(d, e)) break false;
@@ -221,5 +202,5 @@ test "yaml-test-suite values and writing" {
         }
     }
     try std.testing.expectEqual(0, failures);
-    try std.testing.expectEqual(.{ 263, tagged.len }, .{ read, refused });
+    try std.testing.expectEqual(279, read);
 }

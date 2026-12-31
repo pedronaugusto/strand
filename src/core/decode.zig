@@ -1972,6 +1972,15 @@ fn PolicyAccess(comptime Backend: type, comptime reading: ctx.Reading, comptime 
             if (event != .tag) return error.UnexpectedType;
             return event.tag;
         }
+        /// The text of the tag `number`, which `tag` gave, in a format whose
+        /// tags are text (`Backend.tagText`). It lives as a string read here does.
+        pub fn tagText(self: *Self, number_: u64) Error![]const u8 {
+            if (self.used) return error.CustomRejected;
+            const span = self.cursor.backend.tagText(number_);
+            try self.cursor.context.span(span.bytes.len, false);
+            try self.cursor.context.chargeWork(span.bytes.len);
+            return self.cursor.context.retain(span.bytes, span.lifetime, policy.borrow);
+        }
         /// A format's simple value.
         pub fn simple(self: *Self) Error!u8 {
             if (self.used) return error.CustomRejected;
@@ -2331,6 +2340,9 @@ fn Filtered(comptime Backend: type) type {
         }
         pub fn raw(self: *const Self, start: usize, end: usize) model.Span {
             return self.backend.raw(start, end);
+        }
+        pub fn tagText(self: *const Self, number: u64) model.Span {
+            return self.backend.tagText(number);
         }
         /// What the backend says the container just opened holds, the tag not
         /// counted in the record itself.

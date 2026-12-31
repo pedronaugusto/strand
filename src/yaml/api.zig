@@ -134,6 +134,13 @@ pub const WriteOptions = struct {
     /// one for it: in block style, with no line that ends in a blank and no
     /// character to escape. Else, and as a key, it is double-quoted on a line.
     block_text: bool = true,
+    /// How a union told by its arm's name is written: as a mapping of that one
+    /// key (`wait: 3`), or under a tag of the name (`!wait 3`). Either is read.
+    /// An arm that holds a union itself is a mapping under the outer one's tag,
+    /// and one that holds a `Value` under a tag is refused, as YAML has one tag
+    /// to a value.
+    unions: Unions = .mapping,
+    pub const Unions = enum { mapping, tag };
     pub const Nulls = enum { write, omit };
 };
 /// Everything writing a `T` can fail with.
@@ -171,6 +178,7 @@ fn document(output: *std.Io.Writer, value: anytype, options: WriteOptions, c: *c
     var encoder: WireEncoder = undefined;
     encoder.init(output, options.gpa, options.flow);
     encoder.block_text = options.block_text;
+    encoder.arm_tags = options.unions == .tag;
     defer encoder.deinit();
     try core.serialize(value, &encoder, c);
     try encoder.finish();

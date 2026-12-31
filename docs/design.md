@@ -1037,14 +1037,21 @@ small mappings that merge a large one end there. A `<<` that names no mapping, o
 twice, is refused; a quoted `<<` or a `!!str <<` is a string, a member like any other,
 beside one that merges too.
 
-What the core schema lacks is refused as the stream is read. A tag must be one of its
-own, `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map`, however it is
-spelled (through a `%TAG` handle, or verbatim), or the non-specific `!`: a local tag
-such as `!Ref` or YAML 1.1's `!!binary`, `!!set` and `!!omap` would make a value of a
-type strand does not read, and dropping it would read the value as something it is
-not. A tagged scalar must be what its tag says. A mapping's scalar keys are each given
+The core schema's own tags are `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and
+`!!map`, however they are spelled (through a `%TAG` handle, or verbatim), and the
+non-specific `!`; a scalar under one must be what it says. Any other, a local tag such as
+`!Ref` or YAML 1.1's `!!binary`, `!!set` and `!!omap`, is kept beside its node, in a list of
+its own so that a node stays 20 bytes. What it means is an application's, so the walk
+gives it to whoever can say. A type that asks for nothing in particular gets the core's
+`tag` event before the value, whose text `tagText` is, and `yaml.Value` keeps both. A union
+told by its arm's name gets a record of one member, named by the tag, which is what its
+mapping form is, so the core knows nothing of it. Any other type refuses the value
+(`UnsupportedValue`), since read with the tag dropped it might be something it is not. The
+place in a walk says whether a node's tag was read, so a value read twice finds it again.
+The writer puts a tag before the value it is on, and a block collection under one starts
+on the next line, where the tag cannot be taken for its first key's. A mapping's scalar keys are each given
 once, compared as the values they are (`a` and `"a"`, `1` and `0x1`, `~` and `null` are
-the same key; `1` and `"1"` are not); a key that is a collection is not compared. The
+the same key; `1` and `"1"` are not, nor `!x a` and `a`); a key that is a collection is not compared. The
 keys of the mappings open are held in a stack, each mapping's the tree of
 `core/key_index.zig`, and let go when it closes.
 
@@ -1087,9 +1094,8 @@ line before the next document's `---`.
 The evidence is yaml-test-suite (the data-2022-01-17 release, vendored at
 `testdata/corpus/yaml` with its MIT license): all 402 cases, each valid one read as its
 events and each invalid one refused; each valid case with JSON read as `yaml.Value` as
-its JSON says (263), written and read back as the same values, apart from the 16 whose
-tags the core schema lacks, which are refused (`UnsupportedValue`) and listed by name.
-Properties write generated values (keys of any kind) and read them back, cut them
+its JSON says (279, the 16 whose tags JSON has not among them), written and read back as
+the same values. Properties write generated values (keys of any kind, tags on any) and read them back, cut them
 anywhere, and read any bytes (examples with a few edits) in all three ownerships and
 write back whatever is read.
 

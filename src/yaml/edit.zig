@@ -286,7 +286,8 @@ pub const Edit = struct {
 };
 
 /// The node `path` reaches in the document, or null. An alias is a value
-/// that may be replaced or removed, never gone through.
+/// that may be replaced or removed, never gone through. A key under a tag the
+/// core schema has not is no text's, as `Value.pointer` has it.
 fn find(a: std.mem.Allocator, r: *const Read, path: edit.Pointer) Error!?u32 {
     var n: u32 = 1;
     var rest = path;
@@ -299,7 +300,7 @@ fn find(a: std.mem.Allocator, r: *const Read, path: edit.Pointer) Error!?u32 {
                 var i: usize = 0;
                 n = while (i < kids.len) : (i += 2) {
                     const key = r.node(r.doc.resolved(kids[i]));
-                    if (key.kind == .scalar and std.mem.eql(u8, r.doc.bytes(key).bytes, name)) break kids[i + 1];
+                    if (key.kind == .scalar and key.tag != .application and std.mem.eql(u8, r.doc.bytes(key).bytes, name)) break kids[i + 1];
                 } else return null;
             },
             .sequence => {

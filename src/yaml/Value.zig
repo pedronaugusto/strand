@@ -23,6 +23,17 @@ pub const Value = union(enum) {
     string: []const u8,
     sequence: []const Value,
     mapping: []const Entry,
+    /// A value under a tag the core schema has not.
+    tagged: Tagged,
+
+    pub const Tagged = struct {
+        /// `!name`, or a URI (`tag:example.com,2000:name`, and `!!name` as
+        /// `tag:yaml.org,2002:name`).
+        tag: []const u8,
+        /// What it would be with no tag. YAML has one tag to a value, so it is
+        /// none of these itself.
+        value: *const Value,
+    };
 
     pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Value {
         return switch (try access.peek()) {
@@ -42,6 +53,12 @@ pub const Value = union(enum) {
                 .{ .sequence = try access.read([]const Value) }
             else
                 .{ .mapping = try access.readPairs(Value, Value) },
+            .tag => blk: {
+                const tag = try access.tagText(try access.tag());
+                const inner = try access.alloc(Value, 1);
+                inner[0] = try access.read(Value);
+                break :blk .{ .tagged = .{ .tag = tag, .value = &inner[0] } };
+            },
             else => error.UnexpectedType,
         };
     }
@@ -55,6 +72,10 @@ pub const Value = union(enum) {
             .string => |s| try access.write(s),
             .sequence => |items| try access.writeSequence(items),
             .mapping => |entries| try access.writePairs(entries),
+            .tagged => |t| {
+                if (comptime @TypeOf(access.*).Format == Format) try access.tagText(t.tag) else return error.UnsupportedValue;
+                try access.write(t.value.*);
+            },
         }
     }
 
@@ -79,12 +100,18 @@ pub const Value = union(enum) {
                 if (!p.eql(q)) break false;
             } else true,
             .mapping => |x| core.sameEntries(Value, Value, x, b.mapping),
+            .tagged => |x| std.mem.eql(u8, x.tag, b.tagged.tag) and x.value.eql(b.tagged.value.*),
         };
+    }
+    /// The value with no tag. `get`, `field` and `pointer` look through one.
+    pub fn untagged(self: Value) Value {
+        return if (self == .tagged) self.tagged.value.* else self;
     }
     /// The value of a mapping under `key`, if the value is a mapping that has one.
     pub fn get(self: Value, key: Value) ?Value {
-        if (self != .mapping) return null;
-        for (self.mapping) |entry| if (entry.key.eql(key)) return entry.value;
+        const value = self.untagged();
+        if (value != .mapping) return null;
+        for (value.mapping) |entry| if (entry.key.eql(key)) return entry.value;
         return null;
     }
     /// The value of a mapping under the string `key`.
@@ -99,7 +126,7 @@ pub const Value = union(enum) {
         return edit.valueAt(Value, self, text, step);
     }
     fn step(self: Value, token: edit.Token) ?Value {
-        switch (self) {
+        switch (self.untagged()) {
             .mapping => |entries| for (entries) |entry| if (entry.key == .string and token.is(entry.key.string)) return entry.value,
             .sequence => |items| return edit.elementAt(Value, items, token),
             else => {},

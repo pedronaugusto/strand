@@ -65,8 +65,23 @@ pub fn Keys(comptime Tag: type) type {
         /// Holds `key` unchecked: one whose value comes next, checked by `checkLast` once it
         /// is known to be a map's.
         pub fn keep(keys: *Self, gpa: ?std.mem.Allocator, tag: Tag, key: []const u8) EncodeError!void {
-            const end = keys.len + key.len;
             if (keys.count >= held) try keys.more_entries.ensureUnusedCapacity(gpa orelse return error.OutOfMemory, 1);
+            const end = try keys.append(gpa, key);
+            const kept: Entry = .{ .end = end, .tag = tag };
+            if (keys.count < held) keys.entries[keys.count] = kept else keys.more_entries.appendAssumeCapacity(kept);
+            keys.count += 1;
+            keys.len = end;
+        }
+
+        /// Holds `rest` as more of the last key, which is not checked yet.
+        pub fn extend(keys: *Self, gpa: ?std.mem.Allocator, rest: []const u8) EncodeError!void {
+            keys.len = try keys.append(gpa, rest);
+            keys.entryOf(keys.count - 1).end = keys.len;
+        }
+
+        /// Copies `key` after the bytes held, and says where it ends.
+        fn append(keys: *Self, gpa: ?std.mem.Allocator, key: []const u8) EncodeError!usize {
+            const end = keys.len + key.len;
             if (keys.more.capacity == 0 and end <= held_bytes) {
                 @memcpy(keys.local[keys.len..end], key);
             } else {
@@ -77,10 +92,7 @@ pub fn Keys(comptime Tag: type) type {
                 }
                 try keys.more.appendSlice(a, key);
             }
-            const kept: Entry = .{ .end = end, .tag = tag };
-            if (keys.count < held) keys.entries[keys.count] = kept else keys.more_entries.appendAssumeCapacity(kept);
-            keys.count += 1;
-            keys.len = end;
+            return end;
         }
 
         /// `error.DuplicateField` when the last key held is among those from `from` before it,

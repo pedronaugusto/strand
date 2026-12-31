@@ -12,9 +12,15 @@
 //! and `enabled: yes` is a boolean where a `bool` is read, as YAML 1.1 has it,
 //! and else the string `yes`.
 //!
-//! A place in the walk is a node, so a value can be read twice (a union tagged
-//! inside its mapping) by walking from its place again; a failure's place in
-//! the text is where its node was written (`place`).
+//! A tag the core schema has not comes before its node to a type that asks for
+//! nothing in particular, as `yaml.Value` does, and names the arm of a union
+//! told by the arm's name: `!wait 3` is read as `wait: 3` is. Any other type
+//! refuses it, since what it means is not known.
+//!
+//! A place in the walk is a node, and whether its tag was read, so a value can
+//! be read twice (a union tagged inside its mapping) by walking from its place
+//! again; a failure's place in the text is where its node was written
+//! (`place`).
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -42,6 +48,9 @@ pub const Root = enum { document, stream };
 /// A collection being walked: where its members end, and where the walk goes
 /// once they have (after an alias, back to where the alias is).
 const Frame = struct { end: u32, resume_at: u32 };
+/// What of a node comes next: its tag, if it has one of an application's; that
+/// tag as the name of an arm; or the node, its tag read.
+const Step = enum(u2) { start, arm, tagged };
 
 input: []const u8,
 root: Root,
@@ -57,6 +66,8 @@ end: ?u32,
 frames: [64]Frame,
 extra: std.ArrayList(Frame),
 depth: usize,
+/// What of the next node comes next.
+step: Step,
 /// Where in the text the stream was refused, when it was.
 failed_at: ?usize,
 /// Whether a mapping's `<<` merges what it names, which whoever starts the
@@ -69,7 +80,7 @@ const Self = @This();
 /// `deinit`.
 pub fn init(self: *Self, c: *core.Context, bytes: []const u8, root: Root, allocator: std.mem.Allocator) void {
     _ = c;
-    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = first(root), .end = null, .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null, .merge_keys = false };
+    self.* = .{ .input = bytes, .root = root, .allocator = allocator, .stream = null, .owner = true, .at = first(root), .end = null, .frames = undefined, .extra = .empty, .depth = 0, .step = .start, .failed_at = null, .merge_keys = false };
 }
 /// Where the walk of a stream begins, known before the stream is read: a
 /// union tagged inside the root's mapping is read again from there.
@@ -116,14 +127,16 @@ fn load(self: *Self, c: *core.Context) Error!*const document.Document {
     return d;
 }
 
-/// The place in the walk.
+/// The place in the walk: the node, and in the two low bits what of it comes
+/// next. The nodes are 20 bytes each, so a `usize` holds four times their count.
 pub fn offset(self: *const Self) usize {
-    return self.at;
+    return @as(usize, self.at) * 4 + @backingInt(self.step);
 }
 /// Where in the text a place in the walk was written.
-pub fn place(self: *const Self, at: usize) usize {
+pub fn place(self: *const Self, offset_: usize) usize {
     if (self.failed_at) |failed| return failed;
     const d = self.stream orelse return 0;
+    const at = offset_ / 4;
     if (at >= d.nodes.items.len) return self.input.len;
     return d.nodes.items[at].at;
 }
@@ -133,7 +146,7 @@ pub fn raw(_: *const Self, _: usize, _: usize) core.Span {
 /// Starts `into` over the part of the walk from `from` to `to`: one value,
 /// read again.
 pub fn replay(self: *const Self, into: *Self, from: usize, to: usize) void {
-    into.* = .{ .input = self.input, .root = self.root, .allocator = self.allocator, .stream = self.stream, .owner = false, .at = @intCast(from), .end = @intCast(to), .frames = undefined, .extra = .empty, .depth = 0, .failed_at = null, .merge_keys = false };
+    into.* = .{ .input = self.input, .root = self.root, .allocator = self.allocator, .stream = self.stream, .owner = false, .at = @intCast(from / 4), .end = @intCast(to / 4), .frames = undefined, .extra = .empty, .depth = 0, .step = @fromBackingInt(@intCast(from % 4)), .failed_at = null, .merge_keys = false };
 }
 
 fn push(self: *Self, c: *core.Context, frame: Frame) Error!void {
@@ -176,6 +189,12 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
             return .end;
         }
     } else if (self.at == self.end.?) return error.SyntaxError;
+    const step = self.step;
+    self.step = .start;
+    if (step == .arm) {
+        self.step = .tagged;
+        return .{ .text = armName(d.tagOf(self.at)) };
+    }
     var index = self.at;
     var resume_at = d.nodes.items[index].end;
     if (d.nodes.items[index].kind == .alias) {
@@ -183,9 +202,23 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
         // before it is: the whole of what it repeats.
         resume_at = index + 1;
         index = d.nodes.items[index].target();
-        try c.chargeWork(d.nodes.items[index].weight());
+        if (step == .start) try c.chargeWork(d.nodes.items[index].weight());
     }
     const node = d.nodes.items[index];
+    if (node.tag == .application and step == .start) switch (request.expected) {
+        .unknown => {
+            self.step = .tagged;
+            return .{ .tag = index };
+        },
+        .variant => {
+            try self.push(c, .{ .end = node.end, .resume_at = resume_at });
+            self.at = index;
+            self.step = .arm;
+            return .{ .begin = .{ .kind = .record, .len = 1 } };
+        },
+        // Read without it the value might be something it is not.
+        else => return error.UnsupportedValue,
+    };
     switch (node.kind) {
         .alias => unreachable, // unreachable: an alias names a node that is no alias.
         .sequence, .mapping => {
@@ -207,12 +240,23 @@ pub fn next(self: *Self, c: *core.Context, request: core.Request) Error!core.Eve
     }
 }
 
+/// The tag that came as the event `number`.
+pub fn tagText(self: *const Self, number_: u64) core.Span {
+    // The stream is read, since a tag came of it, whose nodes have 32-bit places.
+    return self.stream.?.tagOf(@intCast(number_));
+}
+/// The name of the arm a tag names: a local tag's without its `!`, and else the
+/// whole of it.
+fn armName(tag: core.Span) core.Span {
+    return if (tag.bytes[0] == '!') .{ .bytes = tag.bytes[1..], .lifetime = tag.lifetime } else tag;
+}
+
 /// A scalar as the event its tag, or the type and its spelling, make it.
 fn scalar(d: *const document.Document, node: document.Node, request: core.Request, c: *core.Context) Error!core.Event {
     const span = d.bytes(node);
     const text = span.bytes;
     switch (node.tag) {
-        .none => if (node.style != .plain) return .{ .text = span },
+        .none, .application => if (node.style != .plain) return .{ .text = span },
         // A `<<` that merged is passed over, and its text to an alias of it.
         .non_specific, .str, .merge => return .{ .text = span },
         .null => return if (request.expected == .unit) .unit else .none,

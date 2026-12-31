@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `yaml.Value` has one more kind, `tagged`: an exhaustive `switch` over it names it. A document with a tag the core schema
+  lacks (`!Ref`, `!!binary`) is read as a `yaml.Value`, the tag kept beside its value, where it was
+  `error.UnsupportedValue`; `untagged` is the value alone, and `get`, `field` and `pointer` look through a tag. A type that
+  asks for no tag refuses one as before, and a member that is skipped may have one.
+
 ### Added
 
 - `json.WriteOptions.escape` (`json.Escape`): `.html` writes `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, and `.non_ascii`
@@ -15,6 +22,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another (`diff`).
 - `json.path`: JSONPath queries (RFC 9535) over a `json.Value`, each value selected with its Normalized Path and its JSON
   Pointer. `match` and `search` take the caller's regular expression engine (`json.path.Matcher`).
+- A YAML tag names a union's arm: `!wait 3` is read as `wait: 3` is, for any union told by its arm's name, and
+  `yaml.WriteOptions.unions = .tag` writes arms so. A local tag is the name after its `!`, any other the whole of it.
+- `yaml.Edit` edits a document with tags the core schema lacks.
+- `tagText` of the accesses a `strandDeserialize` and a `strandSerialize` are handed: a tag that is text, in YAML.
 
 ## [0.20.0] - 2026-12-31
 

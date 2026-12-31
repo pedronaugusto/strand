@@ -812,9 +812,10 @@ schema says: null, a boolean, an integer, a float, else a string. YAML 1.1's `ye
 `on` and `off` are a boolean where the field is a `bool`, and strings anywhere else; `0b1`
 is a string. `.merge_keys = true` has a mapping's `<<` give it the members of the mapping
 it names that it has not itself (`<<: *defaults`), each counted against the limits as if
-written out; without it `<<` is a key. A tag the core schema lacks (`!foo`, `!!binary`) is
-refused rather than read with its meaning dropped, and so is a key given twice in a
-mapping. `yaml.Value` holds any document, mapping keys of any kind included, and a number
+written out; without it `<<` is a key. A key given twice in a mapping is refused. A tag
+the core schema lacks names the arm of a union (`!wait 3` is read as `wait: 3` is, and
+`WriteOptions.unions = .tag` writes it so), and `yaml.Value` keeps it (`tagged`); any other
+type refuses it rather than read the value with its meaning dropped. `yaml.Value` holds any document, mapping keys of any kind included, and a number
 past 128 bits or a binary64's range as it is spelled. The writer quotes a string only
 where it would read back as something else, and writes one of several lines as a block of
 them (`|`) where a block can hold it; `.block_text = false` keeps it on one line.
@@ -1199,7 +1200,7 @@ and nonzero checks included.
 - It sends no JSON-RPC message, frames none, and does not match an answer to its request.
 - It does not read pretty records backwards or decompress a stream.
 - It does not watch the filesystem or flush on a timer.
-- It reads no application type from a YAML tag.
+- It gives a YAML tag no meaning of its own: `!!binary` is a tag and its text.
 - It fetches no external XML entity or DTD, applies no `ATTLIST` default, and does not validate against a DTD or a schema.
 - It reads no process environment: a .env file is expanded by the map of names it is handed.
 - It validates nothing against a JSON Schema: `strand_schema` does.

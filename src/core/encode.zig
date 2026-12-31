@@ -471,6 +471,16 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
             if (self.used) return error.CustomRejected;
             try self.out.tag(number, self.context);
         }
+        /// A tag that is text, on the value written next, as `tag` is one that
+        /// is a number (`Backend.tagText`).
+        pub fn tagText(self: *Self, text: []const u8) Error!void {
+            if (comptime !@hasDecl(Backend, "tagText")) @compileError("this format has no tags of text");
+            if (self.used) return error.CustomRejected;
+            try self.context.span(text.len, false);
+            try self.context.chargeWork(text.len);
+            if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
+            try self.out.tagText(text, self.context);
+        }
         /// A format's simple value (`Backend.simple`).
         pub fn simple(self: *Self, value: u8) Error!void {
             if (comptime !@hasDecl(Backend, "simple")) @compileError("this format has no simple values");

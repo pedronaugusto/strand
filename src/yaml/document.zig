@@ -6,10 +6,11 @@
 //! not. The nodes and the decoded bytes are working storage the operation is
 //! charged for and gives back when the parse ends.
 //!
-//! What the core schema does not have is refused here: a tag other than its
-//! own (`!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq`, `!!map`, and
-//! `!` on any node), a scalar its tag does not fit, a key given twice in one
-//! mapping, an alias to an anchor never set or set on a node still open.
+//! A tag the core schema has not (its own are `!!str`, `!!int`, `!!float`,
+//! `!!bool`, `!!null`, `!!seq` and `!!map`, and `!` on any node) is kept beside
+//! its node, for whoever reads the node to take or refuse. Refused here are a
+//! scalar its tag does not fit, a key given twice in one mapping, and an alias
+//! to an anchor never set or set on a node still open.
 const std = @import("std");
 const core = @import("../core.zig");
 const key_index = @import("../core/key_index.zig");
@@ -37,6 +38,9 @@ pub const Tag = enum(u4) {
     null,
     seq,
     map,
+    /// One the core schema has not, `Document.tagOf` the text of it: the node
+    /// is what it would be with none.
+    application,
     /// A mapping's `<<`, once what it names is merged: it and its value are
     /// no member, and a walk passes over them.
     merge,
@@ -70,6 +74,21 @@ pub const Node = struct {
     }
 };
 pub const Span32 = struct { start: u32 = 0, len: u32 = 0 };
+/// The tag of a node whose `tag` is `.application`, resolved.
+pub const Application = struct {
+    node: u32,
+    tag: parser.Ref,
+
+    /// That of node `index`, which has one. `all` is in the order of their nodes.
+    fn of(all: []const Application, index: u32) parser.Ref {
+        const at = std.sort.lowerBound(Application, all, index, struct {
+            fn order(sought: u32, entry: Application) std.math.Order {
+                return std.math.order(sought, entry.node);
+            }
+        }.order);
+        return all[at].tag;
+    }
+};
 
 /// A stream read: node 0 is the sequence of its documents, each document
 /// one node after it.
@@ -77,10 +96,18 @@ pub const Document = struct {
     input: []const u8,
     nodes: std.ArrayList(Node),
     decoded: std.ArrayList(u8),
+    applications: std.ArrayList(Application),
 
     pub fn bytes(self: *const Document, node: Node) core.Span {
-        const source = if (node.decoded) self.decoded.items else self.input;
-        return .{ .bytes = source[node.data.start..][0..node.data.len], .lifetime = if (node.decoded) .transient else .borrowed };
+        return self.span(.{ .start = node.data.start, .len = node.data.len, .decoded = node.decoded });
+    }
+    /// The tag of node `index`, one the core schema has not: `!name`, or a URI.
+    pub fn tagOf(self: *const Document, index: u32) core.Span {
+        return self.span(Application.of(self.applications.items, index));
+    }
+    fn span(self: *const Document, ref: parser.Ref) core.Span {
+        const source = if (ref.decoded) self.decoded.items else self.input;
+        return .{ .bytes = source[ref.start..][0..ref.len], .lifetime = if (ref.decoded) .transient else .borrowed };
     }
     /// How many documents the stream has.
     pub fn documents(self: *const Document) u32 {
@@ -95,15 +122,18 @@ pub const Document = struct {
     pub fn deinit(self: *Document, allocator: std.mem.Allocator) void {
         self.nodes.deinit(allocator);
         self.decoded.deinit(allocator);
+        self.applications.deinit(allocator);
     }
 };
 
 /// A scalar key in a mapping, as what it is: two keys are the same when
 /// they are the same value (`a` and `"a"`, `1` and `0x1`, `~` and `null`),
 /// as `yaml.Value` compares them, and two values spelled alike may differ (`1`
-/// and `"1"`).
+/// and `"1"`, `!a x` and `x`).
 const Key = struct {
     kind: schema.Kind,
+    /// A tag the core schema has not.
+    tag: ?[]const u8 = null,
     /// An integer's value, a float's bits (zero and NaN made one), a boolean.
     bits: u128 = 0,
     /// A string's bytes, or a number's spelling where no `bits` hold it.
@@ -113,18 +143,21 @@ const Key = struct {
         var h: std.hash.Wyhash = .init(0);
         h.update(&.{@backingInt(key.kind)});
         h.update(std.mem.asBytes(&key.bits));
+        if (key.tag) |tag| h.update(tag);
         if (key.text) |text| h.update(text);
         return h.final();
     }
     fn eql(a: Key, b: Key) bool {
         if (a.kind != b.kind or a.bits != b.bits or (a.text == null) != (b.text == null)) return false;
+        if ((a.tag == null) != (b.tag == null) or (a.tag != null and !std.mem.eql(u8, a.tag.?, b.tag.?))) return false;
         return a.text == null or std.mem.eql(u8, a.text.?, b.text.?);
     }
 };
-/// What a scalar key is, as a value: `text` is what `node` spells.
-fn keyOf(node: Node, text: []const u8) Key {
+/// What a scalar key is, as a value: `text` is what `node` spells, and `tag`
+/// its tag where that is an application's.
+fn keyOf(node: Node, text: []const u8, tag: ?[]const u8) Key {
     const kind: schema.Kind = switch (node.tag) {
-        .none => if (node.style == .plain) schema.resolve(text) else .string,
+        .none, .application => if (node.style == .plain) schema.resolve(text) else .string,
         // A `<<` that merged is its text to an alias of it.
         .non_specific, .str, .seq, .map, .merge => .string,
         .int => .integer,
@@ -132,7 +165,7 @@ fn keyOf(node: Node, text: []const u8) Key {
         .bool => .boolean,
         .null => .null,
     };
-    var key: Key = .{ .kind = kind };
+    var key: Key = .{ .kind = kind, .tag = tag };
     switch (kind) {
         .null => {},
         .boolean => key.bits = @intFromBool(schema.boolean(text).?),
@@ -185,6 +218,7 @@ fn BuilderOf(comptime recording: bool) type {
         allocator: std.mem.Allocator,
         p: *parser.Parser,
         nodes: std.ArrayList(Node) = .empty,
+        applications: std.ArrayList(Application) = .empty,
         open: std.ArrayList(Open) = .empty,
         /// Each anchor's node, the last it is on.
         anchors: key_index.Names(u32) = .{},
@@ -224,6 +258,7 @@ fn BuilderOf(comptime recording: bool) type {
             self.open.append(self.allocator, .{ .node = position, .members = 0, .expanded = expanded, .keys = keys }) catch |err| return self.oom(err);
         }
 
+        /// The tag of the node `event` begins, which is the next one added.
         fn tagOf(self: *Builder, event: parser.Event) Error!Tag {
             if (!event.tagged) return .none;
             const tag = self.p.text(event.tag);
@@ -235,8 +270,15 @@ fn BuilderOf(comptime recording: bool) type {
                     if (std.mem.eql(u8, name, known)) return @field(Tag, known);
                 }
             }
-            // No executable or application type: a tag the core schema lacks.
-            return self.fail(event.start.index, error.UnsupportedValue);
+            if (!std.unicode.utf8ValidateSlice(tag)) return self.fail(event.start.index, error.InvalidUtf8);
+            const node = std.math.cast(u32, self.nodes.items.len) orelse return error.ItemLimit;
+            self.applications.append(self.allocator, .{ .node = node, .tag = event.tag }) catch |err| return self.oom(err);
+            return .application;
+        }
+        /// The tag of node `index` where it is an application's.
+        fn applicationOf(self: *const Builder, index: u32) ?[]const u8 {
+            if (self.nodes.items[index].tag != .application) return null;
+            return self.p.text(Application.of(self.applications.items, index));
         }
 
         /// Appends `node` as the next member of the collection open, if any: a
@@ -288,8 +330,9 @@ fn BuilderOf(comptime recording: bool) type {
             const node = self.nodes.items[key_node];
             if (node.kind != .scalar) return false;
             const text = self.textOf(node);
-            try self.c.chargeWork(text.len + 1);
-            const key = keyOf(node, text);
+            const tag = self.applicationOf(key_node);
+            try self.c.chargeWork(text.len + 1 + if (tag) |t| t.len else 0);
+            const key = keyOf(node, text, tag);
             const entry: HeldKey = .{ .link = .{ .hash = key.hash() }, .node = key_node };
             const i: u32 = @intCast(self.keys.items.len); // safe: fewer than the nodes, whose positions are below `none`
             if (i == first) {
@@ -317,6 +360,8 @@ fn BuilderOf(comptime recording: bool) type {
         fn merge(self: *Builder, key: u32) Error!void {
             const source = self.resolvedIndex(key + 1);
             const node = self.nodes.items[source];
+            // What a tag of an application's stands on may be no mapping to it.
+            if (node.tag == .application) return self.fail(self.nodes.items[key + 1].at, error.UnexpectedType);
             switch (node.kind) {
                 .mapping => try self.mergeFrom(source),
                 .sequence => {
@@ -324,7 +369,7 @@ fn BuilderOf(comptime recording: bool) type {
                     while (at < node.end) : (at = self.nodes.items[at].end) {
                         try self.c.chargeWork(1);
                         const item = self.resolvedIndex(at);
-                        if (self.nodes.items[item].kind != .mapping) return self.fail(self.nodes.items[at].at, error.UnexpectedType);
+                        if (self.nodes.items[item].kind != .mapping or self.nodes.items[item].tag == .application) return self.fail(self.nodes.items[at].at, error.UnexpectedType);
                         try self.mergeFrom(item);
                     }
                 },
@@ -359,10 +404,12 @@ fn BuilderOf(comptime recording: bool) type {
                 return sought.builder.keys.items[i].link;
             }
             pub fn same(sought: Sought, i: u32) error{WorkLimit}!bool {
-                const node = sought.builder.nodes.items[sought.builder.keys.items[i].node];
+                const index = sought.builder.keys.items[i].node;
+                const node = sought.builder.nodes.items[index];
                 const text = sought.builder.textOf(node);
-                try sought.builder.c.chargeWork(text.len + 1);
-                return sought.key.eql(keyOf(node, text));
+                const tag = sought.builder.applicationOf(index);
+                try sought.builder.c.chargeWork(text.len + 1 + if (tag) |t| t.len else 0);
+                return sought.key.eql(keyOf(node, text, tag));
             }
         };
         fn resolvedIndex(self: *const Builder, position: u32) u32 {
@@ -399,7 +446,7 @@ fn BuilderOf(comptime recording: bool) type {
                         const kind: Kind = if (event.kind == .sequence_start) .sequence else .mapping;
                         const tag = try self.tagOf(event);
                         switch (tag) {
-                            .none, .non_specific => {},
+                            .none, .non_specific, .application => {},
                             .seq => if (kind != .sequence) return self.fail(at, error.UnexpectedType),
                             .map => if (kind != .mapping) return self.fail(at, error.UnexpectedType),
                             else => return self.fail(at, error.UnexpectedType),
@@ -466,7 +513,7 @@ fn BuilderOf(comptime recording: bool) type {
             const text = self.p.text(event.value);
             const at = event.start.index;
             const fits = switch (node.tag) {
-                .none, .non_specific, .str => true,
+                .none, .non_specific, .str, .application => true,
                 .null => schema.isNull(text),
                 .bool => schema.boolean(text) != null,
                 .int => schema.number(text) == .integer,
@@ -517,10 +564,11 @@ fn readWith(comptime recording: bool, c: *core.Context, allocator: std.mem.Alloc
     builder.run() catch |err| {
         failed_at.* = builder.failed_at;
         builder.nodes.deinit(allocator);
+        builder.applications.deinit(allocator);
         decoded.deinit(allocator);
         return err;
     };
-    return .{ .input = input, .nodes = builder.nodes, .decoded = decoded };
+    return .{ .input = input, .nodes = builder.nodes, .decoded = decoded, .applications = builder.applications };
 }
 
 test "a node is 20 bytes" {

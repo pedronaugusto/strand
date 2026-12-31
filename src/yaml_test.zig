@@ -1,7 +1,8 @@
 //! YAML: streams read as types and as values, plain scalars resolved by the
 //! type that reads them and otherwise by the core schema (and no YAML 1.1
 //! forms), anchors and aliases and their expansion held to the limits, tags
-//! outside the core schema refused, keys given twice refused, documents of a
+//! outside the core schema kept by a value and a union's arm and refused by
+//! any other type, keys given twice refused, documents of a
 //! stream, a union tagged inside its mapping (read twice, through an alias
 //! too), documents written as they are spelled and read back, failures placed
 //! in the text, limits at their edges, allocation failures, and properties
@@ -161,10 +162,189 @@ test "a number past 128 bits or a binary64 is a value as it is spelled, written 
     try std.testing.expectError(error.NumberOutOfRange, yaml.parse(f64, gpa, "1e999", .{}));
 }
 
-test "a tag the core schema lacks is refused: no application type is read from one" {
-    for ([_][]const u8{ "!foo bar", "!!binary aGk=", "--- !!set\n? a", "%TAG !e! tag:example.com,2000:\n--- !e!x 1", "!<tag:yaml.org,2002:python/object> {}", "a: !Ref b" }) |input| {
-        try std.testing.expectError(error.UnsupportedValue, yaml.parse(Value, gpa, input, .{}));
+fn expectTagged(tag: []const u8, input: []const u8, back: []const u8) !void {
+    var parsed = try yaml.parse(Value, gpa, input, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings(tag, parsed.value.tagged.tag);
+    const out = try written(parsed.value);
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings(back, out);
+    var again = try yaml.parse(Value, gpa, out, .{});
+    defer again.deinit();
+    try std.testing.expect(again.value.eql(parsed.value));
+}
+
+test "a tag the core schema lacks is kept with its value, and written as it was" {
+    try expectTagged("!foo", "!foo bar", "!foo bar\n");
+    try expectTagged("tag:yaml.org,2002:binary", "!!binary aGk=", "!!binary aGk=\n");
+    try expectTagged("tag:yaml.org,2002:set", "--- !!set\n? a", "!!set\na: null\n");
+    try expectTagged("tag:example.com,2000:x", "%TAG !e! tag:example.com,2000:\n--- !e!x 1", "!<tag:example.com,2000:x> 1\n");
+    try expectTagged("tag:yaml.org,2002:python/object", "!<tag:yaml.org,2002:python/object> {}", "!!python/object {}\n");
+    try expectTagged("!a,b!%é", "!a%2Cb%21%25%C3%A9 |\n  x\n  y\n", "!a%2Cb%21%25%C3%A9 |\n  x\n  y\n");
+    // A tag alone is on nothing.
+    try expectTagged("!foo", "!foo", "!foo null\n");
+    // On each kind of member, a key among them, in block style and in flow.
+    const text =
+        \\a: !Ref b
+        \\!k c: !Sub
+        \\  - !x 1
+        \\  - !y
+        \\    n: 2
+        \\  - !z
+        \\    - 3
+        \\  - !w []
+        \\? !q {r: !s "4"}
+        \\: !t |-
+        \\  l
+        \\  m
+        \\
+    ;
+    var parsed = try yaml.parse(Value, gpa, text, .{});
+    defer parsed.deinit();
+    const out = try written(parsed.value);
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings(text, out);
+    var flow: std.Io.Writer.Allocating = .init(gpa);
+    defer flow.deinit();
+    try yaml.write(&flow.writer, parsed.value, .{ .flow = true });
+    try std.testing.expectEqualStrings(
+        \\{a: !Ref b, !k c: !Sub [!x 1, !y {n: 2}, !z [3], !w []], !q {r: !s "4"}: !t "l\nm"}
+    , flow.written());
+    // `field`, `get` and `pointer` look through a tag; `eql` does not.
+    try std.testing.expectEqualStrings("b", parsed.value.field("a").?.untagged().string);
+    const key: Value = .{ .tagged = .{ .tag = "!k", .value = &.{ .string = "c" } } };
+    try std.testing.expectEqual(4, parsed.value.get(key).?.untagged().sequence.len);
+    try std.testing.expectEqual(null, parsed.value.field("c"));
+    var small = try yaml.parse(Value, gpa, "a: !x {b: !y [1, !z 2]}", .{});
+    defer small.deinit();
+    try std.testing.expectEqualStrings("!z", (try small.value.pointer("/a/b/1")).?.tagged.tag);
+}
+
+test "a tag is a key's own, and one that names no value or a second one is refused" {
+    // The same key under two tags is two keys; under one it is given twice.
+    var keys = try yaml.parse(Value, gpa, "!a x: 1\nx: 2\n!b x: 3\n!a 1: 4\n!a \"1\": 5\n", .{});
+    defer keys.deinit();
+    try std.testing.expectEqual(5, keys.value.mapping.len);
+    const out = try written(keys.value);
+    defer gpa.free(out);
+    try std.testing.expectError(error.DuplicateField, yaml.parse(Value, gpa, "!a x: 1\n!a \"x\": 2\n", .{}));
+    const x: Value = .{ .string = "x" };
+    const one: Value = .{ .tagged = .{ .tag = "!a", .value = &x } };
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    try std.testing.expectError(error.DuplicateField, yaml.write(&sink.writer, Value{ .mapping = &.{ .{ .key = one, .value = x }, .{ .key = one, .value = x } } }, .{}));
+    // `!ab c` and `!a bc` share their bytes and are two keys.
+    const near: Value = .{ .mapping = &.{ .{ .key = .{ .tagged = .{ .tag = "!ab", .value = &.{ .string = "c" } } }, .value = x }, .{ .key = .{ .tagged = .{ .tag = "!a", .value = &.{ .string = "bc" } } }, .value = x } } };
+    try yaml.write(&sink.writer, near, .{});
+
+    for ([_][]const u8{ "", "!", "tag:yaml.org,2002:int", "!\xff" }) |bad| {
+        const want: anyerror = if (bad.len == 2) error.InvalidUtf8 else error.UnsupportedValue;
+        try std.testing.expectError(want, yaml.write(&sink.writer, Value{ .tagged = .{ .tag = bad, .value = &x } }, .{}));
     }
+    try std.testing.expectError(error.UnsupportedValue, yaml.write(&sink.writer, Value{ .tagged = .{ .tag = "!b", .value = &one } }, .{}));
+    try std.testing.expectError(error.InvalidUtf8, yaml.parse(Value, gpa, "!a%FF x", .{}));
+    // A mapping under one is none to a merge.
+    try std.testing.expectError(error.UnexpectedType, yaml.parse(Value, gpa, "<<: !m {a: 1}", .{ .merge_keys = true }));
+    try std.testing.expectError(error.UnexpectedType, yaml.parse(Value, gpa, "<<: [!m {a: 1}]", .{ .merge_keys = true }));
+}
+
+test "a type that asks for no tag refuses one, and skips a member it does not know" {
+    const Doc = struct { a: u8 = 0, b: []const u8 = "", c: []const u8 = "", d: ?struct { e: u8 } = null };
+    for ([_][]const u8{ "a: !n 1", "b: !Ref x", "d: !r {e: 1}", "d: !r", "!r {a: 1}", "!k a: 1" }) |input| {
+        var diagnostics: core.Diagnostics = .{};
+        try std.testing.expectError(error.UnsupportedValue, yaml.parse(Doc, gpa, input, .{ .diagnostics = &diagnostics }));
+        try std.testing.expectEqual(std.mem.findScalar(u8, input, '!').?, diagnostics.offset);
+    }
+    var parsed = try yaml.parse(Doc, gpa, "a: 1\nz: !r {y: [!q 1, !p {}]}\nc: x\n", .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("x", parsed.value.c);
+}
+
+test "a tag names a union's arm, on every kind of value, and is written so where asked" {
+    const Told = union(enum) {
+        wait: u32,
+        run: struct { cmd: []const u8, then: ?*const Step = null },
+        all: []const Step,
+        stop,
+        any: Value,
+        colour: enum { red, blue },
+        const Step = @This();
+        pub const strand = .{ .variants = .{ .wait = .{ .aliases = &.{"tag:example.com,2000:wait"} } } };
+    };
+    const text =
+        \\- !wait 3
+        \\- !run
+        \\  cmd: make
+        \\  then: !stop null
+        \\- !all
+        \\  - !wait 4
+        \\  - !all []
+        \\- !stop null
+        \\- !any
+        \\  x: !y 1
+        \\- !colour red
+        \\
+    ;
+    var parsed = try yaml.parse([]const Told, gpa, text, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(3, parsed.value[0].wait);
+    try std.testing.expectEqual(.stop, std.meta.activeTag(parsed.value[1].run.then.?.*));
+    try std.testing.expectEqual(4, parsed.value[2].all[0].wait);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try yaml.write(&out.writer, parsed.value, .{ .unions = .tag });
+    try std.testing.expectEqualStrings(text, out.written());
+    out.clearRetainingCapacity();
+    try yaml.write(&out.writer, parsed.value, .{ .unions = .tag, .flow = true });
+    try std.testing.expectEqualStrings("[!wait 3, !run {cmd: make, then: !stop null}, !all [!wait 4, !all []], !stop null, !any {x: !y 1}, !colour red]", out.written());
+
+    // An arm by its alias, through an anchor, and beside one told by a key.
+    var mixed = try yaml.parse([]const Told, gpa, "[&w !<tag:example.com,2000:wait> 5, *w, {wait: 6}, !stop , !any &v {a: 1}]", .{});
+    defer mixed.deinit();
+    try std.testing.expectEqual(5, mixed.value[1].wait);
+    try std.testing.expectEqual(6, mixed.value[2].wait);
+    try std.testing.expectEqual(1, mixed.value[4].any.field("a").?.integer);
+    try std.testing.expectError(error.UnknownVariant, yaml.parse(Told, gpa, "!go 1", .{}));
+    try std.testing.expectError(error.UnexpectedType, yaml.parse(Told, gpa, "!wait [1]", .{}));
+
+    // At the root; an arm that holds a union is a mapping under the tag; and
+    // one that holds a tagged value has no place for it.
+    const Outer = union(enum) { step: Told, note: Value };
+    const outer: Outer = .{ .step = .{ .run = .{ .cmd = "x" } } };
+    out.clearRetainingCapacity();
+    try yaml.write(&out.writer, outer, .{ .unions = .tag, .nulls = .omit });
+    try std.testing.expectEqualStrings("!step\nrun:\n  cmd: x\n", out.written());
+    var back = try yaml.parse(Outer, gpa, out.written(), .{});
+    defer back.deinit();
+    try std.testing.expectEqualStrings("x", back.value.step.run.cmd);
+    try std.testing.expectError(error.UnsupportedValue, yaml.write(&out.writer, Outer{ .note = .{ .tagged = .{ .tag = "!a", .value = &.null } } }, .{ .unions = .tag }));
+}
+
+test "a union read twice finds its arm's tag again, and one told by a member has none" {
+    const Inner = union(enum) { wait: u32, stop };
+    const Loose = union(enum) {
+        inner: Inner,
+        list: []const Inner,
+        value: Value,
+        pub const strand = .{ .untagged = true };
+    };
+    var parsed = try yaml.parse([]const Loose, gpa, "- !wait 3\n- [!stop , !wait 4]\n- !other 5\n- &a !wait 6\n- *a\n", .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(3, parsed.value[0].inner.wait);
+    try std.testing.expectEqual(4, parsed.value[1].list[1].wait);
+    try std.testing.expectEqualStrings("!other", parsed.value[2].value.tagged.tag);
+    try std.testing.expectEqual(6, parsed.value[4].inner.wait);
+    const Kind = union(enum) {
+        run: struct { step: Inner, note: Value },
+        pub const strand = .{ .tag = "kind" };
+    };
+    var kinds = try yaml.parse(Kind, gpa, "{step: !wait 7, note: !n 1, kind: run}", .{});
+    defer kinds.deinit();
+    try std.testing.expectEqual(7, kinds.value.run.step.wait);
+    try std.testing.expectEqualStrings("!n", kinds.value.run.note.tagged.tag);
+    try std.testing.expectError(error.UnsupportedValue, yaml.parse(Kind, gpa, "!run {step: !wait 7, note: 1}", .{}));
+}
+
+test "the core schema's tags are its own in any spelling of them" {
     // The core schema's own tags, in any spelling of them.
     var parsed = try yaml.parse(Value, gpa, "%TAG !y! tag:yaml.org,2002:\n--- !y!seq [!<tag:yaml.org,2002:int> 1, ! a]", .{});
     defer parsed.deinit();
@@ -551,6 +731,12 @@ test "a value takes the same memory wherever the allocator's blocks lie, parsed 
 fn item(case: *shakedown.Case, depth: u8) error{OutOfMemory}!Value {
     const s = case.source;
     const a = case.gpa;
+    if (gen.intRange(s, u8, 0, 9) == 0) {
+        const inner = try a.create(Value);
+        inner.* = (try item(case, depth)).untagged();
+        const tag = try a.print("{s}{s}", .{ gen.oneOf(s, []const u8, &.{ "!t", "!", "tag:yaml.org,2002:x", "u:" }), try gen.string(s, a, .{ .max_len = 6 }) });
+        if (tag.len > 1) return .{ .tagged = .{ .tag = tag, .value = inner } };
+    }
     const kinds: u8 = if (depth == 0) 7 else 9;
     return switch (gen.intRange(s, u8, 0, kinds)) {
         0 => .{ .integer = if (gen.boolean(s)) gen.int(s, i64) else gen.int(s, u64) },
@@ -621,6 +807,7 @@ const examples = [_][]const u8{
     "s: |+\n  line\n\n  end\nl: >-\n  folded\n  text\n",
     "--- !!str x\n...\n%YAML 1.2\n--- [true, ~, .inf]\n",
     "{\"json\": [1, 2.5e3, null], plain: 'quo''te'}\n",
+    "- !a {b: !c 1}\n- &x !d\n  !e f: |\n    g\n- *x\n- !!set [!<u:h> , !i%20 j]\n",
 };
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [160]u8 = undefined;

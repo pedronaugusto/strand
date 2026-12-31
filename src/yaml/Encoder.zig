@@ -7,7 +7,9 @@
 //! that is not printable escaped. A float is the
 //! shortest spelling that reads back as the same binary64, `.inf`, `-.inf` or
 //! `.nan`. A key that is a collection is written in flow style after `? `, as
-//! is a key too long for an implicit one. No tags, anchors or comments.
+//! is a key too long for an implicit one. A tag goes before the value it is on,
+//! and a block collection under one starts on the next line. No anchors or
+//! comments.
 const std = @import("std");
 const limit = @import("../core/limit.zig");
 const core = @import("../core.zig");
@@ -40,6 +42,9 @@ const Frame = struct {
     key_next: bool = true,
     /// The key being written is explicit (`? `): its `:` goes on a line of its own.
     explicit: bool = false,
+    /// The member being written is a union's arm under a tag of its name,
+    /// which the arm's `end` ends.
+    arm: bool = false,
 };
 /// A key longer than this is written after `? `: an implicit key is held to
 /// 1024 characters.
@@ -56,6 +61,12 @@ keys: Keys,
 quoting: []const u8,
 /// The root value is written.
 done: bool,
+/// The tag of the value written next, if it has one.
+tag: ?Tag,
+/// A union's arm is told by a tag, `!name`, and not as a mapping's one key.
+arm_tags: bool,
+/// The root is a union's arm under a tag.
+root_arm: bool,
 /// Every collection is in flow style, the root's too.
 flow: bool,
 /// A string of several lines is a block of them where it can be.
@@ -72,6 +83,9 @@ pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, 
     self.keys.init();
     self.quoting = "";
     self.done = false;
+    self.tag = null;
+    self.arm_tags = false;
+    self.root_arm = false;
     self.flow = flow;
     self.block_text = true;
     self.line_open = false;
@@ -89,12 +103,70 @@ const Key = struct {
     bits: u128 = 0,
     text: []const u8 = "",
 };
-const Keys = @import("../core/keys.zig").Keys(struct { kind: schema.Kind, bits: u128 });
+/// `tag` is how much of the key's bytes is its tag's, which come first, and
+/// whether that is a local one.
+const Keys = @import("../core/keys.zig").Keys(struct { kind: schema.Kind, bits: u128, tag: ?struct { len: usize, local: bool } });
 /// Checks a scalar about to be written: a map's key given twice is refused.
 fn checkKey(self: *Self, key_: Key, c: *core.Context) Error!void {
     const frame = self.top() orelse return;
     if (!frame.map or !frame.key_next) return;
-    try self.keys.add(c, self.allocator, frame.key_start, .{ .kind = key_.kind, .bits = key_.bits }, key_.text);
+    const tag = self.tag orelse return self.keys.add(c, self.allocator, frame.key_start, .{ .kind = key_.kind, .bits = key_.bits, .tag = null }, key_.text);
+    try self.keys.keep(self.allocator, .{ .kind = key_.kind, .bits = key_.bits, .tag = .{ .len = tag.name.len, .local = tag.local } }, tag.name);
+    errdefer self.keys.reset(self.keys.mark() - 1);
+    try self.keys.extend(self.allocator, key_.text);
+    try self.keys.checkLast(c, frame.key_start);
+}
+
+/// A tag the core schema has not.
+const Tag = struct {
+    /// `!name`; else `name` is a URI.
+    local: bool,
+    name: []const u8,
+
+    const yaml_org = "tag:yaml.org,2002:";
+    /// `!` and the name, `!!` and what follows YAML's own prefix, or `!<` and the URI.
+    fn opening(tag: Tag) struct { []const u8, []const u8 } {
+        if (tag.local) return .{ "!", tag.name };
+        if (std.mem.startsWith(u8, tag.name, yaml_org) and tag.name.len > yaml_org.len) return .{ "!!", tag.name[yaml_org.len..] };
+        return .{ "!<", tag.name };
+    }
+    /// Whether a tag has `b` as it is, and not as `%xx`: a flow collection ends a
+    /// tag that is not in brackets at some of them, and a `!` ends a handle.
+    fn itself(b: u8, bracketed: bool) bool {
+        return std.ascii.isAlphanumeric(b) or switch (b) {
+            '-', '#', ';', '/', '?', ':', '@', '&', '=', '+', '$', '_', '.', '~', '*', '\'', '(', ')' => true,
+            ',', '[', ']', '!' => bracketed,
+            else => false,
+        };
+    }
+    /// How many bytes `put` writes: the tag, and the blank after it.
+    fn length(tag: Tag) usize {
+        const open, const name = tag.opening();
+        const bracketed = open[open.len - 1] == '<';
+        var n = open.len + name.len + 1 + @intFromBool(bracketed);
+        for (name) |b| n += if (itself(b, bracketed)) 0 else 2;
+        return n;
+    }
+    /// The tag alone, no blank after it.
+    fn write(tag: Tag, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        const open, const name = tag.opening();
+        const bracketed = open[open.len - 1] == '<';
+        try out.writeAll(open);
+        for (name) |b| if (itself(b, bracketed)) try out.writeByte(b) else try out.print("%{X:0>2}", .{b});
+        if (bracketed) try out.writeByte('>');
+    }
+};
+/// How long the tag of the value written next is, with the blank after it.
+fn tagLength(self: *const Self) usize {
+    return if (self.tag) |tag| tag.length() else 0;
+}
+/// Writes that tag, if there is one, and the blank.
+fn putTag(self: *Self, c: *core.Context) Error!void {
+    const tag = self.tag orelse return;
+    try c.output(tag.length());
+    try tag.write(self.writer);
+    try self.writer.writeByte(' ');
+    self.tag = null;
 }
 
 fn put(self: *Self, out: []const u8, c: *core.Context) Error!void {
@@ -194,10 +266,11 @@ fn scalarValue(self: *Self, spelled: []const u8, c: *core.Context) Error!void {
 }
 /// A scalar of `len` bytes, placed: `spelled`, or `value` double-quoted.
 fn placed(self: *Self, len: usize, spelled: ?[]const u8, c: *core.Context) Error!void {
-    try self.before(len, c);
+    try self.before(len +| self.tagLength(), c);
     const frame = self.top();
     const in_value = if (frame) |f| !f.flow and f.mapping and !f.key_next else false;
     if (in_value) try self.put(" ", c);
+    try self.putTag(c);
     try c.output(len);
     if (spelled) |bytes_| try self.writer.writeAll(bytes_) else try quote(self.writer, self.quoting);
     const ends_line = if (frame) |f| !f.flow and !(f.mapping and f.key_next) else true;
@@ -302,6 +375,7 @@ fn blockScalar(self: *Self, value: []const u8, block: Block, c: *core.Context) E
     try self.before(value.len, c);
     const frame = self.top();
     if (frame) |f| if (f.mapping) try self.put(" ", c);
+    try self.putTag(c);
     const indent = if (frame) |f| f.indent + 2 else 2;
     try self.put("|", c);
     if (block.indicated) try self.put("2", c);
@@ -471,7 +545,24 @@ pub fn key(self: *Self, value: []const u8, c: *core.Context) Error!void {
     if (!frame.mapping or !frame.key_next) return error.UnsupportedValue;
     try self.string(value, c);
 }
+/// The tag of the value written next (`yaml.Value`'s `tagged`): one the core
+/// schema has not, `!name` or a URI, and no more than one to a value.
+pub fn tagText(self: *Self, tag: []const u8, _: *core.Context) Error!void {
+    if (self.tag != null or tag.len == 0) return error.UnsupportedValue;
+    const local = tag[0] == '!';
+    if (local and tag.len == 1) return error.UnsupportedValue;
+    if (std.mem.startsWith(u8, tag, Tag.yaml_org)) for ([_][]const u8{ "str", "int", "float", "bool", "null", "seq", "map" }) |own| {
+        if (std.mem.eql(u8, tag[Tag.yaml_org.len..], own)) return error.UnsupportedValue;
+    };
+    self.tag = .{ .local = local, .name = if (local) tag[1..] else tag };
+}
 pub fn begin(self: *Self, kind: core.Kind, name: []const u8, _: usize, c: *core.Context) Error!void {
+    // An arm in an arm has a tag before it already, and is a mapping under it.
+    if (kind == .variant and self.arm_tags and self.tag == null and name.len != 0) {
+        self.tag = .{ .local = !std.mem.startsWith(u8, name, "tag:"), .name = name };
+        if (self.top()) |frame| frame.arm = true else self.root_arm = true;
+        return;
+    }
     const mapping = switch (kind) {
         .record, .map, .variant => true,
         .sequence, .tuple => false,
@@ -483,11 +574,21 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, _: usize, c: *core.
     const flow = if (parent) |p| p.flow or (p.mapping and p.key_next) else self.flow;
     const map = kind == .map;
     const key_start = self.keys.mark();
+    const under_tag = self.tag != null;
     if (flow) {
+        try self.putTag(c);
         try self.put(if (mapping) "{" else "[", c);
         try self.pushFrame(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = true, .indent = 0, .placement = .root });
     } else {
-        const placement: Placement = if (parent == null) .root else if (parent.?.mapping) .value else .entry;
+        if (self.tag) |tag| {
+            const in_value = parent != null and parent.?.mapping;
+            try c.output(tag.length() - @intFromBool(!in_value));
+            if (in_value) try self.writer.writeByte(' ');
+            try tag.write(self.writer);
+            self.tag = null;
+        }
+        // Under a tag its first member goes on the next line, as a value's does.
+        const placement: Placement = if (under_tag) .value else if (parent == null) .root else if (parent.?.mapping) .value else .entry;
         const indent: usize = if (parent) |p| p.indent + 2 else 0;
         try self.pushFrame(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = false, .indent = indent, .placement = placement });
     }
@@ -495,6 +596,13 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, _: usize, c: *core.
     if (kind == .variant) try self.string(name, c);
 }
 pub fn end(self: *Self, c: *core.Context) Error!void {
+    // An arm's collections have ended by now, so this is its own end, or that
+    // of what it is a member of.
+    const arm = if (self.top()) |frame| &frame.arm else &self.root_arm;
+    if (arm.*) {
+        arm.* = false;
+        return;
+    }
     const frame = self.stack.pop() orelse return error.UnsupportedValue;
     if (frame.mapping and !frame.key_next) return error.UnsupportedValue;
     self.keys.reset(frame.key_start);

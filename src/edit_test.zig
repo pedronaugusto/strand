@@ -641,6 +641,27 @@ test "YAML: a node replaced takes its anchor; an alias left without one is refus
     try std.testing.expectError(error.PathNotFound, e.set("/use/x", true));
 }
 
+test "YAML: a document with an application's tags, and values under them" {
+    const Value = yaml.Value;
+    var e = try yaml.Edit.init(gpa, "db: !Ref main  # the one\n!k size: 1\nsize: 2\nhooks:\n  - !run\n    cmd: a\n  - !stop\n", .{});
+    defer e.deinit();
+    try e.set("/size", @as(u8, 3));
+    try e.set("/hooks/0/cmd", @as([]const u8, "b"));
+    try e.set("/hooks/0/n", @as(u8, 1));
+    try std.testing.expectEqualStrings("db: !Ref main  # the one\n!k size: 1\nsize: 3\nhooks:\n  - !run\n    cmd: b\n    n: 1\n  - !stop\n", e.bytes());
+    // What is replaced goes with its tag, and what is put there may have one.
+    try e.set("/db", @as([]const u8, "x"));
+    try e.set("/hooks/1", Value{ .tagged = .{ .tag = "!wait", .value = &.{ .integer = 4 } } });
+    try std.testing.expectEqualStrings("db: x  # the one\n!k size: 1\nsize: 3\nhooks:\n  - !run\n    cmd: b\n    n: 1\n  - !wait 4\n", e.bytes());
+    const under: Value = .{ .tagged = .{ .tag = "!m", .value = &.{ .mapping = &.{ .{ .key = .{ .string = "p" }, .value = .{ .integer = 1 } }, .{ .key = .{ .string = "q" }, .value = .null } } } } };
+    for ([_][]const u8{ "/db", "/hooks/1", "/hooks/-", "/new" }, [_][]const u8{ "/db", "/hooks/1", "/hooks/2", "/new" }) |to, at| {
+        try e.set(to, under);
+        var parsed = try yaml.parse(Value, gpa, e.bytes(), .{});
+        defer parsed.deinit();
+        try std.testing.expect((try parsed.value.pointer(at)).?.eql(under));
+    }
+}
+
 test "YAML: a pair in a flow sequence is no mapping in braces, whatever its value ends with" {
     var added = try yaml.Edit.init(gpa, "[a: {x: 1}]\n", .{});
     defer added.deinit();

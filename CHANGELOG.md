@@ -11,6 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `json.WriteOptions.escape` (`json.Escape`): `.html` writes `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, and `.non_ascii`
   every character past U+007F, in `json.write`, `json.json5.write`, `json.writeObjectOpen` and `json.Writer`.
 - `json.WriteOptions.sort_names`: every object's members in the order of their names' bytes.
+- `json.patch`: JSON Patch (`Operation`, `apply`), JSON Merge Patch (`merge`), and the JSON Patch from one `json.Value` to
+  another (`diff`).
 
 ## [0.20.0] - 2026-12-31
 

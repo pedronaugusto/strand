@@ -55,6 +55,7 @@ test {
         _ = @import("json_shape_test.zig");
         _ = @import("json_options_test.zig");
         _ = @import("json_write_test.zig");
+        _ = @import("json_patch_test.zig");
         _ = @import("testing/json_tape_test.zig");
     }
     // JSON Lines: its readers, writers, tails and followers, and the fuzzed properties.

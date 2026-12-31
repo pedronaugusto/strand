@@ -66,6 +66,9 @@ pub const json5 = struct {
 };
 /// The JSON Canonicalization Scheme (RFC 8785).
 pub const jcs = @import("json/canonical.zig");
+/// JSON Patch (RFC 6902), JSON Merge Patch (RFC 7396), and the patch from one
+/// document to another.
+pub const patch = @import("json/patch.zig");
 /// JSON Schema (2020-12) for the JSON a type is read and written as.
 pub const schema = @import("json/schema.zig");
 pub const Whitespace = api.Whitespace;

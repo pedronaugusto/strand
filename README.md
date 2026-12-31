@@ -143,6 +143,13 @@ character that is not ASCII. What is read back is the same. `.sort_names` puts e
 members in the order of their names' bytes, a record's fields among them, and holds the document
 in `gpa` to do it.
 
+`json.patch` holds the two ways to send a change as JSON. A JSON Patch (RFC 6902) is
+`[]const json.patch.Operation`, read and written as any value is; `patch.apply` makes all of its
+operations to a `json.Value` or none, and `Options.diagnostics` says which one was refused.
+`patch.merge` lays a JSON Merge Patch (RFC 7396) over a value, and `patch.diff` is the JSON Patch
+from one value to another. Results are on the caller's arena and share what did not change;
+`Options.limits` bounds what a patch that copies its own document can grow to.
+
 A field of bytes that an operating system gives, a file name or a path, is usually
 text and need not be: `.as = .text_or_bytes` writes it as a string when it is UTF-8 and
 otherwise as the array of its byte values, as `std.json` does, and reads either back
@@ -1214,7 +1221,7 @@ and nonzero checks included.
 Development runs through bay.
 
 `bay test` runs the unit suite, scratch tests and examples in Debug by default.
-The suite covers each format's own standard suite (JSONTestSuite, json5-tests, python-dotenv's parser cases, RFC 8785's and the
+The suite covers each format's own standard suite (JSONTestSuite, json5-tests, json-patch-tests, python-dotenv's parser cases, RFC 8785's and the
 cyberphone vectors, RFC 8949's Appendix A, msgpack-test-suite, toml-test, yaml-test-suite and the W3C XML
 Conformance Test Suite, which the build fetches from the W3C), round trips
 through every reader and writer, framing, checked copies, rotation, cancellation and

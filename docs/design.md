@@ -308,6 +308,16 @@ writing anything, through a backend of the core that only looks at integers. The
 Appendix B samples and the cyberphone corpus are the evidence; a property checks that a
 double's spelling reads back as itself and that canonical form is a fixed point.
 
+`json.patch` works on `json.Value`s, which nothing writes to: a patch goes into a value by making
+each container on the way one of its own, once, so a patch of many operations on one list costs
+the list once, and one that is refused leaves nothing. A `copy` shares what it copies. That keeps
+a document that doubles at every step small in memory and not in what it says, so what is put in,
+compared and copied is counted as often as it is, against `limits.items`. Objects are compared by
+an index of their names, not each against each. `diff` sets aside what two arrays share at both
+ends and compares the rest by place; it looks for no longest common part, whose cost is the
+product of the two. The evidence is the json-patch organisation's suite, every case of it, and a
+property: the patch from one document to another makes the other.
+
 ## JSON's tape
 
 `parse`, `parseOwned` and `parseLeaky` of JSON, JSONC and JSON5 read in two

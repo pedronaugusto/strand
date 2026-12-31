@@ -101,7 +101,7 @@ pub fn adopt(comptime T: type, gpa: std.mem.Allocator, arena: *std.heap.ArenaAll
 /// resources are excluded even when their serialization has an explicit codec.
 pub fn clone(gpa: std.mem.Allocator, value: anytype, limits: context.Limits) context.DecodeError!Parsed(@TypeOf(value)) {
     const T = @TypeOf(value);
-    comptime cloneCheck(T, &.{});
+    comptime cloneCheck(T);
     comptime descriptor.check(T, descriptor.schema_capabilities, true, .owned);
     var backing: context.Backing = .{ .gpa = gpa, .limit = limits.allocation_bytes.raw() };
     var arena: context.Arena = .init(backing.allocator());
@@ -125,7 +125,7 @@ pub fn clone(gpa: std.mem.Allocator, value: anytype, limits: context.Limits) con
 /// input is, and nothing in the result points into it. What makes the copy is
 /// `clone`, which takes no resource.
 pub fn Over(comptime T: type) type {
-    comptime cloneCheck(T, &.{});
+    comptime cloneCheck(T);
     return struct {
         base: T,
         pub fn strandDeserializeSeed(self: @This(), access: anytype) @TypeOf(access.over(T, self.base)) {
@@ -138,26 +138,29 @@ pub fn Over(comptime T: type) type {
 /// stays on the arena until the caller resets it.
 pub fn cloneLeaky(arena: std.mem.Allocator, value: anytype, limits: context.Limits) context.DecodeError!@TypeOf(value) {
     const T = @TypeOf(value);
-    comptime cloneCheck(T, &.{});
+    comptime cloneCheck(T);
     comptime descriptor.check(T, descriptor.schema_capabilities, true, .owned);
     var c: context.Context = .init(arena, limits, .owned);
     return mapping.clone(T, value, &c);
 }
-fn cloneCheck(comptime T: type, comptime seen: []const type) void {
-    // A whole protocol is more than the default thousand steps; the walk
-    // stops at a type it is already inside.
-    @setEvalBranchQuota(1_000_000);
-    for (seen) |prior| if (T == prior) return;
-    const next = seen ++ .{T};
+fn cloneCheck(comptime T: type) void {
+    @setEvalBranchQuota(descriptor.walk_quota);
+    comptime {
+        var met: []const type = &.{};
+        noResource(T, &met);
+    }
+}
+fn noResource(comptime T: type, comptime met: *[]const type) void {
+    if (!descriptor.isFirst(T, met)) return;
     if (containers.map(T)) |m| {
-        cloneCheck(m.Key, next);
-        cloneCheck(m.Value, next);
+        noResource(m.Key, met);
+        noResource(m.Value, met);
         return;
     }
     if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex or descriptor.has(T, "deinit")) @compileError("checked clone excludes resources");
     switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| cloneCheck(i.child, next),
-        inline .@"struct", .@"union" => |i| for (i.field_types) |F| cloneCheck(F, next),
+        inline .pointer, .optional, .array, .vector => |i| noResource(i.child, met),
+        inline .@"struct", .@"union" => |i| for (i.field_types) |F| noResource(F, met),
         else => {},
     }
 }

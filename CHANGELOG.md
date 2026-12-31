@@ -37,6 +37,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `json.ParseOptions.invalid_unicode` reads a value. A method and an error's message have U+FFFD in its place; `params`,
   `result` and `data` are as written. An id that is not Unicode is refused still.
 
+### Fixed
+
+- A set of types that hold each other from many places, as a whole protocol's do, compiles: each is gone over once to check
+  it, to name its errors and to copy it. Every way there is to a type was gone, and a few hundred types ended in "evaluation
+  exceeded 1000000 backwards branches".
+
 ## [0.20.0] - 2026-12-31
 
 ### Breaking

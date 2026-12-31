@@ -1122,6 +1122,82 @@ pub const DelegatingLoop = struct {
         return access.read(DelegatingLoop);
     }
 };
+/// Forty records, each of which holds the next one twice: there are 2^40 ways
+/// to the last.
+fn Ladder(comptime rungs: usize, comptime Last: type) type {
+    if (rungs == 0) return Last;
+    const Next = Ladder(rungs - 1, Last);
+    return struct {
+        left: []const Next,
+        right: []const Next,
+        last: ?*const Next = null,
+    };
+}
+
+test "a type that many others hold is gone over once, whatever is asked of it" {
+    const json = @import("json.zig");
+    const Word = struct {
+        text: []const u8,
+        pub fn strandDeserialize(access: anytype) (@TypeOf(access.*).Error || error{NoWord})!@This() {
+            const text = try access.read([]const u8);
+            return if (text.len == 0) error.NoWord else .{ .text = text };
+        }
+        pub fn strandSerialize(value: @This(), access: anytype) @TypeOf(access.*).Error!void {
+            try access.write(value.text);
+        }
+    };
+    const T = Ladder(40, Word);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "{\"left\":[{\"left\":[],\"right\":[]}],\"right\":[]}";
+    const value = try core.cloneLeaky(a, try json.parseLeaky(T, a, text, .{}), .{});
+    var out: std.Io.Writer.Allocating = .init(a);
+    try json.write(&out.writer, value, .{ .nulls = .omit });
+    try std.testing.expectEqualStrings(text, out.written());
+    // What the last of them refuses is found, and what it fails with is named.
+    try std.testing.expectError(error.NoWord, json.parseLeaky(Ladder(1, Word), a, "{\"left\":[],\"right\":[\"\"]}", .{}));
+    try std.testing.expect(core.describe(Ladder(40, struct { io: std.Io }), .{}).support == .unsupported);
+}
+
+/// The same of untagged unions, each read where the one that holds it is.
+fn Choice(comptime rungs: usize, comptime Last: type) type {
+    if (rungs == 0) return Last;
+    const Next = Choice(rungs - 1, Last);
+    return union(enum) {
+        left: *const Next,
+        right: *const Next,
+        pub const strand = .{ .untagged = true };
+    };
+}
+
+test "an untagged union is looked for in the ones it holds once, and found however far" {
+    const Loop = union(enum) {
+        const Self = @This();
+        number: u8,
+        again: *const union(enum) {
+            text: []const u8,
+            back: *const Self,
+            pub const strand = .{ .untagged = true };
+        },
+        pub const strand = .{ .untagged = true };
+    };
+    try std.testing.expect(core.describe(Choice(40, u8), .{}).support != .unsupported);
+    const found = comptime core.describe(Loop, .{});
+    try std.testing.expectEqual(core.Support.unsupported, found.support);
+    try std.testing.expectEqualStrings(".again", found.path);
+}
+
+test "a type is held to how each place spells it, though it was met before" {
+    const Plain = struct { n: u8 };
+    const Spelled = struct {
+        first: []const Plain,
+        second: []const Plain,
+        pub const strand = .{ .fields = .{ .second = .{ .as = .hex } } };
+    };
+    try std.testing.expectEqualStrings(".second", comptime core.describe(Spelled, .{}).path);
+}
+
 test "S1 recursive hook delegation reaches depth limit before work exhaustion" {
     var memory: [64]u8 = undefined;
     var out: Reference.Encoder = .{ .buffer = &memory };

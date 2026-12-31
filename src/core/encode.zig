@@ -538,12 +538,14 @@ fn PolicyAccess(comptime Backend: type, comptime policy: descriptor.Value) type 
 }
 
 fn Errors(comptime T: type, comptime Backend: type) type {
-    @setEvalBranchQuota(1_000_000);
-    return ctx.EncodeError || Backend.Error || HookErrors(T, Backend, &.{});
+    @setEvalBranchQuota(descriptor.walk_quota);
+    comptime {
+        var met: []const type = &.{};
+        return ctx.EncodeError || Backend.Error || HookErrors(T, Backend, &met);
+    }
 }
-fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const type) type {
-    for (seen) |prior| if (T == prior) return error{};
-    const next = seen ++ .{T};
+fn HookErrors(comptime T: type, comptime Backend: type, comptime met: *[]const type) type {
+    if (!descriptor.isFirst(T, met)) return error{};
     if (descriptor.has(T, "strandSerialize")) {
         const result = @TypeOf(@as(T, undefined).strandSerialize(@as(*Access(Backend), undefined)));
         const errors = @typeInfo(result).error_union.error_set;
@@ -551,14 +553,14 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime seen: []const t
         return errors;
     }
     if (descriptor.spelled(T, .normal)) return error{};
-    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, next) || HookErrors(m.Value, Backend, next);
+    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, met) || HookErrors(m.Value, Backend, met);
     return switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, next),
+        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, met),
         inline .@"struct", .@"union" => |i| blk: {
             var Set: type = error{};
             for (i.field_types, i.field_names) |F, name| {
                 const opt = descriptor.fieldOptions(T, name);
-                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "encode")) Set = Set || @typeInfo(@TypeOf(opt.codec.encode(@as(F, undefined), @as(*Access(Backend), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, next);
+                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "encode")) Set = Set || @typeInfo(@TypeOf(opt.codec.encode(@as(F, undefined), @as(*Access(Backend), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, met);
             }
             if (@typeInfo(Set).error_set.error_names == null) @compileError("field codecs require named errors");
             break :blk Set;

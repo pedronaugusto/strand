@@ -172,7 +172,7 @@ fn spellingIssue(comptime T: type, comptime as: Representation) ?[]const u8 {
 }
 /// What a type that spells itself is: read where it parses, written where it formats.
 fn describeSpelled(comptime T: type, comptime path: []const u8) Description {
-    if (has(T, "deinit") or containsResource(T, &.{})) return rejected(path, "resource owner requires an explicit data codec");
+    if (has(T, "deinit") or containsResource(T)) return rejected(path, "resource owner requires an explicit data codec");
     if (!text_form.formats(T)) return .{ .support = .conditional, .encode = false, .path = path, .reason = "its type has a `parse` and no `format(self, writer: *std.Io.Writer)`" };
     if (!text_form.parses(T)) return .{ .support = .conditional, .decode = false, .path = path, .reason = "its type has a `format` and no `parse(text: []const u8)` returning it or an error" };
     return .{};
@@ -403,14 +403,40 @@ pub fn same(comptime T: type, a: T, b: T) bool {
     };
 }
 
+/// The steps the walks of a type's types may take: those of a protocol's take
+/// some hundred thousand.
+pub const walk_quota = 10_000_000;
+
+/// Whether `T` holds others by name, and so may be met more than once: through
+/// itself, or from two places.
+fn isHolder(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"union" => true,
+        else => false,
+    };
+}
+/// Whether a walk over the types a type holds meets `T` for the first time;
+/// `met` are those it met, `T` among them after. Each is walked once by it,
+/// however many hold it: with those it is in alone, a walk goes every way there
+/// is to a type, and a protocol's types have more ways than can be gone.
+pub fn isFirst(comptime T: type, comptime met: *[]const type) bool {
+    if (!isHolder(T)) return true;
+    for (met.*) |M| if (T == M) return false;
+    met.* = met.* ++ .{T};
+    return true;
+}
+
 pub fn describe(comptime T: type, comptime format: Capabilities) Description {
-    @setEvalBranchQuota(1_000_000);
+    @setEvalBranchQuota(walk_quota);
     return describeAs(T, .normal, format);
 }
 /// `describe` for a value in a place that says how it is spelled.
 fn describeAs(comptime T: type, comptime as: Representation, comptime format: Capabilities) Description {
-    @setEvalBranchQuota(1_000_000);
-    return comptime inspect(T, format, &.{}, "", as);
+    return comptime described: {
+        @setEvalBranchQuota(walk_quota);
+        var met: []const Place = &.{};
+        break :described inspect(T, format, &met, "", as);
+    };
 }
 fn rejected(comptime path: []const u8, comptime why: []const u8) Description {
     return .{ .support = .unsupported, .encode = false, .decode = false, .path = path, .reason = why };
@@ -427,10 +453,16 @@ fn secret(comptime T: type) bool {
     if (set.error_names) |names| for (names) |e| if (std.mem.eql(u8, e, "SecretNotFormattable")) return true;
     return false;
 }
-fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const type, comptime path: []const u8, comptime as: Representation) Description {
-    if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex or containsSecret(T, &.{})) return rejected(path, "resource or secret is not automatic data");
-    for (seen) |v| if (T == v) return .{};
-    const next = seen ++ .{T};
+/// A type where it is spelled `as`.
+const Place = struct { T: type, as: Representation };
+
+fn inspect(comptime T: type, comptime fmt: Capabilities, comptime met: *[]const Place, comptime path: []const u8, comptime as: Representation) Description {
+    if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex or containsSecret(T)) return rejected(path, "resource or secret is not automatic data");
+    // What there is to say of it was said where it was met.
+    if (isHolder(T)) {
+        for (met.*) |place| if (place.T == T and place.as == as) return .{};
+        met.* = met.* ++ .{Place{ .T = T, .as = as }};
+    }
     if (policyProblem(T, path)) |problem| return problem;
     if (textFormIssue(T)) |why| return rejected(path, why);
     if (spellingIssue(T, as)) |why| return rejected(path, why);
@@ -441,8 +473,8 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
     if (containers.managed(T)) return rejected(path, "a map that holds its allocator is an owner: declare the unmanaged one, its `Unmanaged`");
     if (containers.map(T)) |m| {
         if (keyIssue(m.Key, fmt)) |why| return rejected(path, why);
-        const key = inspect(m.Key, fmt, next, path, .normal);
-        const value = inspect(m.Value, fmt, next, path, as);
+        const key = inspect(m.Key, fmt, met, path, .normal);
+        const value = inspect(m.Value, fmt, met, path, as);
         if (key.support == .unsupported) return key;
         return if (value.support == .unsupported) value else merge(key, value);
     }
@@ -450,17 +482,19 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         if (keyIssue(T.StrandKey, fmt)) |why| return rejected(path, why);
         if (as != .normal and @hasField(T, "items")) {
             const V = @FieldType(@typeInfo(@FieldType(T, "items")).pointer.child, "value");
-            const values = inspect(V, fmt, next, path, as);
+            // Only a refusal of them counts, so nothing met here was said.
+            var apart = met.*;
+            const values = inspect(V, fmt, &apart, path, as);
             if (values.support == .unsupported) return values;
         }
     }
-    if ((has(T, "strandSerialize") or has(T, "strandDeserialize")) and containsResource(T, &.{})) return rejected(path, "data codec result cannot retain a resource");
+    if ((has(T, "strandSerialize") or has(T, "strandDeserialize")) and containsResource(T)) return rejected(path, "data codec result cannot retain a resource");
     if (has(T, "strandSerialize") or has(T, "strandDeserialize")) return .{ .support = .conditional, .encode = has(T, "strandSerialize"), .decode = has(T, "strandDeserialize"), .path = path, .reason = "explicit data codec" };
     if (has(T, "jsonParse") or has(T, "jsonStringify")) return rejected(path, "std.json hooks are not read here; declare strandDeserialize and strandSerialize");
     if (has(T, "deinit")) return rejected(path, "resource owner requires an explicit data codec");
     // An aegis scalar is what it holds: an integer, or a duration or size in
     // its text form.
-    if (scalars.kind(T)) |k| return if (k == .text) .{} else inspect(scalars.Representation(T), fmt, next, path, .normal);
+    if (scalars.kind(T)) |k| return if (k == .text) .{} else inspect(scalars.Representation(T), fmt, met, path, .normal);
     return switch (@typeInfo(T)) {
         .bool, .void => .{},
         // A literal's number, such as a constant of an anonymous struct: written
@@ -470,20 +504,20 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         .int => |i| if (i.bits > fmt.max_integer_bits) .{ .support = .conditional, .path = path, .reason = "format numeric range" } else .{},
         .float => |i| if (i.bits > fmt.max_float_bits) .{ .support = .conditional, .path = path, .reason = "format float fidelity" } else .{},
         .@"enum" => |i| if (i.mode == .exhaustive) .{} else rejected(path, "nonexhaustive enum requires a numeric codec"),
-        .optional => |i| if (!fmt.null_value or (@typeInfo(i.child) == .optional and !fmt.nested_optional)) rejected(path, "optional shape needs an explicit codec") else inspect(i.child, fmt, next, path, as),
-        .pointer => |i| if ((i.size != .one and i.size != .slice) or i.attrs.@"volatile" or i.attrs.@"allowzero" or (i.attrs.@"addrspace" orelse .generic) != .generic) rejected(path, "pointer has no safe data meaning") else if (i.sentinel_ptr != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path, within(i.child, as)),
-        .array => |i| if (i.sentinel() != null and containsPointers(i.child, &.{})) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, next, path, within(i.child, as)),
-        .vector => |i| inspect(i.child, fmt, next, path, within(i.child, as)),
+        .optional => |i| if (!fmt.null_value or (@typeInfo(i.child) == .optional and !fmt.nested_optional)) rejected(path, "optional shape needs an explicit codec") else inspect(i.child, fmt, met, path, as),
+        .pointer => |i| if ((i.size != .one and i.size != .slice) or i.attrs.@"volatile" or i.attrs.@"allowzero" or (i.attrs.@"addrspace" orelse .generic) != .generic) rejected(path, "pointer has no safe data meaning") else if (i.sentinel_ptr != null and containsPointers(i.child)) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, met, path, within(i.child, as)),
+        .array => |i| if (i.sentinel() != null and containsPointers(i.child)) rejected(path, "pointer-containing sentinel cannot change ownership") else inspect(i.child, fmt, met, path, within(i.child, as)),
+        .vector => |i| inspect(i.child, fmt, met, path, within(i.child, as)),
         .@"struct" => |i| aggregate: {
             var result: Description = .{};
             for (i.field_names, i.field_types, i.field_attrs) |name, F, attrs| {
                 const f = field(T, name);
                 const declared = fieldOptions(T, name);
                 if (f.flatten) if (flattenIssue(T, name, F, attrs)) |why| break :aggregate rejected(path ++ "." ++ name, why);
-                if (@hasField(@TypeOf(declared), "codec") and containsResource(F, &.{})) break :aggregate rejected(path ++ "." ++ name, "field codec result cannot retain a resource");
+                if (@hasField(@TypeOf(declared), "codec") and containsResource(F)) break :aggregate rejected(path ++ "." ++ name, "field codec result cannot retain a resource");
                 if (f.omit == .null_value and @typeInfo(F) != .optional) break :aggregate rejected(path ++ "." ++ name, "omit.null_value requires an optional");
                 if (f.omit == .default_value and default(T, name) == null) break :aggregate rejected(path ++ "." ++ name, "omit.default_value requires a literal default");
-                const child = if (@hasField(@TypeOf(declared), "codec")) Description{ .support = .conditional, .encode = @hasDecl(declared.codec, "encode"), .decode = @hasDecl(declared.codec, "decode"), .path = path ++ "." ++ name, .reason = "explicit field codec" } else inspect(F, fmt, next, path ++ "." ++ name, f.as);
+                const child = if (@hasField(@TypeOf(declared), "codec")) Description{ .support = .conditional, .encode = @hasDecl(declared.codec, "encode"), .decode = @hasDecl(declared.codec, "decode"), .path = path ++ "." ++ name, .reason = "explicit field codec" } else inspect(F, fmt, met, path ++ "." ++ name, f.as);
                 if (child.support == .unsupported) break :aggregate child;
                 if (child.support == .conditional) result = merge(result, child);
                 if (f.as == .bytes and !fmt.bytes) break :aggregate rejected(path ++ "." ++ name, "format has no native bytes");
@@ -503,11 +537,12 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
                 if (@hasField(@TypeOf(options(T)), option)) break :aggregate rejected(path, "`" ++ option ++ "` names an arm, and an untagged union's are not named");
             };
             if (untagged(T)) for (i.field_names, i.field_types) |name, F| {
-                if (leadsTo(F, &.{T})) break :aggregate rejected(path ++ "." ++ name, "an arm that is its untagged union again is read where the union is, without end: put it in a record or a list");
+                var passed: []const type = &.{};
+                if (leadsTo(F, T, &passed)) break :aggregate rejected(path ++ "." ++ name, "an arm that is its untagged union again is read where the union is, without end: put it in a record or a list");
             };
             var result: Description = .{};
             for (i.field_names, i.field_types) |name, F| {
-                const child = inspect(F, fmt, next, path ++ "." ++ name, .normal);
+                const child = inspect(F, fmt, met, path ++ "." ++ name, .normal);
                 if (child.support == .unsupported) break :aggregate child;
                 if (child.support == .conditional) result = merge(result, child);
             }
@@ -516,15 +551,17 @@ fn inspect(comptime T: type, comptime fmt: Capabilities, comptime seen: []const 
         else => rejected(path, "type has no automatic data meaning"),
     };
 }
-/// Whether a `T` is read at the very place one of `unions`, untagged ones, is:
-/// it is one, or a pointer, an optional or another untagged union leads to it.
-fn leadsTo(comptime T: type, comptime unions: []const type) bool {
-    for (unions) |U| if (T == U) return true;
+/// Whether a `T` is read at the very place `Union`, an untagged one, is: it is
+/// that one, or a pointer, an optional or another untagged union leads to it.
+/// Another that leads back to itself alone is found where it is looked at.
+fn leadsTo(comptime T: type, comptime Union: type, comptime met: *[]const type) bool {
+    if (T == Union) return true;
+    if (!isFirst(T, met)) return false;
     return switch (@typeInfo(T)) {
-        .optional => |i| leadsTo(i.child, unions),
-        .pointer => |i| i.size == .one and leadsTo(i.child, unions),
+        .optional => |i| leadsTo(i.child, Union, met),
+        .pointer => |i| i.size == .one and leadsTo(i.child, Union, met),
         .@"union" => |i| untagged(T) and for (i.field_types) |F| {
-            if (leadsTo(F, unions ++ .{T})) break true;
+            if (leadsTo(F, Union, met)) break true;
         } else false,
         else => false,
     };
@@ -629,19 +666,21 @@ fn fieldIssue(comptime F: type, comptime opt: anytype) ?[]const u8 {
 }
 
 /// Whether a value of `T` points at memory outside itself.
-pub fn containsPointers(comptime T: type, comptime seen: []const type) bool {
+pub fn containsPointers(comptime T: type) bool {
+    comptime {
+        var met: []const type = &.{};
+        return pointersIn(T, &met);
+    }
+}
+fn pointersIn(comptime T: type, comptime met: *[]const type) bool {
     if (containers.map(T) != null) return true;
-    for (seen) |v| if (T == v) return false;
-    const next = seen ++ .{T};
+    if (!isFirst(T, met)) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
-        .optional => |i| containsPointers(i.child, next),
-        .array => |i| containsPointers(i.child, next),
-        .vector => |i| containsPointers(i.child, next),
-        inline .@"struct", .@"union" => |i| blk: {
-            for (i.field_types) |F| if (containsPointers(F, next)) break :blk true;
-            break :blk false;
-        },
+        inline .optional, .array, .vector => |i| pointersIn(i.child, met),
+        inline .@"struct", .@"union" => |i| for (i.field_types) |F| {
+            if (pointersIn(F, met)) break true;
+        } else false,
         else => false,
     };
 }
@@ -654,24 +693,26 @@ pub fn check(comptime T: type, comptime fmt: Capabilities, comptime decoding: bo
 pub fn checkAs(comptime T: type, comptime as: Representation, comptime fmt: Capabilities, comptime decoding: bool, comptime ownership: context.Ownership) void {
     const d = describeAs(T, as, fmt);
     if (d.support == .unsupported or (decoding and !d.decode) or (!decoding and !d.encode)) @compileError(d.path ++ ": " ++ d.reason);
-    checkOptions(T, ownership, &.{});
+    comptime {
+        var met: []const type = &.{};
+        checkOptions(T, ownership, &met);
+    }
 }
-fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptime seen: []const type) void {
-    for (seen) |v| if (T == v) return;
-    const next = seen ++ .{T};
+fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptime met: *[]const type) void {
+    if (!isFirst(T, met)) return;
     if (containers.map(T)) |m| {
-        checkOptions(m.Key, ownership, next);
-        checkOptions(m.Value, ownership, next);
+        checkOptions(m.Key, ownership, met);
+        checkOptions(m.Value, ownership, met);
         return;
     }
     switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| checkOptions(i.child, ownership, next),
+        inline .pointer, .optional, .array, .vector => |i| checkOptions(i.child, ownership, met),
         .@"struct" => |i| {
             const opt = options(T);
             // Zig already guarantees unique source names. Only explicit field
             // policy or casing can change them or introduce aliases/borrowing.
             if (!@hasField(@TypeOf(opt), "fields") and !@hasField(@TypeOf(opt), "rename_all")) {
-                for (i.field_types) |F| checkOptions(F, ownership, next);
+                for (i.field_types) |F| checkOptions(F, ownership, met);
                 return;
             }
             const members = Members(T).list;
@@ -693,7 +734,7 @@ fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptim
                     }
                 }
             }
-            for (i.field_types) |F| checkOptions(F, ownership, next);
+            for (i.field_types) |F| checkOptions(F, ownership, met);
         },
         inline .@"union", .@"enum" => |i| {
             const opt = options(T);
@@ -725,25 +766,30 @@ fn checkOptions(comptime T: type, comptime ownership: context.Ownership, comptim
                     }
                 }
                 if (@hasField(@TypeOf(opt), "other") and std.mem.eql(u8, name, opt.other) and F != void and !has(F, "StrandRawFormat")) @compileError("other payload requires void or format branded Raw");
-                checkOptions(F, ownership, next);
+                checkOptions(F, ownership, met);
             };
         },
         else => {},
     }
 }
 
-fn containsSecret(comptime T: type, comptime seen: []const type) bool {
+fn containsSecret(comptime T: type) bool {
+    @setEvalBranchQuota(walk_quota);
+    comptime {
+        var met: []const type = &.{};
+        return secretIn(T, &met);
+    }
+}
+fn secretIn(comptime T: type, comptime met: *[]const type) bool {
     if (secret(T)) return true;
-    for (seen) |v| if (T == v) return false;
-    const next = seen ++ .{T};
+    if (!isFirst(T, met)) return false;
     // Its fields say nothing of what it holds.
-    if (containers.map(T)) |m| return containsSecret(m.Key, next) or containsSecret(m.Value, next);
+    if (containers.map(T)) |m| return secretIn(m.Key, met) or secretIn(m.Value, met);
     return switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| containsSecret(i.child, next),
-        inline .@"struct", .@"union" => |i| blk: {
-            for (i.field_types) |F| if (containsSecret(F, next)) break :blk true;
-            break :blk false;
-        },
+        inline .pointer, .optional, .array, .vector => |i| secretIn(i.child, met),
+        inline .@"struct", .@"union" => |i| for (i.field_types) |F| {
+            if (secretIn(F, met)) break true;
+        } else false,
         else => false,
     };
 }
@@ -836,17 +882,22 @@ fn scalarKey(comptime T: type) bool {
     };
 }
 
-fn containsResource(comptime T: type, comptime seen: []const type) bool {
+fn containsResource(comptime T: type) bool {
+    @setEvalBranchQuota(walk_quota);
+    comptime {
+        var met: []const type = &.{};
+        return resourceIn(T, &met);
+    }
+}
+fn resourceIn(comptime T: type, comptime met: *[]const type) bool {
     if (T == std.mem.Allocator or T == std.Io or T == std.Io.File or T == std.Io.Mutex) return true;
-    for (seen) |v| if (T == v) return false;
-    const next = seen ++ .{T};
-    if (containers.map(T)) |m| return containsResource(m.Key, next) or containsResource(m.Value, next);
+    if (!isFirst(T, met)) return false;
+    if (containers.map(T)) |m| return resourceIn(m.Key, met) or resourceIn(m.Value, met);
     return switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| containsResource(i.child, next),
-        inline .@"struct", .@"union" => |i| blk: {
-            for (i.field_types) |F| if (containsResource(F, next)) break :blk true;
-            break :blk false;
-        },
+        inline .pointer, .optional, .array, .vector => |i| resourceIn(i.child, met),
+        inline .@"struct", .@"union" => |i| for (i.field_types) |F| {
+            if (resourceIn(F, met)) break true;
+        } else false,
         else => false,
     };
 }

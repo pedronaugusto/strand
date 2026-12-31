@@ -1360,7 +1360,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
         }
         fn parseSpelled(self: *Self, comptime T: type, comptime policy: descriptor.Value, span: model.Span) Error!T {
             if (span.bytes.len > comptime descriptor.textMax(T)) return error.LengthLimit;
-            const text = if (comptime descriptor.containsPointers(T, &.{})) try self.context.retain(span.bytes, span.lifetime, policy.borrow) else span.bytes;
+            const text = if (comptime descriptor.containsPointers(T)) try self.context.retain(span.bytes, span.lifetime, policy.borrow) else span.bytes;
             return text_form.parse(T, text);
         }
         /// A value's text, for a type that reads its own (an aegis duration or size).
@@ -2249,7 +2249,7 @@ fn cloneField(comptime T: type, comptime policy: descriptor.Value, value: T, c: 
     if (comptime !descriptor.spelled(T, policy.as)) return cloneParts(T, policy, value, c);
     // What is one text on the wire is one item, whatever it is made of.
     try c.node();
-    if (comptime !descriptor.containsPointers(T, &.{})) return value;
+    if (comptime !descriptor.containsPointers(T)) return value;
     const was_replaying = c.replaying;
     c.replaying = true;
     defer c.replaying = was_replaying;
@@ -2352,12 +2352,14 @@ fn copyPolicy(comptime T: type, comptime name: []const u8) descriptor.Value {
 }
 
 fn Errors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading) type {
-    @setEvalBranchQuota(1_000_000);
-    return ctx.DecodeError || Backend.Error || HookErrors(T, Backend, reading, &.{});
+    @setEvalBranchQuota(descriptor.walk_quota);
+    comptime {
+        var met: []const type = &.{};
+        return ctx.DecodeError || Backend.Error || HookErrors(T, Backend, reading, &met);
+    }
 }
-fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading, comptime seen: []const type) type {
-    for (seen) |prior| if (T == prior) return error{};
-    const next = seen ++ .{T};
+fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Reading, comptime met: *[]const type) type {
+    if (!descriptor.isFirst(T, met)) return error{};
     if (descriptor.has(T, "strandDeserialize")) {
         const result = @TypeOf(T.strandDeserialize(@as(*PolicyAccess(Backend, reading, .{}), undefined)));
         const errors = @typeInfo(result).error_union.error_set;
@@ -2365,14 +2367,14 @@ fn HookErrors(comptime T: type, comptime Backend: type, comptime reading: ctx.Re
         return errors;
     }
     if (descriptor.spelled(T, .normal)) return error{};
-    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, reading, next) || HookErrors(m.Value, Backend, reading, next);
+    if (containers.map(T)) |m| return HookErrors(m.Key, Backend, reading, met) || HookErrors(m.Value, Backend, reading, met);
     return switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, reading, next),
+        inline .pointer, .optional, .array, .vector => |i| HookErrors(i.child, Backend, reading, met),
         inline .@"struct", .@"union" => |i| blk: {
             var Set: type = error{};
             for (i.field_types, i.field_names) |F, name| {
                 const opt = descriptor.fieldOptions(T, name);
-                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "decode")) Set = Set || @typeInfo(@TypeOf(opt.codec.decode(@as(*PolicyAccess(Backend, reading, .{}), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, reading, next);
+                if (@hasField(@TypeOf(opt), "codec") and @hasDecl(opt.codec, "decode")) Set = Set || @typeInfo(@TypeOf(opt.codec.decode(@as(*PolicyAccess(Backend, reading, .{}), undefined)))).error_union.error_set else Set = Set || HookErrors(F, Backend, reading, met);
                 if (@hasField(@TypeOf(opt), "default") and @typeInfo(@TypeOf(opt.default)) == .@"fn") Set = Set || @typeInfo(@TypeOf(opt.default(@as(*ctx.Context, undefined)))).error_union.error_set;
             }
             if (@typeInfo(Set).error_set.error_names == null) @compileError("field codecs and defaults require named errors");

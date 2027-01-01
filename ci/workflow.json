@@ -11,6 +11,9 @@
     "riscv64": {
       "ReleaseSafe": 2
     },
+    "windows": {
+      "ReleaseSafe": 2
+    },
     "linux": {
       "ReleaseSafe": 2,
       "ReleaseFast": 2

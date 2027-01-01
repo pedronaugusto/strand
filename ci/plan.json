@@ -57,7 +57,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 12,
+        "jobs": 13,
         "macos": 1
       },
       "jobs": [
@@ -92,9 +92,14 @@
           "work": "d55573c5dbc042137b7f3bffa41fe459dc2ee94f369010efc5b5e733114688b9"
         },
         {
-          "name": "compile (windows-latest, ReleaseSafe)",
+          "name": "compile (windows-latest, ReleaseSafe) 1/2",
           "os": "windows-latest",
-          "work": "573b1349e2777d8a40b3b666f243426af44d90986a0f4f11a55735313b2b52d9"
+          "work": "d100e939e54724cb1654be5d348edcaea942c1ac6911f60269a159fe329d90d7"
+        },
+        {
+          "name": "compile (windows-latest, ReleaseSafe) 2/2",
+          "os": "windows-latest",
+          "work": "c0434ac7dd7dc91ed109379cc94b230fd9d5801660d8c7d487ff8e22856d5b82"
         },
         {
           "name": "compile Linux release legs (ReleaseSafe, ReleaseFast, hardened) 1/5 (ci-test -Doptimize=safe -Dci-lint=false -Dcpu=x86_64_v3 -Dci-compile-part=1/2)",
@@ -134,7 +139,7 @@
         {
           "name": "test (windows-latest, ReleaseSafe)",
           "os": "windows-latest",
-          "work": "2867ef20c450dceaba9fe16611e49b59c605605d010e4fc3329617901205c9da"
+          "work": "180993a3b4dd2db8db71928780637cd36a94a12cc38a4d6d681a9a6c477cc905"
         },
         {
           "name": "Cross compile shard 1/2",
@@ -172,7 +177,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 20,
+        "jobs": 21,
         "macos": 1
       },
       "jobs": [
@@ -227,9 +232,14 @@
           "work": "d55573c5dbc042137b7f3bffa41fe459dc2ee94f369010efc5b5e733114688b9"
         },
         {
-          "name": "compile (windows-latest, ReleaseSafe)",
+          "name": "compile (windows-latest, ReleaseSafe) 1/2",
           "os": "windows-latest",
-          "work": "573b1349e2777d8a40b3b666f243426af44d90986a0f4f11a55735313b2b52d9"
+          "work": "d100e939e54724cb1654be5d348edcaea942c1ac6911f60269a159fe329d90d7"
+        },
+        {
+          "name": "compile (windows-latest, ReleaseSafe) 2/2",
+          "os": "windows-latest",
+          "work": "c0434ac7dd7dc91ed109379cc94b230fd9d5801660d8c7d487ff8e22856d5b82"
         },
         {
           "name": "compile (ubuntu-24.04-arm, Debug)",
@@ -289,7 +299,7 @@
         {
           "name": "test (windows-latest, ReleaseSafe)",
           "os": "windows-latest",
-          "work": "2867ef20c450dceaba9fe16611e49b59c605605d010e4fc3329617901205c9da"
+          "work": "180993a3b4dd2db8db71928780637cd36a94a12cc38a4d6d681a9a6c477cc905"
         },
         {
           "name": "test (ubuntu-24.04-arm, Debug)",

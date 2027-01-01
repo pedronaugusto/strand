@@ -733,10 +733,17 @@ fn item(case: *shakedown.Case, depth: u8) error{OutOfMemory}!Value {
     const a = case.gpa;
     if (gen.intRange(s, u8, 0, 9) == 0) {
         const inner = try a.create(Value);
-        inner.* = (try item(case, depth)).untagged();
+        inner.* = try plain(case, depth);
         const tag = try a.print("{s}{s}", .{ gen.oneOf(s, []const u8, &.{ "!t", "!", "tag:yaml.org,2002:x", "u:" }), try gen.string(s, a, .{ .max_len = 6 }) });
         if (tag.len > 1) return .{ .tagged = .{ .tag = tag, .value = inner } };
     }
+    return plain(case, depth);
+}
+/// A generated value without a tag of its own: what a tag holds, so that the
+/// depth bounds every draw.
+fn plain(case: *shakedown.Case, depth: u8) error{OutOfMemory}!Value {
+    const s = case.source;
+    const a = case.gpa;
     const kinds: u8 = if (depth == 0) 7 else 9;
     return switch (gen.intRange(s, u8, 0, kinds)) {
         0 => .{ .integer = if (gen.boolean(s)) gen.int(s, i64) else gen.int(s, u64) },

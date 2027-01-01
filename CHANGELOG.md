@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.0] - 2027-01-01
+
 ### Breaking
 
 - `yaml.Value` has one more kind, `tagged`: an exhaustive `switch` over it names it. A document with a tag the core schema
@@ -36,6 +38,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   object's members, with a lone surrogate escape or a byte that is not UTF-8 in its text, as
   `json.ParseOptions.invalid_unicode` reads a value. A method and an error's message have U+FFFD in its place; `params`,
   `result` and `data` are as written. An id that is not Unicode is refused still.
+
+### Changed
+
+- Developed on preflight 0.28.0.
 
 ### Fixed
 
@@ -1367,7 +1373,8 @@ First release: the line layer over `std.json`, and nothing else.
   awkward inputs, with the line numbering checked against an index scan that
   shares no code with the package.
 
-[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/pedronaugusto/strand/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/pedronaugusto/strand/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/pedronaugusto/strand/compare/v0.18.0...v0.19.0
 [0.15.0]: https://github.com/pedronaugusto/strand/compare/v0.14.0...v0.15.0

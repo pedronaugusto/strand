@@ -812,7 +812,7 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
                         return value;
                     }
                     var value: T = undefined;
-                    try self.record(T, &value, true, null);
+                    try self.recordAfresh(T, &value, null);
                     return value;
                 },
                 .@"enum" => return self.named(T, try self.symbolValue()),
@@ -1178,7 +1178,8 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             if (held) if (under) |v| {
                 value = v;
             };
-            try self.record(F, &value, if (held) under == null else true, Routed{ .len = len, .tag = descriptor.options(T).tag });
+            const routed: Routed = .{ .len = len, .tag = descriptor.options(T).tag };
+            if (held) try self.record(F, &value, under == null, routed) else try self.recordAfresh(F, &value, routed);
             into.* = @unionInit(T, arm, value);
         }
         /// Reads the arm whose record was passed over to its end for the tag.
@@ -1540,27 +1541,37 @@ pub fn Cursor(comptime Backend: type, comptime reading: ctx.Reading) type {
             try descriptor.validate(T, name, value);
             return value;
         }
-        /// A record of `T` read into `value`: `fresh`, a field no member gives
-        /// takes its default; else into what `value` holds, each member merging
-        /// with its field (`Duplicates.merge`), or put over it
-        /// (`Reading.over`). `routed` is null, known when
-        /// compiled, or a `Routed`: the record is open, its tag read.
+        /// A record of `T` read into `value`, which holds nothing yet: a field no
+        /// member gives takes its default. `routed` is null, known when compiled,
+        /// or a `Routed`: the record is open, its tag read.
+        fn recordAfresh(self: *Self, comptime T: type, value: *T, routed: anytype) Errors(T, Backend, reading)!void {
+            return self.recordWith(T, value, true, self.duplicatesOf(T), comptime !readsStrictly(T), routed);
+        }
+        /// `recordAfresh` where `fresh`; else into what `value` holds, each
+        /// member merging with its field (`Duplicates.merge`), or put over it
+        /// (`Reading.over`).
         fn record(self: *Self, comptime T: type, value: *T, fresh: bool, routed: anytype) Errors(T, Backend, reading)!void {
-            const opt = comptime descriptor.options(T);
-            const declared: descriptor.Duplicates = if (@hasField(@TypeOf(opt), "duplicates")) opt.duplicates else .reject;
-            const duplicates = self.context.acceptance.duplicates orelse declared;
-            // A strict reading takes the path that knows nothing of merging
-            // or kept nulls, so that it pays for neither, and compiles only
-            // the paths its reading can take: one that always merges or keeps
-            // nulls never reads strictly, one that never does reads leniently
-            // only into a value it holds.
-            const strict = comptime !reading.keep_nulls and switch (reading.merge) {
+            if (comptime readsStrictly(T)) if (fresh) return self.recordAfresh(T, value, routed);
+            return self.recordWith(T, value, fresh, self.duplicatesOf(T), true, routed);
+        }
+        /// Whether a `T` read afresh takes the path that knows nothing of merging
+        /// or kept nulls, so that it pays for neither. Only the paths a reading can
+        /// take are compiled: one that always merges or keeps nulls never reads
+        /// strictly, and one that never does reads leniently only into a value it
+        /// holds (`record`), which is compiled where something is read into one.
+        fn readsStrictly(comptime T: type) bool {
+            return !reading.keep_nulls and switch (reading.merge) {
                 .never => true,
-                .by_type => declared != .merge,
+                .by_type => declaredDuplicates(T) != .merge,
                 .always => false,
             };
-            if (strict and fresh) return self.recordWith(T, value, true, duplicates, false, routed);
-            return self.recordWith(T, value, fresh, duplicates, true, routed);
+        }
+        fn declaredDuplicates(comptime T: type) descriptor.Duplicates {
+            const opt = descriptor.options(T);
+            return if (@hasField(@TypeOf(opt), "duplicates")) opt.duplicates else .reject;
+        }
+        fn duplicatesOf(self: *const Self, comptime T: type) descriptor.Duplicates {
+            return self.context.acceptance.duplicates orelse comptime declaredDuplicates(T);
         }
         fn recordWith(self: *Self, comptime T: type, value: *T, fresh: bool, duplicates: descriptor.Duplicates, comptime lenient: bool, routed: anytype) Errors(T, Backend, reading)!void {
             const members = comptime descriptor.Members(T).list;

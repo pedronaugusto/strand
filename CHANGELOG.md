@@ -12,6 +12,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Value` and `Stringify` and of `std.zon.parse` and `std.zon.stringify`, and the strand declaration that does it. Uses in
   tests are not named.
 
+### Changed
+
+- A record read strictly is compiled once for each reader and not twice: the path that merges and keeps nulls is compiled
+  only where a reading can take it. A program that reads many types compiles in less memory.
+- The documentation says what `json.Value` answers to a YAML tag since 0.21.0: `error.UnexpectedType`, as to a CBOR tag,
+  where a type that asks for no tag answers `error.UnsupportedValue`.
+
 ## [0.21.1] - 2027-01-02
 
 ### Changed
@@ -25,8 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Value` has one more kind, `tagged`: an exhaustive `switch` over it names it. A document with a tag the core schema
   lacks (`!Ref`, `!!binary`) is read as a `yaml.Value`, the tag kept beside its value, where it was
   `error.UnsupportedValue`; `untagged` is the value alone, and `get`, `field` and `pointer` look through a tag. A type that
-  asks for no tag refuses one with `error.UnsupportedValue` as before, but `json.Value`, for which it is
-  `error.UnexpectedType` now, as a CBOR tag is; a member that is skipped may have one.
+  asks for no tag refuses one as before, and a member that is skipped may have one.
 
 ### Added
 

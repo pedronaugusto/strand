@@ -60,7 +60,16 @@ pub fn dev(b: *std.Build, tools: type) void {
     // A second copy of aegis, from its sources at another path: what a program
     // pinning another aegis version than strand's builds beside strand's.
     const aegis_sources = b.addWriteFiles().addCopyDirectory(p.dependency("aegis", .{ .target = target, .optimize = optimize }).path("src"), "aegis", .{});
+    // What a program that reads one record compiles, in the one mode that keeps
+    // each function apart whatever the tests are built in: a test counts them.
+    const record_object = b.addObject(.{ .name = "record-object", .root_module = b.createModule(.{
+        .root_source_file = p.path("src/testing/record_object.zig"),
+        .target = target,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "strand", .module = b.dependency("strand", .{ .target = target, .optimize = .debug }).module("strand") }},
+    }) });
     const test_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "record_object", .module = b.createModule(.{ .root_source_file = record_object.getEmittedBin() }) },
         .{ .name = "aegis", .module = aegis },
         .{ .name = "airlock", .module = airlock },
         .{ .name = "xenoglyph", .module = xenoglyph },

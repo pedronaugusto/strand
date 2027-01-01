@@ -201,3 +201,26 @@ test "an integer narrower than a digit reads any spelling of its values" {
     try testing.expectEqual(@as(i3, -4), value.three);
     try testing.expectError(error.NumberOutOfRange, json.parseLeaky(Narrow, a, "{\"one\":2e0,\"three\":0}", .{}));
 }
+
+test "a strict reader of a record carries no lenient copy of its reading" {
+    // Each function of the object by its name, which is there more than once
+    // where it is called as well: a record's reading off the tape, and streamed.
+    // The compiler ends each instance's name with a word of its own and a number.
+    const object = @embedFile("record_object");
+    const name = "recordWith__";
+    var found: [16]u64 = undefined;
+    var count: usize = 0;
+    var at: usize = 0;
+    while (std.mem.findPos(u8, object, at, name)) |start| {
+        at = std.mem.findAnyPos(u8, object, start + name.len, "0123456789") orelse object.len;
+        const end = std.mem.findNonePos(u8, object, at, "0123456789") orelse object.len;
+        const number = try std.fmt.parseInt(u64, object[at..end], 10);
+        if (std.mem.findScalar(u64, found[0..count], number) != null) continue;
+        if (count == found.len) return error.TestUnexpectedResult;
+        found[count] = number;
+        count += 1;
+    }
+    const records = 2;
+    const readers = 2;
+    try testing.expectEqual(@as(usize, records * readers), count);
+}

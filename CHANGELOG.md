@@ -39,6 +39,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `yaml.Edit` parts the colon it writes from a key that ends with the name of a tag, an anchor or an alias, in a flow mapping:
+  a value given to the key of `{? !}` makes it `{? ! : 5}`.
 - A set of types that hold each other from many places, as a whole protocol's do, compiles: each is gone over once to check
   it, to name its errors and to copy it. Every way there is to a type was gone, and a few hundred types ended in "evaluation
   exceeded 1000000 backwards branches".

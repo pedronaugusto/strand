@@ -945,6 +945,33 @@ test "YAML: a value given to a `?` with no key keeps it the mark of one" {
     try std.testing.expectEqualStrings("{a: 1, ? : 5 }\n", e.bytes());
 }
 
+test "YAML: a value given to a key that ends with a tag's, an anchor's or an alias's name is no part of the name" {
+    const cases = [_][3][]const u8{
+        .{ "{a: 1, ? !}\n", "/", "{a: 1, ? ! : 5}\n" },
+        .{ "{a: 1, ? !!str }\n", "/", "{a: 1, ? !!str : 5 }\n" },
+        .{ "{!, b: 1}\n", "/", "{! : 5, b: 1}\n" },
+        .{ "{&x , b: 1}\n", "/", "{&x : 5 , b: 1}\n" },
+        .{ "{&x a: 1, c: {*x , d: 2}}\n", "/c/a", "{&x a: 1, c: {*x : 5 , d: 2}}\n" },
+        // A key's own text takes the colon right after it.
+        .{ "{!!str a, b: 1}\n", "/a", "{!!str a: 5, b: 1}\n" },
+        .{ "{! '', b: 1}\n", "/", "{! '': 5, b: 1}\n" },
+    };
+    for (cases) |case| {
+        var e = try yaml.Edit.init(gpa, case[0], .{});
+        defer e.deinit();
+        errdefer std.debug.print("{s} on:\n{s}\n", .{ case[1], case[0] });
+        try e.set(case[1], @as(u8, 5));
+        try std.testing.expectEqualStrings(case[2], e.bytes());
+        // Read again, it is the value of that key.
+        var again = try yaml.Edit.init(gpa, e.bytes(), .{});
+        defer again.deinit();
+        try again.set(case[1], @as(u8, 6));
+        const want = try std.mem.replaceOwned(u8, gpa, case[2], "5", "6");
+        defer gpa.free(want);
+        try std.testing.expectEqualStrings(want, again.bytes());
+    }
+}
+
 /// `change` made by an editor of `format` to `before` gives `after`, or fails
 /// with it, the text as it was.
 fn lineEdit(comptime format: type, options: format.EditOptions, before: []const u8, pointer: []const u8, value: anytype, after: anyerror![]const u8) !void {

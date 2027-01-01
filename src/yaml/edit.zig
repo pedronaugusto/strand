@@ -384,7 +384,7 @@ fn emptyValue(a: std.mem.Allocator, r: *const Read, n: u32, spelled: []const u8)
     if (!writtenNowhere(r, k, n)) return null;
     const key_end = r.span(k).end;
     const body = trimLine(spelled);
-    if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ markGap(text, key_end), ": ", body }) };
+    if (r.span(parent).flow) return .{ .start = key_end, .end = key_end, .replacement = try std.mem.concat(a, u8, &.{ colonGap(r, k), ": ", body }) };
     const key_column = column(text, r.span(k).entry);
     const after = if (r.span(k).tail) |tail| tail.end else layout.lineEnd(text, key_end);
     const line = try std.mem.concat(a, u8, &.{ try spaces(a, key_column), ": ", try edit.indented(a, body, try spaces(a, key_column + 2)), "\n" });
@@ -433,6 +433,15 @@ fn flowList(a: std.mem.Allocator, r: *const Read, n: u32, members: []const Membe
 /// a `?`, which marks a key only where white space follows it (`{a: 1, ?}`).
 fn markGap(text: []const u8, at: usize) []const u8 {
     return if (at > 0 and text[at - 1] == '?') " " else "";
+}
+/// What goes between key `k` and the colon written after it: a space also where
+/// its text ends with a tag's, an anchor's or an alias's name, which a colon is
+/// part of (`{? !}`, `{&x}`, `{*x}`).
+fn colonGap(r: *const Read, k: u32) []const u8 {
+    const key = r.node(k);
+    const s = r.span(k);
+    const is_name = key.kind == .alias or (key.kind == .scalar and key.style == .plain and key.data.len == 0 and s.start != s.end);
+    return if (is_name) " " else markGap(r.text, s.end);
 }
 /// Member `i` of a block collection cut with its lines, where nothing else
 /// stands on the first before it; else up to the next member.

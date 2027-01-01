@@ -670,6 +670,8 @@ test "fuzz: YAML editing of any document read" {
         .regressions = &.{
             // `b` removed from between `a: >`, which has no text, and a comment indented past it.
             "0:0:2:0:9:3e:4:39",
+            // A value given to `? !`, whose tag would take the colon.
+            "2:4:1:1:3c:21",
         },
     });
 }

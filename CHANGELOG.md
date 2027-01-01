@@ -25,7 +25,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `yaml.Value` has one more kind, `tagged`: an exhaustive `switch` over it names it. A document with a tag the core schema
   lacks (`!Ref`, `!!binary`) is read as a `yaml.Value`, the tag kept beside its value, where it was
   `error.UnsupportedValue`; `untagged` is the value alone, and `get`, `field` and `pointer` look through a tag. A type that
-  asks for no tag refuses one as before, and a member that is skipped may have one.
+  asks for no tag refuses one with `error.UnsupportedValue` as before, but `json.Value`, for which it is
+  `error.UnexpectedType` now, as a CBOR tag is; a member that is skipped may have one.
 
 ### Added
 

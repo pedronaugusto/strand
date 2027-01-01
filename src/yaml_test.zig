@@ -11,6 +11,7 @@
 const std = @import("std");
 const fixtures = @import("testing/fixtures.zig");
 const yaml = @import("yaml.zig");
+const json = @import("json.zig");
 const core = @import("core.zig");
 const schema = @import("yaml/schema.zig");
 const Encoder = @import("yaml/Encoder.zig");
@@ -254,6 +255,9 @@ test "a type that asks for no tag refuses one, and skips a member it does not kn
         try std.testing.expectError(error.UnsupportedValue, yaml.parse(Doc, gpa, input, .{ .diagnostics = &diagnostics }));
         try std.testing.expectEqual(std.mem.findScalar(u8, input, '!').?, diagnostics.offset);
     }
+    // A `json.Value` reads itself, and JSON has no tag.
+    for ([_][]const u8{ "!n 1", "a: !Ref x", "[!r {e: 1}]" }) |input|
+        try std.testing.expectError(error.UnexpectedType, yaml.parse(json.Value, gpa, input, .{}));
     var parsed = try yaml.parse(Doc, gpa, "a: 1\nz: !r {y: [!q 1, !p {}]}\nc: x\n", .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     try std.testing.expectEqualStrings("x", parsed.value.c);

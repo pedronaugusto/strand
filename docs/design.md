@@ -1066,7 +1066,9 @@ gives it to whoever can say. A type that asks for nothing in particular gets the
 `tag` event before the value, whose text `tagText` is, and `yaml.Value` keeps both. A union
 told by its arm's name gets a record of one member, named by the tag, which is what its
 mapping form is, so the core knows nothing of it. Any other type refuses the value
-(`UnsupportedValue`), since read with the tag dropped it might be something it is not. The
+(`UnsupportedValue`), since read with the tag dropped it might be something it is not. A
+type that reads itself meets the event: `json.Value` has no such kind, so for it a tag is an
+`UnexpectedType`, in YAML as in CBOR. The
 place in a walk says whether a node's tag was read, so a value read twice finds it again.
 The writer puts a tag before the value it is on, and a block collection under one starts
 on the next line, where the tag cannot be taken for its first key's. A mapping's scalar keys are each given

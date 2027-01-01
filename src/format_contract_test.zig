@@ -40,9 +40,9 @@ const entry_names = blk: {
     break :blk names;
 };
 
-/// The namespaces of strand that are no format: the core, and what is framed
-/// or enveloped in JSON.
-const others = [_][]const u8{ "core", "jsonl", "jsonrpc" };
+/// What strand declares that is no format: the core, what is framed or
+/// enveloped in JSON, and the table glint reads.
+const others = [_][]const u8{ "core", "jsonl", "jsonrpc", "lint_rules" };
 
 const reads = [_][]const u8{ "Format", "capabilities", "Parsed", "ParseOptions", "ParseError", "parse", "parseOwned", "parseLeaky", "parseLeakySeeded" };
 const writes = [_][]const u8{ "WriteOptions", "WriteError", "write" };

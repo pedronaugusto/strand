@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lint_rules`: in a program that imports strand, glint's rule `ST001` names each use of `std.json`'s parsing, scanner,
+  `Value` and `Stringify` and of `std.zon.parse` and `std.zon.stringify`, and the strand declaration that does it. Uses in
+  tests are not named.
+
 ## [0.21.1] - 2027-01-02
 
 ### Changed

@@ -16,7 +16,7 @@
     },
     "linux": {
       "ReleaseSafe": 2,
-      "ReleaseFast": 2
+      "ReleaseFast": 3
     }
   },
   "shards": {

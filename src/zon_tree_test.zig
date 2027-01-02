@@ -72,7 +72,11 @@ test "a document is refused before std's parser would recurse past the limit" {
     try testing.expectError(error.DepthLimit, Tree.parse(a, try nested(a, ".{", 128, "}"), .{ .diagnostics = &said }));
     // The brace of the 129th.
     try testing.expectEqual(8 + 127 * 2 + 1, said.offset);
-    for ([_][]const u8{ "~", "(", "-", "if" }) |open| try testing.expectError(error.DepthLimit, Tree.parse(a, try nested(a, open, 200, ""), .{}));
+    // What ZON does not have, at the 128th within the brace; a number's first minus nests nothing.
+    for ([_]struct { []const u8, usize }{ .{ "~", 127 }, .{ "(", 127 }, .{ "-", 128 }, .{ "if ", 127 } }) |case| {
+        try testing.expectError(error.DepthLimit, Tree.parse(a, try nested(a, case[0], 200, ""), .{ .diagnostics = &said }));
+        try testing.expectEqual(8 + case[1] * case[0].len, said.offset);
+    }
     _ = try Tree.parse(a, ".{ .a = .{1} }", .{ .limits = .{ .depth = 2 } });
     try testing.expectError(error.DepthLimit, Tree.parse(a, ".{ .a = .{1} }", .{ .limits = .{ .depth = 1 } }));
     try testing.expectError(error.InputLimit, Tree.parse(a, ".{ .a = 1 }", .{ .limits = .{ .input_bytes = .fromRaw(10) } }));

@@ -145,6 +145,11 @@ written for them is JSON. Every field of a `ParseOptions` has a default, and eac
 case for one: `format.parse(T, gpa, bytes, .{})` is a call of every one, and its errors are
 `format.ParseError(T)`. `src/format_contract_test.zig` holds every format of the root to it.
 
+The parses are written once, in `src/core/calls.zig`: what a call borrows, copies, charges
+and releases does not depend on the format. A format gives them its decoder, how to open it
+and, where it has lines, how to say where a parse stopped. JSON has calls of its own, since
+it reads by two readers and takes a shape.
+
 A write's memory has one name, `gpa`. A streaming writer keeps its nesting and its open
 maps' keys inline and goes to `gpa` past that, giving all of it back before the call
 returns; null refuses a value that needs it, with `OutOfMemory`, or `DepthLimit` for
@@ -733,6 +738,9 @@ are the tree's own arena copies, kept to the end, each map's found by `key_index
 They are not a stack of open maps, and holding them in `Keys` as well would be a second
 copy of the same keys.
 
+What YAML's and XML's writers know of each collection open is in `core/frames.zig`: 64 of them
+inline, past that on the same `gpa`, `DepthLimit` with none.
+
 Hooks and field codecs consume one value through bounded access that carries
 the enclosing field's representation, borrow policy, exactness and length limit.
 A container codec can expose a pure `length(value) usize` to validate constructed
@@ -794,6 +802,13 @@ values, read in either form); a `union` without a tag type, nested optionals and
 float is rounded to its width once, from its digits in whatever base, where `std.zon`
 rounds to `f128` first. What strand accepts and `std.zon` does not: integers of any width, and
 a document of any size, within the limits.
+
+`zon.Tree` is the one reader of ZON that keeps a tree. A program that reads another's
+`build.zig.zon` must take and refuse what Zig does: a field it does not know is parsed and no
+more, even where it is given twice or its number reads as nothing, and only what is asked for is
+held to the rules. Zig's parser decides that, so the tree is `std.zig.Ast`, asked through calls
+that answer null for a value of another kind. That parser recurses for each brace and each token
+ZON does not have, so the text's tokens are counted against `Limits.depth` first.
 
 ## URL-encoded forms
 

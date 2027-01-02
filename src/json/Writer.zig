@@ -48,7 +48,7 @@ pub fn init(gpa: std.mem.Allocator, output: *std.Io.Writer, options: api.WriteOp
         .options = options,
         .gpa = gpa,
         .output = output,
-        .laid = .init(output, api.unit(options.whitespace), &.{}),
+        .laid = .init(output, options.whitespace.unit(), &.{}),
     };
 }
 

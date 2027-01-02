@@ -36,6 +36,7 @@ test {
         _ = @import("versioned_test.zig");
         _ = @import("core/edit.zig");
         _ = @import("core/key_index.zig");
+        _ = @import("core/frames.zig");
         _ = @import("core/keys.zig");
         _ = @import("core/radix.zig");
     }
@@ -71,6 +72,7 @@ test {
     // Every other format.
     if (comptime holds("formats")) {
         _ = @import("zon_test.zig");
+        _ = @import("zon_tree_test.zig");
         _ = @import("urlencoded_test.zig");
         _ = @import("csv_test.zig");
         _ = @import("ini_test.zig");

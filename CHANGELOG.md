@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lint_rules`: in a program that imports strand, glint's rule `ST001` names each use of `std.json`'s parsing, scanner,
   `Value` and `Stringify` and of `std.zon.parse` and `std.zon.stringify`, and the strand declaration that does it. Uses in
   tests are not named.
+- `zon.Tree`: a ZON document as the syntax tree Zig's own parser makes of it, for a reader that asks for the fields it
+  knows and lets the rest be, as Zig reads a `build.zig.zon`. It holds the document to a size and a depth before it is
+  parsed, and says what is wrong and where.
 
 ### Changed
 

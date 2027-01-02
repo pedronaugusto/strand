@@ -51,10 +51,9 @@ const Frame = struct {
 const implicit_key_max = 1000;
 
 writer: *std.Io.Writer,
-stack: std.ArrayList(Frame),
-/// Where the collections open are held past `frames`, if anywhere.
+stack: @import("../core/frames.zig").Frames(Frame),
+/// Where what is open is held past its inline room, if anywhere.
 allocator: ?std.mem.Allocator,
-frames: [64]Frame,
 /// The scalar keys of the maps open, as what they are.
 keys: Keys,
 /// The string being double-quoted.
@@ -79,7 +78,7 @@ const Self = @This();
 pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, flow: bool) void {
     self.writer = writer;
     self.allocator = allocator;
-    self.stack = .initBuffer(&self.frames);
+    self.stack.init(allocator);
     self.keys.init();
     self.quoting = "";
     self.done = false;
@@ -91,7 +90,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, allocator: ?std.mem.Allocator, 
     self.line_open = false;
 }
 pub fn deinit(self: *Self) void {
-    if (self.stack.items.ptr != &self.frames) self.stack.deinit(self.allocator.?);
+    self.stack.deinit();
     self.keys.deinit(self.allocator);
 }
 
@@ -178,21 +177,7 @@ fn spaces(self: *Self, n: usize, c: *core.Context) Error!void {
     try self.writer.splatByteAll(' ', n);
 }
 fn top(self: *Self) ?*Frame {
-    if (self.stack.items.len == 0) return null;
-    return &self.stack.items[self.stack.items.len - 1];
-}
-fn pushFrame(self: *Self, frame: Frame) Error!void {
-    if (self.stack.items.len == self.stack.capacity) {
-        // Deeper than `frames`: held on the allocator given, if one was.
-        const allocator = self.allocator orelse return error.DepthLimit;
-        if (self.stack.items.ptr == &self.frames) {
-            var grown: std.ArrayList(Frame) = .empty;
-            try grown.ensureTotalCapacity(allocator, self.frames.len * 2);
-            grown.appendSliceAssumeCapacity(self.stack.items);
-            self.stack = grown;
-        } else try self.stack.ensureUnusedCapacity(allocator, 1);
-    }
-    self.stack.appendAssumeCapacity(frame);
+    return self.stack.top();
 }
 
 /// What goes before the start of a block collection's member: the line
@@ -578,7 +563,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, _: usize, c: *core.
     if (flow) {
         try self.putTag(c);
         try self.put(if (mapping) "{" else "[", c);
-        try self.pushFrame(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = true, .indent = 0, .placement = .root });
+        try self.stack.push(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = true, .indent = 0, .placement = .root });
     } else {
         if (self.tag) |tag| {
             const in_value = parent != null and parent.?.mapping;
@@ -590,7 +575,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, _: usize, c: *core.
         // Under a tag its first member goes on the next line, as a value's does.
         const placement: Placement = if (under_tag) .value else if (parent == null) .root else if (parent.?.mapping) .value else .entry;
         const indent: usize = if (parent) |p| p.indent + 2 else 0;
-        try self.pushFrame(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = false, .indent = indent, .placement = placement });
+        try self.stack.push(.{ .mapping = mapping, .map = map, .key_start = key_start, .flow = false, .indent = indent, .placement = placement });
     }
     // A union is a mapping of its one arm.
     if (kind == .variant) try self.string(name, c);
@@ -608,7 +593,7 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
     self.keys.reset(frame.key_start);
     if (frame.flow) {
         try self.put(if (frame.mapping) "}" else "]", c);
-        self.line_open = self.stack.items.len == 0;
+        self.line_open = self.stack.open.items.len == 0;
     } else if (frame.count == 0) {
         // An empty collection, in flow style where it stands.
         if (frame.placement == .value) try self.put(" ", c);
@@ -637,5 +622,5 @@ pub fn raw(self: *Self, payload: []const u8, c: *core.Context) Error!void {
 
 /// After the value: the document is whole.
 pub fn finish(self: *Self) Error!void {
-    if (!self.done or self.stack.items.len != 0) return error.UnsupportedValue;
+    if (!self.done or self.stack.open.items.len != 0) return error.UnsupportedValue;
 }

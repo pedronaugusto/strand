@@ -511,7 +511,7 @@ pub fn Prefix(comptime T: type) type {
 
 /// How written JSON is laid out: on one line, or indented as `std.json`
 /// indents it, a member or an item to a line.
-pub const Whitespace = enum { minified, indent_1, indent_2, indent_3, indent_4, indent_8, indent_tab };
+pub const Whitespace = @import("../core/whitespace.zig").Whitespace;
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// What a write holds past its own storage; all of it is given back before
@@ -577,22 +577,10 @@ fn writeDialect(comptime json5_text: bool, output: *std.Io.Writer, value: anytyp
     var plain = options;
     plain.escape = .{};
     var buffer: [256]u8 = undefined;
-    var laid: indent.Indent = .init(under, unit(options.whitespace), &buffer);
+    var laid: indent.Indent = .init(under, options.whitespace.unit(), &buffer);
     _ = try emit(json5_text, &laid.interface, value, plain, false);
     try laid.interface.flush();
     if (options.escape.any()) try escaped.interface.flush();
-}
-/// One level of indentation.
-pub fn unit(whitespace: Whitespace) []const u8 {
-    return switch (whitespace) {
-        .minified => "",
-        .indent_1 => " ",
-        .indent_2 => "  ",
-        .indent_3 => "   ",
-        .indent_4 => "    ",
-        .indent_8 => "        ",
-        .indent_tab => "\t",
-    };
 }
 /// Writes `value`, as JSON5 where `json5_text`; with `open`, an object at the
 /// top is left without its closing brace, and whether it has members is

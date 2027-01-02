@@ -15,3 +15,5 @@ pub const parseLeakySeeded = api.parseLeakySeeded;
 pub const WriteOptions = api.WriteOptions;
 pub const WriteError = api.WriteError;
 pub const write = api.write;
+/// A document kept as its syntax tree, to ask for the fields a reader knows.
+pub const Tree = @import("zon/Tree.zig");

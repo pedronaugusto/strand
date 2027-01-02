@@ -586,6 +586,11 @@ its type is an error and never infinity; a byte slice is text, or arbitrary byte
 `.as = .bytes`, and a tuple of numbers is a list of numbers; a `union` with no tag type and a
 nested optional have no meaning in ZON and are refused when the type is compiled.
 
+A `build.zig.zon` has fields its reader does not know, and Zig lets them be. `zon.Tree` is a
+document as Zig's own syntax tree, asked for what the reader wants: `fields`, `field`, `items`,
+`string`, `enumLiteral`, `boolean` and `unsigned`, each null for a value of another kind. It is held to
+a size and a depth before it is parsed, and its `Diagnostics` say what is wrong, line and column.
+
 ## URL-encoded forms
 
 `strand.urlencoded` reads and writes application/x-www-form-urlencoded: the

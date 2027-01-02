@@ -1,7 +1,7 @@
 //! INI on Strand's shared type mapping and ownership core, in Python
 //! configparser's dialect unless another is given.
 const std = @import("std");
-const limit = @import("../core/limit.zig");
+const calls = @import("../core/calls.zig");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
 const WireDecoder = @import("Decoder.zig");
@@ -23,95 +23,34 @@ pub const ParseOptions = struct {
     diagnostics: ?*core.Diagnostics = null,
 };
 pub const valid_dialect = "a delimiter, each an ASCII byte that is not white space or `[`, and comment prefixes of some bytes and no line break, none with the interpolation's sign, and a default section's name of some bytes on one line";
-fn Decode(comptime T: type) type {
-    return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
-        /// What a parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, WireDecoder, .{});
-        dialect: Dialect,
-        /// The seed a seeded parse reads with.
-        seed: core.SeedOf(T) = core.unseeded(T),
-        pub fn run(self: @This(), c: *core.Context, input: []const u8) Error!Made {
-            aegis.assert.invariant(self.dialect.valid(), valid_dialect);
-            try c.input(input.len);
-            var decoder: WireDecoder = undefined;
-            decoder.init(c, input, self.dialect);
-            defer decoder.deinit();
-            return core.decodeAs(T, self.seed, &decoder, c, .{}) catch |err| {
-                if (c.diagnostics) |d| {
-                    d.offset = decoder.offset();
-                    d.locate(input);
-                }
-                if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
-                return err;
-            };
-        }
-    };
-}
-/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
-pub fn ParseError(comptime T: type) type {
-    return Decode(T).Error || core.DecodeError;
-}
-fn acceptance(options: ParseOptions) core.Acceptance {
-    return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
-}
-fn parseWith(comptime T: type, seed: core.SeedOf(T), comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(Decode(T).Made) {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "ini";
+/// What the shared parse calls need of this format.
+const Wire = struct {
+    pub const name = "ini";
+    pub const Options = ParseOptions;
+    pub const Decoder = WireDecoder;
+    pub fn open(decoder: *WireDecoder, c: *core.Context, input: []const u8, options: *const ParseOptions, _: std.mem.Allocator) void {
+        aegis.assert.invariant(options.dialect.valid(), valid_dialect);
+        decoder.init(c, input, options.dialect);
     }
-    return core.acquire(Decode(T).Made, ownership, gpa, input, .{
-        .limits = options.limits,
-        .acceptance = acceptance(options),
-        .diagnostics = options.diagnostics,
-    }, Decode(T){ .dialect = options.dialect, .seed = seed });
-}
+    pub fn locate(decoder: *const WireDecoder, d: *core.Diagnostics, input: []const u8) void {
+        d.offset = decoder.offset();
+        d.locate(input);
+    }
+};
+const Calls = calls.Calls(Wire);
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub const ParseError = Calls.Error;
 /// An INI document as a `T`, a struct or a map: the keys before its first
 /// section are its members, and each section a member that is a struct or a
 /// map of its keys. A value on one line is borrowed from `input`, which
 /// outlives the result; the result's `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, core.unseeded(T), .borrowed, gpa, input, options);
-}
+pub const parse = Calls.parse;
 /// The document, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, core.unseeded(T), .owned, gpa, input, options);
-}
-/// `base` with what `input` names in its place (`core.Over`): defaults, a file
-/// over them, and another over both. The result is a value of its own, and
-/// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
-pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .borrowed, gpa, input, options);
-}
-/// `parseOver`, independent of `input`: every retained span is copied.
-pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .owned, gpa, input, options);
-}
-/// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "ini";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = acceptance(options);
-    c.diagnostics = options.diagnostics;
-    return (Decode(T){ .dialect = options.dialect }).run(&c, input);
-}
-/// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
-/// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "ini";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = acceptance(options);
-    c.diagnostics = options.diagnostics;
-    return (Decode(core.Seeded(@TypeOf(seed))){ .dialect = options.dialect, .seed = seed }).run(&c, input);
-}
+pub const parseOwned = Calls.parseOwned;
+pub const parseOver = Calls.parseOver;
+pub const parseOverOwned = Calls.parseOverOwned;
+pub const parseLeaky = Calls.parseLeaky;
+pub const parseLeakySeeded = Calls.parseLeakySeeded;
 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},

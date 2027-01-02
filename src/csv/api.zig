@@ -1,7 +1,7 @@
 //! CSV (RFC 4180) on Strand's shared type mapping and ownership core: whole
 //! documents, and rows streamed off a reader on JSON Lines' line framing.
 const std = @import("std");
-const limit = @import("../core/limit.zig");
+const calls = @import("../core/calls.zig");
 const aegis = @import("aegis");
 const core = @import("../core.zig");
 const WireDecoder = @import("Decoder.zig");
@@ -21,89 +21,29 @@ pub const ParseOptions = struct {
     diagnostics: ?*core.Diagnostics = null,
 };
 const valid_dialect = "the delimiter, the quote, the comment and the escape are different bytes, none a line break, nor all but the first white space that is trimmed";
-fn Decode(comptime T: type) type {
-    return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
-        /// What a parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, WireDecoder, .{});
-        fn run(c: *core.Context, input: []const u8, dialect: Dialect) Error!Made {
-            return runSeeded(c, input, dialect, .{});
-        }
-        fn runSeeded(c: *core.Context, input: []const u8, dialect: Dialect, seed: core.SeedOf(T)) Error!Made {
-            aegis.assert.invariant(dialect.valid(), valid_dialect);
-            try c.input(input.len);
-            var decoder: WireDecoder = undefined;
-            decoder.init(c, input);
-            decoder.dialect = dialect;
-            defer decoder.deinit();
-            return core.decodeAs(T, seed, &decoder, c, .{}) catch |err| {
-                if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
-                return err;
-            };
-        }
-        /// The decoder with its dialect, as acquisition calls it.
-        pub const Runner = struct {
-            dialect: Dialect,
-            pub fn run(self: Runner, c: *core.Context, input: []const u8) Error!Made {
-                return Decode(T).run(c, input, self.dialect);
-            }
-        };
-    };
-}
-/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
-pub fn ParseError(comptime T: type) type {
-    return Decode(T).Error || core.DecodeError;
-}
-fn acceptance(options: ParseOptions) core.Acceptance {
-    return .{ .reject_unknown_fields = !options.ignore_unknown_fields };
-}
-fn parseWith(comptime T: type, comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "csv";
+/// What the shared parse calls need of this format.
+const Wire = struct {
+    pub const name = "csv";
+    pub const Options = ParseOptions;
+    pub const Decoder = WireDecoder;
+    pub fn open(decoder: *WireDecoder, c: *core.Context, input: []const u8, options: *const ParseOptions, _: std.mem.Allocator) void {
+        aegis.assert.invariant(options.dialect.valid(), valid_dialect);
+        decoder.init(c, input);
+        decoder.dialect = options.dialect;
     }
-    return core.acquire(T, ownership, gpa, input, .{
-        .limits = options.limits,
-        .acceptance = acceptance(options),
-        .diagnostics = options.diagnostics,
-    }, Decode(T).Runner{ .dialect = options.dialect });
-}
+};
+const Calls = calls.Calls(Wire);
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub const ParseError = Calls.Error;
 /// The rows of a CSV document, as a slice or array of `Row`: a struct, read
 /// by the header's names, or a tuple or array, read by position. Fields are
 /// borrowed from `input` where no doubled quote or escape is in them; `input` outlives
 /// the result, whose `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .borrowed, gpa, input, options);
-}
+pub const parse = Calls.parse;
 /// The rows, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, .owned, gpa, input, options);
-}
-/// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "csv";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = acceptance(options);
-    c.diagnostics = options.diagnostics;
-    return Decode(T).run(&c, input, options.dialect);
-}
-/// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
-/// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "csv";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = acceptance(options);
-    c.diagnostics = options.diagnostics;
-    return Decode(core.Seeded(@TypeOf(seed))).runSeeded(&c, input, options.dialect, seed);
-}
+pub const parseOwned = Calls.parseOwned;
+pub const parseLeaky = Calls.parseLeaky;
+pub const parseLeakySeeded = Calls.parseLeakySeeded;
 
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
@@ -407,12 +347,12 @@ pub fn Reader(comptime T: type) type {
             const options = self.options.parse;
             self.startDiagnostics();
             var c = core.Context.init(storage, options.limits, ownership);
-            c.acceptance = acceptance(options);
+            c.acceptance = Calls.acceptance(&options);
             c.diagnostics = options.diagnostics;
             return c;
         }
 
-        fn parseRow(self: *Self, c: *core.Context, bytes: []const u8) Decode(T).Error!T {
+        fn parseRow(self: *Self, c: *core.Context, bytes: []const u8) ParseError(T)!T {
             try c.input(bytes.len);
             var decoder: WireDecoder = undefined;
             decoder.init(c, bytes);

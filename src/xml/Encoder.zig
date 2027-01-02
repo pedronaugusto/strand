@@ -28,29 +28,7 @@ pub const Error = core.EncodeError || std.Io.Writer.Error;
 /// children on its line, those before the text too, since white space there
 /// would be content; so does a map whose keys their own type spells, which
 /// may be text).
-pub const Whitespace = enum {
-    minified,
-    indent_1,
-    indent_2,
-    indent_3,
-    indent_4,
-    indent_8,
-    indent_tab,
-
-    /// What a line is indented by for each element it is in: nothing where
-    /// there are no lines.
-    pub fn unit(whitespace: Whitespace) []const u8 {
-        return switch (whitespace) {
-            .minified => "",
-            .indent_1 => " ",
-            .indent_2 => "  ",
-            .indent_3 => "   ",
-            .indent_4 => "    ",
-            .indent_8 => "        ",
-            .indent_tab => "\t",
-        };
-    }
-};
+pub const Whitespace = @import("../core/whitespace.zig").Whitespace;
 
 /// An element's name: one the type or the write spells, or a key's, held in
 /// `names` at this index.
@@ -89,8 +67,7 @@ const Frame = struct {
 writer: *std.Io.Writer,
 allocator: ?std.mem.Allocator,
 indent: []const u8,
-stack: std.ArrayList(Frame),
-frames: [64]Frame,
+stack: @import("../core/frames.zig").Frames(Frame),
 /// The names held for the elements open: element names that keys gave, and
 /// attribute names, to refuse one given twice.
 names: Keys,
@@ -116,7 +93,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, root: []const u8, whitespace: W
     self.writer = writer;
     self.allocator = allocator;
     self.indent = whitespace.unit();
-    self.stack = .initBuffer(&self.frames);
+    self.stack.init(allocator);
     self.names.init();
     self.slot = .{ .root = root };
     self.namespaces = namespaces;
@@ -126,7 +103,7 @@ pub fn init(self: *Self, writer: *std.Io.Writer, root: []const u8, whitespace: W
     self.text_ahead = false;
 }
 pub fn deinit(self: *Self) void {
-    if (self.stack.items.ptr != &self.frames) self.stack.deinit(self.allocator.?);
+    self.stack.deinit();
     self.names.deinit(self.allocator);
 }
 /// `name`'s bytes, until a name is next held.
@@ -150,30 +127,17 @@ fn escaped(self: *Self, value: []const u8, comptime attribute: bool, c: *core.Co
     try xml_text.escape(self.writer, value, attribute);
 }
 fn top(self: *Self) ?*Frame {
-    if (self.stack.items.len == 0) return null;
-    return &self.stack.items[self.stack.items.len - 1];
+    return self.stack.top();
 }
 /// The element frame innermost, which holds what is written now.
 fn element(self: *Self) ?*Frame {
-    var i = self.stack.items.len;
+    var i = self.stack.open.items.len;
     while (i > 0) {
         i -= 1;
-        const f = &self.stack.items[i];
+        const f = &self.stack.open.items[i];
         if (f.kind == .element or f.kind == .wrapper) return f;
     }
     return null;
-}
-fn pushFrame(self: *Self, frame: Frame) Error!void {
-    if (self.stack.items.len == self.stack.capacity) {
-        const allocator = self.allocator orelse return error.DepthLimit;
-        if (self.stack.items.ptr == &self.frames) {
-            var grown: std.ArrayList(Frame) = .empty;
-            try grown.ensureTotalCapacity(allocator, self.frames.len * 2);
-            grown.appendSliceAssumeCapacity(self.stack.items);
-            self.stack = grown;
-        } else try self.stack.ensureUnusedCapacity(allocator, 1);
-    }
-    self.stack.appendAssumeCapacity(frame);
 }
 /// How many element frames are open: the depth of an indented line.
 fn level(self: *Self) usize {
@@ -270,7 +234,7 @@ fn endTag(self: *Self, f: Frame, c: *core.Context) Error!void {
     try self.put(">", c);
 }
 fn finishRoot(self: *Self) void {
-    if (self.stack.items.len == 0) self.done = true;
+    if (self.stack.open.items.len == 0) self.done = true;
 }
 
 /// A scalar's spelling where the next value goes.
@@ -407,7 +371,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
                 else => return error.UnsupportedValue,
             };
             try self.startTag(self.spell(element_name), c);
-            try self.pushFrame(.{ .kind = .element, .name = element_name, .names_start = names_start, .open_tag = true, .text = self.text_ahead, .map = kind == .map, .attributes_start = self.names.mark() });
+            try self.stack.push(.{ .kind = .element, .name = element_name, .names_start = names_start, .open_tag = true, .text = self.text_ahead, .map = kind == .map, .attributes_start = self.names.mark() });
             self.elements += 1;
         },
         .sequence, .tuple => switch (taken.slot) {
@@ -416,7 +380,7 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
             // element, its arm's.
             .child => |element_name| {
                 if (self.top()) |f| if (f.kind == .sequence or f.kind == .transparent) return error.UnsupportedValue;
-                try self.pushFrame(.{ .kind = .sequence, .name = element_name, .names_start = names_start });
+                try self.stack.push(.{ .kind = .sequence, .name = element_name, .names_start = names_start });
             },
             else => return error.UnsupportedValue,
         },
@@ -424,13 +388,13 @@ pub fn begin(self: *Self, kind: core.Kind, name: []const u8, len: usize, c: *cor
             // The root is the arm's element; anywhere else an element
             // holds it.
             .root => {
-                try self.pushFrame(.{ .kind = .transparent, .name = .{ .static = "" }, .names_start = names_start });
+                try self.stack.push(.{ .kind = .transparent, .name = .{ .static = "" }, .names_start = names_start });
                 self.slot = .{ .child = .{ .static = name } };
             },
             .child => |element_name| {
                 try self.startTag(self.spell(element_name), c);
                 try self.put(">", c);
-                try self.pushFrame(.{ .kind = .wrapper, .name = element_name, .names_start = names_start, .attributes_start = self.names.mark() });
+                try self.stack.push(.{ .kind = .wrapper, .name = element_name, .names_start = names_start, .attributes_start = self.names.mark() });
                 self.elements += 1;
                 self.slot = .{ .child = .{ .static = name } };
             },
@@ -454,5 +418,5 @@ pub fn end(self: *Self, c: *core.Context) Error!void {
 }
 /// After the value: nothing is left open.
 pub fn finish(self: *Self) Error!void {
-    if (!self.done or self.stack.items.len != 0) return error.UnsupportedValue;
+    if (!self.done or self.stack.open.items.len != 0) return error.UnsupportedValue;
 }

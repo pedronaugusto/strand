@@ -19,8 +19,9 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/core/encode.zig",
     } },
     .{ .name = "core ownership", .patterns = &.{"src/core/owner.zig"} },
+    .{ .name = "core parse calls", .patterns = &.{"src/core/calls.zig"} },
     .{ .name = "core public module", .patterns = &.{"src/core.zig"} },
-    .{ .name = "core encoder keys", .patterns = &.{"src/core/keys.zig"} },
+    .{ .name = "core encoder state", .patterns = &.{ "src/core/keys.zig", "src/core/frames.zig", "src/core/whitespace.zig" } },
     .{ .name = "JSON text", .patterns = &.{
         "src/json/text.zig",
         "src/json/control.zig",
@@ -71,6 +72,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "ZON text", .patterns = &.{ "src/zon/text.zig", "src/zon/number.zig" } },
     .{ .name = "ZON wire", .patterns = &.{ "src/zon/Decoder.zig", "src/zon/Encoder.zig" } },
     .{ .name = "ZON module", .patterns = &.{"src/zon/api.zig"} },
+    .{ .name = "ZON tree", .patterns = &.{"src/zon/Tree.zig"} },
     .{ .name = "ZON facade", .patterns = &.{"src/zon.zig"} },
     .{ .name = "URL-encoded text", .patterns = &.{"src/urlencoded/text.zig"} },
     .{ .name = "URL-encoded wire", .patterns = &.{ "src/urlencoded/Decoder.zig", "src/urlencoded/Encoder.zig" } },

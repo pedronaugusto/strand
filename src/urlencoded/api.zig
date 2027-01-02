@@ -1,7 +1,7 @@
 //! Forms and query strings (application/x-www-form-urlencoded) on Strand's
 //! shared type mapping and ownership core.
 const std = @import("std");
-const limit = @import("../core/limit.zig");
+const calls = @import("../core/calls.zig");
 const core = @import("../core.zig");
 const WireDecoder = @import("Decoder.zig");
 const WireEncoder = @import("Encoder.zig");
@@ -14,85 +14,28 @@ pub const ParseOptions = struct {
     ignore_unknown_fields: bool = false,
     diagnostics: ?*core.Diagnostics = null,
 };
-fn Decode(comptime T: type) type {
-    return struct {
-        pub const Error = @typeInfo(@TypeOf(core.decodeAs(T, @as(core.SeedOf(T), undefined), @as(*WireDecoder, undefined), @as(*core.Context, undefined), .{}))).error_union.error_set;
-        /// What a parse makes: `T`, or a seed's value.
-        pub const Made = core.Out(T, WireDecoder, .{});
-        /// The seed a seeded parse reads with.
-        seed: core.SeedOf(T) = core.unseeded(T),
-        pub fn run(self: @This(), c: *core.Context, input: []const u8) Error!Made {
-            try c.input(input.len);
-            var decoder: WireDecoder = undefined;
-            decoder.init(c, input);
-            defer decoder.deinit();
-            return core.decodeAs(T, self.seed, &decoder, c, .{}) catch |err| {
-                if (err == error.OutOfMemory and c.allocation_limited) return error.AllocationLimit;
-                return err;
-            };
-        }
-    };
-}
-/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
-pub fn ParseError(comptime T: type) type {
-    return Decode(T).Error || core.DecodeError;
-}
-fn parseWith(comptime T: type, seed: core.SeedOf(T), comptime ownership: core.Ownership, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(Decode(T).Made) {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "urlencoded";
+/// What the shared parse calls need of this format.
+const Wire = struct {
+    pub const name = "urlencoded";
+    pub const Options = ParseOptions;
+    pub const Decoder = WireDecoder;
+    pub fn open(decoder: *WireDecoder, c: *core.Context, input: []const u8, _: *const ParseOptions, _: std.mem.Allocator) void {
+        decoder.init(c, input);
     }
-    return core.acquire(Decode(T).Made, ownership, gpa, input, .{
-        .limits = options.limits,
-        .acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields },
-        .diagnostics = options.diagnostics,
-    }, Decode(T){ .seed = seed });
-}
+};
+const Calls = calls.Calls(Wire);
+/// Everything reading a `T` can fail with. `T` may be `core.Seeded(Seed)`.
+pub const ParseError = Calls.Error;
 /// The value of a form or query string (`a=1&b=x`, without the `?`), its
 /// text borrowed from `input` where decoding changes nothing. `input`
 /// outlives the result; the result's `deinit` releases only what it allocated.
-pub fn parse(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, core.unseeded(T), .borrowed, gpa, input, options);
-}
+pub const parse = Calls.parse;
 /// The value, independent of `input`: every retained span is copied.
-pub fn parseOwned(comptime T: type, gpa: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(T, core.unseeded(T), .owned, gpa, input, options);
-}
-/// `base` with what `input` names in its place (`core.Over`): defaults, a file
-/// over them, and another over both. The result is a value of its own, and
-/// `base` is as it was and may be freed; `input` outlives the result, as `parse`'s does.
-pub fn parseOver(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .borrowed, gpa, input, options);
-}
-/// `parseOver`, independent of `input`: every retained span is copied.
-pub fn parseOverOwned(comptime T: type, gpa: std.mem.Allocator, base: T, input: []const u8, options: ParseOptions) ParseError(T)!Parsed(T) {
-    return parseWith(core.Seeded(core.Over(T)), .{ .base = base }, .owned, gpa, input, options);
-}
-/// Bounds requests per operation; caller-owned arena backing and reset are external.
-pub fn parseLeaky(comptime T: type, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(T)!T {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "urlencoded";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields };
-    c.diagnostics = options.diagnostics;
-    return (Decode(T){}).run(&c, input);
-}
-/// What `seed` makes of `input`, as `parseLeaky` reads it: a seed reads with
-/// state its type alone cannot carry (`core.deserializeSeeded`).
-pub fn parseLeakySeeded(seed: anytype, arena: std.mem.Allocator, input: []const u8, options: ParseOptions) ParseError(core.Seeded(@TypeOf(seed)))!Decode(core.Seeded(@TypeOf(seed))).Made {
-    if (options.diagnostics) |d| {
-        d.* = .{};
-        d.format = "urlencoded";
-    }
-    if (limit.exceeds(input.len, options.limits.input_bytes)) return error.InputLimit;
-    var c = core.Context.init(arena, options.limits, .borrowed);
-    c.acceptance = .{ .reject_unknown_fields = !options.ignore_unknown_fields };
-    c.diagnostics = options.diagnostics;
-    return (Decode(core.Seeded(@TypeOf(seed))){ .seed = seed }).run(&c, input);
-}
+pub const parseOwned = Calls.parseOwned;
+pub const parseOver = Calls.parseOver;
+pub const parseOverOwned = Calls.parseOverOwned;
+pub const parseLeaky = Calls.parseLeaky;
+pub const parseLeakySeeded = Calls.parseLeakySeeded;
 pub const WriteOptions = struct {
     limits: core.Limits = .{},
     /// What a write holds past its own storage; all of it is given back before

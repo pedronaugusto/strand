@@ -20,10 +20,20 @@ needs it.
 
 ## Install
 
-Requires Zig 0.17.1. Fetch with
-`zig fetch --save "git+https://github.com/pedronaugusto/strand#v0.21.1"`, then obtain
-the `strand` module through `b.dependency` and add it to your executable's imports.
-Forward your target and optimize settings.
+Requires Zig 0.17.1.
+
+```sh
+bay add https://github.com/pedronaugusto/strand
+```
+
+Without [bay](https://github.com/pedronaugusto/bay):
+
+```sh
+zig fetch --save "git+https://github.com/pedronaugusto/strand#v0.22.0"
+```
+
+Then obtain the `strand` module through `b.dependency` and add it to your executable's
+imports. Forward your target and optimize settings.
 
 The build exposes one module, `strand`, whose namespaces are `strand.core`,
 `strand.json`, `strand.jsonl`, `strand.jsonrpc`, `strand.zon`, `strand.urlencoded`, `strand.csv`,

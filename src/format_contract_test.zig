@@ -96,6 +96,10 @@ test "every format declares the same shape" {
         try testing.expect(@TypeOf(format.parse(T, gpa, "", .{})) == format.ParseError(T)!format.Parsed(T));
         try testing.expect(@TypeOf(format.parseOwned(T, gpa, "", .{})) == format.ParseError(T)!format.Parsed(T));
         try testing.expect(@TypeOf(format.parseLeaky(T, gpa, "", .{})) == format.ParseError(T)!T);
+        if (@hasDecl(format, "parseOver")) {
+            try testing.expect(@TypeOf(format.parseOver(T, gpa, @as(T, undefined), "", .{})) == format.ParseError(T)!format.Parsed(T));
+            try testing.expect(@TypeOf(format.parseOverOwned(T, gpa, @as(T, undefined), "", .{})) == format.ParseError(T)!format.Parsed(T));
+        }
         try testing.expect(@TypeOf(format.parseLeakySeeded(One{}, gpa, "", .{})) == format.ParseError(Seeded)!usize);
         // The errors a seed adds are in the set its parse is named to fail with.
         try testing.expectEqual(error.NotOne, @as(format.ParseError(Seeded), error.NotOne));

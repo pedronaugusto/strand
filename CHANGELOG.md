@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `json.Whitespace` and `xml.Whitespace` are one type, where each was a type of its own: code that tells the two
+  apart, by a `switch` on the type say, sees one. The layouts and their names are as they were
+  (`json.WriteOptions.whitespace`, `xml.WriteOptions.whitespace`), and `json.Whitespace.unit` is what a line is
+  indented by for each level it is in.
+
 ### Added
 
 - `lint_rules`: in a program that imports strand, glint's rule `ST001` names each use of `std.json`'s parsing, scanner,

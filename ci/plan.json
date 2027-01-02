@@ -64,12 +64,12 @@
         {
           "name": "source checks",
           "os": "ubuntu-latest",
-          "work": "54b226002282af9b4b381b19cea480aa7ab249bdca088ea12a1b2578e172d219"
+          "work": "f0018cdab3e24cdd73fea23f1da7963bd9cc695f98e9e99c6c3ef026a2cb190c"
         },
         {
           "name": "documented snippets",
           "os": "ubuntu-latest",
-          "work": "9cd79fab245959facc2d417419cbedb001ec4167826f017885ff835b236b76f1"
+          "work": "e40d9a222d6b58c80a0cccc9f6e55e5871e17d27ef948438e0012e888d9da675"
         },
         {
           "name": "compile (ubuntu-latest, Debug)",
@@ -182,7 +182,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 22,
+        "jobs": 23,
         "macos": 1
       },
       "jobs": [
@@ -267,14 +267,19 @@
           "work": "7bc0a9447f259a723dffd1d8e7674db59488a7067742de9e5d6e391a07cfa6dd"
         },
         {
-          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 1/2",
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 1/3",
           "os": "ubuntu-latest",
-          "work": "a700b2786d71ac8de27c008514650bf720fa6cc4590dda639caddc2fc869be41"
+          "work": "58c921dd57c1f43b71b742343009b123324f15fe5fa08a63c3092751d327f17d"
         },
         {
-          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 2/2",
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 2/3",
           "os": "ubuntu-latest",
-          "work": "cd2b21a9f9437fa6739a034b105977cb1013f35990e0dfd0b917193c8b7b0e28"
+          "work": "b2a99e660208d7ddd1ef058fa5e4466331ddf9a465ffd5fea731cb693a7fac2a"
+        },
+        {
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 3/3",
+          "os": "ubuntu-latest",
+          "work": "48994ca1927f69d134f8aac999b5545a6912a2b7924d4454b03b9faa4f0fcaab"
         },
         {
           "name": "compile (x86_64-freebsd on its kernel under KVM, Debug)",
@@ -329,7 +334,7 @@
         {
           "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "718b02c7d1c52376875ed295a2e9631e0ac8c5230a138ae81a8c9fc4c6843bdf"
+          "work": "10e56581ff639ea8436fdc9905b4ec4f51727cce1bfae35902316c2f8511fe20"
         },
         {
           "name": "test (x86_64-freebsd on its kernel under KVM, Debug)",

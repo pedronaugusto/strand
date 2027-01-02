@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only where a reading can take it. A program that reads many types compiles in less memory.
 - The documentation says what `json.Value` answers to a YAML tag since 0.21.0: `error.UnexpectedType`, as to a CBOR tag,
   where a type that asks for no tag answers `error.UnsupportedValue`.
+- Developed on preflight 0.31.0.
 
 ## [0.21.1] - 2027-01-02
 

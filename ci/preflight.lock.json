@@ -1,21 +1,30 @@
 {
   "schema_version": 1,
   "toolchain": {
-    "tag": "v0.28.0",
+    "tag": "v0.31.0",
     "hashes": {
-      "linux-zig-0.17.1": "N-V-__8AAHAGBgaariTd4epuhTNNs57vuiBxaFtf-MCX6-oH",
-      "linux-arm-zig-0.17.1": "N-V-__8AALAD3QU8QrQa3lAgAw7rFs6kaPSVu8Q7gcsK06Pf",
-      "macos-zig-0.17.1": "N-V-__8AAFhJ7QCZWj2riumRJvB2qm0WXCOx_7hPQCuSWdOM",
-      "windows-zig-0.17.1": "N-V-__8AAACG_wAIQhLGVInPkuQH21u5kMPzbj7yggE6l8Ql",
-      "windows-arm-zig-0.17.1": "N-V-__8AAADI2QAj84D463A0WNnLZZ7DYUeR_McnhzUIrshI"
+      "linux-zig-0.17.1": "N-V-__8AAHhIJwZmq1n0VQDMzmyPYJkmtBwpPldcsL_rdORg",
+      "linux-arm-zig-0.17.1": "N-V-__8AAIjz-gWYEvRTyxv03lsvzCTX6M_xZAZ807NdFLuV",
+      "macos-zig-0.17.1": "N-V-__8AAKid8wBxyGwvZV7efHzvfYwGp0cc_HCpXyeruzcu",
+      "windows-zig-0.17.1": "N-V-__8AAAAuBgGgGnxVHRMQF0AZOtBNq-eLfjKaFHfi8aET",
+      "windows-arm-zig-0.17.1": "N-V-__8AAADy3gAXoL-0Ywvf4hf7Ri_hxPPhBpxA03CYWttV"
     }
   },
   "measured": {
     "legs_seconds": {
-      "ReleaseSafe": 3,
-      "ReleaseFast": 3,
-      "hardened": 8,
-      "coverage": 11
+      "ReleaseSafe": 6,
+      "ReleaseFast": 5,
+      "hardened": 29,
+      "coverage": 13
+    },
+    "steps_seconds": {
+      "source checks": 12,
+      "documented snippets": 1,
+      "lint-types": 526,
+      "link aarch64-linux-gnu": 281,
+      "link x86_64-linux-musl": 187,
+      "link x86-linux-musl": 282,
+      "test x86-linux-musl": 57
     }
   }
 }

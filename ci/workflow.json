@@ -9,7 +9,7 @@
       "ReleaseSafe": 3
     },
     "riscv64": {
-      "ReleaseSafe": 2
+      "ReleaseSafe": 3
     },
     "windows": {
       "ReleaseSafe": 2

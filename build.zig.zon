@@ -1,6 +1,6 @@
 .{
     .name = .strand,
-    .version = "0.21.0",
+    .version = "0.21.1",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x9a4b2ab5656b3f0,
     .paths = .{
@@ -15,8 +15,8 @@
         // Syncing a file and telling files apart. Pinned to a commit; the
         // hash is what the build checks.
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.11.0#5d936f8b090b518b29121425685200e001e3a375",
-            .hash = "airlock-0.11.0-rfvu6O4FDwC4anKvjtU_cpP8ENCdwzObOlSGTHgitWci",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.11.1#5a27289680d2df7b20a3b8769f5c238e37e657a2",
+            .hash = "airlock-0.11.1-rfvu6HFFDwCgF2Mxjwt62yG2i-V3x4SusLmIdhlmdP3-",
         },
 
         // Types that make the checked work in the core safe by construction:

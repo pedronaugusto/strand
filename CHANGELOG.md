@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.1] - 2027-01-02
+
+### Changed
+
+- Pins airlock 0.11.1; developed on preflight 0.28.0.
+
 ## [0.21.0] - 2027-01-01
 
 ### Breaking
@@ -1373,7 +1379,8 @@ First release: the line layer over `std.json`, and nothing else.
   awkward inputs, with the line numbering checked against an index scan that
   shares no code with the package.
 
-[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/strand/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/pedronaugusto/strand/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/pedronaugusto/strand/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/pedronaugusto/strand/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/pedronaugusto/strand/compare/v0.18.0...v0.19.0

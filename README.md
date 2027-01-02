@@ -38,8 +38,8 @@ packages builds one strand. JSON Schema validation is
 [strand_schema](https://github.com/pedronaugusto/strand-schema), its own package on strand.
 
 The package a project fetches is strand's build files, its Zig sources, its README and its
-changelog: about 0.7 MB compressed, 3 MB unpacked. Its test data (the JSON, JSON5, TOML, YAML, msgpack, JCS and
-dotenv conformance corpora) stays in the repository under `testdata/corpus/`.
+changelog. Its test data (the JSON, JSON5, TOML, YAML, msgpack, JCS and dotenv conformance
+corpora) stays in the repository under `testdata/corpus/`.
 
 ## Stability
 
